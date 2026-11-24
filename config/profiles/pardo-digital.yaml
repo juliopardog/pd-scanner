@@ -33,6 +33,21 @@ min_relevance: 15          # a track needs this many NAICS/PSC/keyword points to
 min_days_to_respond: 3    # less than this = reject (can't produce a quality bid)
 tight_deadline_days: 7     # less than this = penalty
 
+# Attachments (statement of work, drawings, Q&A). About a third of notices say
+# almost nothing in their description, so the scanner downloads the files of
+# promising notices and scores their text too, more cautiously than the
+# description: a keyword must appear `min_mentions` times in the files, earns
+# `weight` x its points, and all document points together max out at
+# `max_points`. Negative keywords found in the files are only FLAGGED (e.g.
+# "top secret mentioned 29x") unless negative_weight > 0: big solicitations
+# mention almost everything somewhere, and subtracting dropped good notices.
+documents:
+  enabled: true
+  weight: 0.5
+  min_mentions: 3
+  max_points: 15
+  negative_weight: 0
+
 geography:
   states:                  # state code: score bonus
     GA: 10

@@ -12,8 +12,8 @@ const CATS = [
 function category(text, pts) {
   if (/^NAICS/.test(text)) return "naics";
   if (/^PSC/.test(text)) return "psc";
-  if (/in (title|description)$/.test(text)) return "kw";
   if (pts < 0) return "neg";
+  if (/in (title|description)$|in documents \(\d+x\)$/.test(text)) return "kw";
   if (/^set-aside/.test(text)) return "sa";
   if (/remote|location|place of performance|named in text|contracting office/.test(text)) return "geo";
   return "type";
@@ -47,6 +47,41 @@ function breakdown(score) {
         return html`<li><span class="pts ${x.pts < 0 ? "neg" : ""}">${x.pts === null ? "" : (x.pts > 0 ? "+" : "") + x.pts}</span><span>${x.text}</span></li>`;
       })}
     </ul>`;
+}
+
+function size(n) {
+  if (!n) return "";
+  return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+const DOC_STATUS = {
+  ok: ["okb", "Read"], no_text: ["warnb", "No text (scanned?)"], skipped: ["muted", "Skipped"],
+  error: ["fail", "Couldn't read"], link: ["muted", "Link"],
+};
+
+function documentsCard(docs, check) {
+  const read = docs.filter((x) => x.status === "ok");
+  const head = html`<div class="section-head"><h2>Documents</h2><span class="label">${check
+    ? `${read.length} of ${docs.length} read · ${fmtWhen(check.checked_at)}` : "not read yet"}</span></div>`;
+  if (!check) {
+    return html`<section class="card">${head}${empty("Attachments not read yet.",
+      "Each scan reads the attachments of likely matches (statement of work, drawings, Q&A) and scores their text. Open it on SAM.gov meanwhile.")}</section>`;
+  }
+  if (!docs.length) {
+    return html`<section class="card">${head}${empty("No attachments on SAM.gov.",
+      check.status === "error" ? `Last check failed: ${check.detail || "error"}` : "This notice has no files attached.")}</section>`;
+  }
+  return html`<section class="card">${head}
+    <ul class="reasons docs">${docs.map((x) => {
+      const [cls, txt] = DOC_STATUS[x.status] || ["muted", x.status];
+      return html`<li><span class="badge ${cls}">${txt}</span><span>
+        <a href="${x.url}" target="_blank" rel="noopener noreferrer">${x.name || (x.kind === "link" ? x.url : "Attachment")}</a>
+        <span class="small muted"> ${[x.file_type && x.file_type !== "link" ? x.file_type.toUpperCase() : "", size(x.size),
+          x.chars ? `${x.chars.toLocaleString()} characters` : "", x.detail || ""].filter(Boolean).join(" · ")}</span></span></li>`;
+    })}</ul>
+    ${read.length ? html`<button class="btn ghost sm" data-doctext style="margin-top:12px">Show document text</button>
+      <div class="desc" id="doctext" hidden style="margin-top:12px"></div>` : ""}
+  </section>`;
 }
 
 function spark(hist) {
@@ -105,8 +140,10 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         <section class="card"><div class="section-head"><h2>Description</h2>
           ${o.description && o.description.length > 1200 ? html`<button class="btn ghost sm" data-expand>Show all</button>` : ""}</div>
-          ${o.description ? html`<div class="desc" id="desc">${o.description}</div>` : empty("No description text.", "SAM.gov didn't include text for this notice — open it on SAM.gov for attachments.")}
+          ${o.description ? html`<div class="desc" id="desc">${o.description}</div>` : empty("No description text.", "SAM.gov didn't include text for this notice. See Documents for its attachments.")}
         </section>
+
+        ${documentsCard(d.documents || [], d.document_check)}
 
         <section class="card"><div class="section-head"><h2>Version history</h2><span class="label">now v${o.version}</span></div>
           <ol class="timeline">${d.versions.map((v) => html`<li><span class="node ${v.changes.length ? "amber" : "muted"}"></span>
@@ -179,6 +216,23 @@ export async function render(el, { arg, ctx, isCurrent }) {
   });
   const exp = el.querySelector("[data-expand]");
   if (exp) exp.addEventListener("click", () => { el.querySelector("#desc").classList.toggle("open"); exp.textContent = exp.textContent === "Show all" ? "Show less" : "Show all"; });
+
+  const dt = el.querySelector("[data-doctext]");
+  if (dt) dt.addEventListener("click", async () => {
+    const box = el.querySelector("#doctext");
+    if (!box.hidden) { box.hidden = true; dt.textContent = "Show document text"; return; }
+    dt.disabled = true;
+    try {
+      if (!box.dataset.loaded) {
+        const r = await get(`/opportunities/${encodeURIComponent(o.notice_id)}/documents?max_chars=150000`);
+        box.textContent = r.documents.filter((x) => x.status === "ok")
+          .map((x) => `=== ${x.name} ===\n\n${x.text}${x.text_truncated ? "\n[…cut]" : ""}`).join("\n\n");
+        box.dataset.loaded = "1";
+      }
+      box.hidden = false; dt.textContent = "Hide document text";
+    } catch (err) { toast(err.message, { error: true }); }
+    dt.disabled = false;
+  });
 
   let chosen = null;
   const save = el.querySelector("#save");

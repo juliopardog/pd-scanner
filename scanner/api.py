@@ -32,7 +32,8 @@ from sqlalchemy import and_, func, insert, or_, select, update
 from . import auth as authlib
 from .config import load_profiles, settings
 from .db import (
-    annotations, as_utc, engine, feedback, init_db, notification_failures, notifications,
+    annotations, as_utc, document_checks, engine, feedback, init_db, notice_documents,
+    notification_failures, notifications,
     opportunities, opportunity_versions, proposal_reviews, proposals, runs, score_history,
     scores, user_visits, utcnow,
 )
@@ -735,10 +736,47 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
                             .order_by(score_history.c.id)).all()
     alerts = list_notifications(notice_id=notice_id, since=None, until=None, channel=None, status=None,
                                 limit=200, who=who)
+    docs = _documents(notice_id, include_text=False)
     return {"opportunity": _row(opp), "score": _row(sc) if sc else None,
             "feedback": [_row(r) for r in fb], "annotations": [_row(r) for r in an],
             # added for the dashboard (bots can ignore these)
-            "versions": versions, "score_history": [_row(r) for r in hist], "alerts": alerts}
+            "versions": versions, "score_history": [_row(r) for r in hist], "alerts": alerts,
+            "documents": docs["documents"], "document_check": docs["check"]}
+
+
+DOC_DOWNLOAD = "https://sam.gov/api/prod/opps/v3/opportunities/resources/files/{}/download"
+
+
+def _documents(notice_id: str, include_text: bool, max_chars: int = 100_000) -> dict:
+    cols = [notice_documents.c[c] for c in ("resource_id", "name", "kind", "file_type", "size",
+                                             "posted_at", "uri", "status", "detail", "chars")]
+    if include_text:
+        cols.append(notice_documents.c.text)
+    with engine.connect() as conn:
+        check = conn.execute(select(document_checks).where(document_checks.c.notice_id == notice_id)).first()
+        rows = conn.execute(select(*cols).where(notice_documents.c.notice_id == notice_id)
+                            .order_by(notice_documents.c.posted_at.desc(), notice_documents.c.id)).all()
+    out, budget = [], max_chars
+    for r in rows:
+        d = _row(r)
+        d["url"] = r.uri if r.kind == "link" else DOC_DOWNLOAD.format(r.resource_id)
+        if include_text:
+            text = (r.text or "")[:max(budget, 0)]
+            budget -= len(text)
+            d["text"] = text
+            d["text_truncated"] = len(text) < (r.chars or 0)
+        out.append(d)
+    return {"check": _row(check) if check else None, "documents": out}
+
+
+@app.get("/opportunities/{notice_id}/documents")
+def get_documents(notice_id: str, include_text: bool = True,
+                  max_chars: int = Query(default=100_000, ge=0, le=400_000),
+                  who: str = Depends(caller)) -> dict:
+    """The notice's attachments and their extracted text (statement of work etc.).
+    `check` is null until the scanner has read this notice's files."""
+    _require_notice(notice_id)
+    return {"notice_id": notice_id, **_documents(notice_id, include_text, max_chars)}
 
 
 class FeedbackIn(BaseModel):

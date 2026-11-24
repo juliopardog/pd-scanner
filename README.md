@@ -44,6 +44,14 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
 - **Tracks** within a profile: business lines (`cloud_it`, `flooring`) with their
   own NAICS, PSC, keywords and remote rules. A notice is scored against every track
   and the best one wins.
+- **Attachments:** about a third of notices have a one-line or empty description and
+  put the real scope in attached files. Each cycle, after scoring, the scanner reads
+  the attachments of up to 60 promising notices (current matches, plus "not relevant"
+  rejects whose NAICS/PSC codes point at a track), extracts the text (PDF, Word, Excel,
+  text), and re-scores them. It uses SAM.gov's public attachment endpoints, so it does
+  **not** use the SAM API key's quota. A notice is re-read when it is amended. Text is
+  kept until 30 days after the deadline. Run it by hand with
+  `python -m scanner documents [--limit N] [--notice ID]`.
 - **Versions:** an amended notice (new deadline, new text) gets a new version and is
   re-scored and re-alerted as `opportunity.updated`.
 - **Same code on SQLite (laptop) and Postgres (server).** Only `SCANNER_DATABASE_URL`
@@ -83,6 +91,13 @@ Score = **relevance** (NAICS + PSC + keywords, title counts 2×, minus negatives
 **context** (set-aside bonus + notice type + state bonus − tight deadline), clamped
 to 0–100. Notices scoring 50 or more are `interested`, 35 or more are `maybe`, and an
 instant alert (email + bot webhook) goes out at 55 or more. All of this is in the YAML.
+
+**Attachment text** (`documents:` in the YAML) counts more cautiously than the
+description, because contract boilerplate mentions "website", "network" or "floor"
+everywhere: a keyword must appear at least 3 times in the files, earns half its points,
+and all document points together max out at 15. Negative keywords found only in the
+files are shown as a flag (`⚑ 'top secret' mentioned in documents (29x)`) and subtract
+nothing; set `negative_weight` above 0 to change that.
 
 ## Dashboard (Opportunity Command)
 
@@ -136,7 +151,8 @@ the public URL.
 | Endpoint | Purpose |
 |---|---|
 | `GET /opportunities?bucket=interested&bucket=maybe&updated_since=…&include_description=true` | What to look at (paginated, newest score first) |
-| `GET /opportunities/{id}` | Full notice, score reasons, all feedback and annotations |
+| `GET /opportunities/{id}` | Full notice, score reasons, all feedback and annotations, plus `documents` (attachment list: name, type, status, `url`) and `document_check` (null = not read yet) |
+| `GET /opportunities/{id}/documents?max_chars=100000` | The attachments' extracted text (statement of work etc.), newest files first |
 | `POST /opportunities/{id}/annotations` `{kind, fit_score, body, data}` | Bot analysis: summary, fit assessment, risks, action items |
 | `POST /opportunities/{id}/feedback` `{label, note}` | `interested`, `not_interested`, `bid`, `no_bid`, `won`, `lost` |
 | `GET /tuning/{profile}` | Where the labels disagree with the rules: missed good notices and false positives |

@@ -7,6 +7,7 @@
   run [--digest]            ingest + score + notify (what the scheduler calls)
   top [--profile ID] [-n 20] [--bucket maybe]   print best matches
   explain NOTICE_ID         show every scoring reason for one notice
+  documents [--limit 60] [--notice ID]   read attachments of promising notices, then rescore
   serve [--port 8000] [--docs]   start the API + dashboard (/docs only with --docs)
   dashboard-password [--write-env FILE]   make the dashboard login hash for .env
 """
@@ -54,8 +55,13 @@ def cmd_explain(notice_id: str) -> None:
         raise SystemExit("notice not found")
     opp = dict(opp._mapping)
     print(f"{opp['title']}\n{opp['link']}\n")
+    from .documents import document_text
+    with engine.connect() as conn:
+        docs = document_text(conn, notice_id)
+    if docs:
+        print(f"(includes {len(docs):,} characters of attachment text)\n")
     for pid, p in profiles.items():
-        s = scoring.score_notice(opp, p)
+        s = scoring.score_notice(opp, p, doc_text=docs)
         print(f"[{pid}] score={s['score']} bucket={s['bucket']} track={s['track']} "
               f"state={s['resolved_state']} ({s['location_basis']})")
         for reason in s["reasons"]:
@@ -77,7 +83,9 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("top"); p.add_argument("--profile"); p.add_argument("-n", type=int, default=20)
     p.add_argument("--bucket", default="interested", choices=["interested", "maybe", "not_useful"])
     p = sub.add_parser("explain"); p.add_argument("notice_id")
-    p = sub.add_parser("serve"); p.add_argument("--host", default="127.0.0.1"); p.add_argument("--port", type=int, default=8000)
+    p = sub.add_parser("documents"); p.add_argument("--limit", type=int, default=60)
+    p.add_argument("--notice", action="append", help="re-read just this notice (repeatable)")
+    p = sub.add_parser("serve");p.add_argument("--host", default="127.0.0.1"); p.add_argument("--port", type=int, default=8000)
     p.add_argument("--docs", action="store_true", help="serve /docs (off by default on the public URL)")
     p = sub.add_parser("dashboard-password", help="make the dashboard password hash line for .env")
     p.add_argument("--write-env", type=Path, metavar="FILE",
@@ -104,6 +112,11 @@ def main(argv: list[str] | None = None) -> None:
         cmd_top(a.profile, a.n, a.bucket)
     elif a.cmd == "explain":
         cmd_explain(a.notice_id)
+    elif a.cmd == "documents":
+        from . import documents
+        profiles = load_profiles()
+        stats = documents.run(profiles, limit=a.limit, echo=print, notice_ids=a.notice)
+        _print({"documents": stats, "rescore": scoring.score_all(profiles)})
     elif a.cmd == "serve":
         import os
         import uvicorn

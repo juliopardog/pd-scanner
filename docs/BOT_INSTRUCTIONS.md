@@ -30,6 +30,10 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
   `annotation_count`, `fit_score`.
 - `GET /opportunities/{notice_id}`: full notice plus `score`, `feedback`, `annotations`,
   `versions` (amendment history with field changes), `score_history`, `alerts`.
+- `GET /opportunities/{notice_id}/documents`: the text of the notice's attachments
+  (statement of work, Q&A, amendments), newest first. Many descriptions are one line;
+  the real scope is here. `documents: []` with `check: null` means the scanner hasn't
+  read them yet: say so, don't guess. `max_chars` limits the size (default 100000).
 - `GET /tuning/pardo-digital`: where labels disagree with the rules
   (`missed_good_opportunities`, `false_positives`).
 - `GET /proposals?status=pending|accepted|rejected|all`: rule proposals and Julio's
@@ -53,7 +57,9 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
 ## Webhook alerts
 Matches scoring 55+ arrive as a webhook with `event` (`opportunity.match` or
 `opportunity.updated`), `notice_id`, `score`, `reasons`, `sam_link` and `api_link`. On
-each one: read `GET /opportunities/{notice_id}`, then post one `fit_assessment` note.
+each one: read `GET /opportunities/{notice_id}` and its `/documents`, then post one
+`fit_assessment` note. Start it with two or three plain-English sentences on what the
+job actually is (what, where, for whom). Julio reads that first.
 Cover scope, location and site-visit needs, bonding and insurance, past-performance
 requirements, the deadline, and a clear bid / no-bid recommendation. For
 `opportunity.updated`, say what changed (see `versions`) and whether it changes your

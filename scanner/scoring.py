@@ -6,6 +6,15 @@ why a notice landed where it did and propose a precise rule change.
 score = relevance (NAICS + PSC + keywords − negatives, per business track)
       + context  (set-aside + notice type + geography − tight deadline)
 clamped to 0..100. Hard filters short-circuit to "not_useful".
+
+Attachment text (statement of work etc., see scanner.documents) counts too when
+the profile has a `documents:` block, but more cautiously than the description:
+a keyword must appear `min_mentions` times, earns `weight` x its points, and all
+document points together are capped at `max_points` (contract boilerplate
+mentions "website", "network", "floor" ... once or twice everywhere). Negative
+keywords found only in documents are shown as flags ("top secret" mentioned 29x)
+but subtract nothing unless `negative_weight` > 0: big solicitations mention
+almost everything somewhere, and real-data trials dropped good notices.
 """
 from __future__ import annotations
 
@@ -18,7 +27,7 @@ from functools import lru_cache
 from sqlalchemy import insert, select, update
 
 from . import geo
-from .db import engine, opportunities, score_history, scores, utcnow
+from .db import document_checks, engine, opportunities, score_history, scores, utcnow
 
 MAX_KEYWORD_POINTS = 40
 MAX_NEGATIVE_POINTS = 60
@@ -34,7 +43,17 @@ def _kw_rx(word: str) -> re.Pattern:
     return re.compile(r"(?<![a-z0-9])" + re.escape(word.lower()) + r"(?![a-z0-9])")
 
 
-def _score_track(opp: dict, track: dict, title: str, body: str) -> tuple[float, list[str]]:
+def _doc_settings(profile: dict) -> dict | None:
+    d = profile.get("documents")
+    if not isinstance(d, dict) or not d.get("enabled", True):
+        return None
+    return {"weight": float(d.get("weight", 0.5)), "min_mentions": int(d.get("min_mentions", 3)),
+            "max_points": float(d.get("max_points", 15)),
+            "negative_weight": float(d.get("negative_weight", 0))}
+
+
+def _score_track(opp: dict, track: dict, title: str, body: str,
+                 docs: str = "", doc_cfg: dict | None = None) -> tuple[float, list[str]]:
     pts, why = 0.0, []
     naics = (opp.get("naics") or "").strip()
     naics_map = {str(k): v for k, v in (track.get("naics") or {}).items()}
@@ -51,25 +70,41 @@ def _score_track(opp: dict, track: dict, title: str, body: str) -> tuple[float, 
         if psc.startswith(str(prefix).upper()):
             pts += p; why.append(f"+{p} PSC {psc}")
             break
-    kw_pts = 0.0
+    use_docs = bool(docs and doc_cfg)
+    kw_pts, doc_pts = 0.0, 0.0
     for word, p in (track.get("keywords") or {}).items():
         rx = _kw_rx(str(word))
         if rx.search(title):
             kw_pts += 2 * p; why.append(f"+{2 * p} '{word}' in title")
         elif rx.search(body):
             kw_pts += p; why.append(f"+{p} '{word}' in description")
+        elif use_docs and doc_pts < doc_cfg["max_points"]:
+            n = len(rx.findall(docs))
+            if n >= doc_cfg["min_mentions"]:
+                add = min(p * doc_cfg["weight"], doc_cfg["max_points"] - doc_pts)
+                doc_pts += add; why.append(f"+{add:g} '{word}' in documents ({n}x)")
+    kw_pts += doc_pts
     if kw_pts > MAX_KEYWORD_POINTS:
         why.append(f"(keywords capped at {MAX_KEYWORD_POINTS})")
         kw_pts = MAX_KEYWORD_POINTS
     neg = 0.0
     for word, p in (track.get("negative_keywords") or {}).items():
-        if _kw_rx(str(word)).search(title) or _kw_rx(str(word)).search(body):
+        rx = _kw_rx(str(word))
+        if rx.search(title) or rx.search(body):
             neg += p; why.append(f"-{p} '{word}'")
+        elif use_docs:
+            n = len(rx.findall(docs))
+            if n >= doc_cfg["min_mentions"]:
+                sub = p * doc_cfg["negative_weight"]
+                if sub > 0:
+                    neg += sub; why.append(f"-{sub:g} '{word}' in documents ({n}x)")
+                else:
+                    why.append(f"⚑ '{word}' mentioned in documents ({n}x)")
     neg = min(neg, MAX_NEGATIVE_POINTS)
     return pts + kw_pts - neg, why
 
 
-def score_notice(opp: dict, profile: dict, now: datetime | None = None) -> dict:
+def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text: str = "") -> dict:
     now = now or datetime.now(timezone.utc)
     reasons: list[str] = []
     targets = {str(k).upper(): v for k, v in (profile.get("geography", {}).get("states") or {}).items()}
@@ -118,9 +153,11 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None) -> dict:
 
     # ---- per-track relevance ------------------------------------------
     min_relevance = profile.get("min_relevance", 15)
+    doc_cfg = _doc_settings(profile)
+    docs = doc_text.lower() if doc_cfg and doc_text else ""
     best = None
     for track_id, track in (profile.get("tracks") or {}).items():
-        rel, why = _score_track(opp, track, title, body)
+        rel, why = _score_track(opp, track, title, body, docs, doc_cfg)
         # geography is track-specific (IT can be remote, flooring can't)
         geo_pts, geo_why, geo_reject = 0, None, None
         state, basis = loc["state"], loc["basis"]
@@ -170,9 +207,18 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None) -> dict:
 
 def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
     """Score every stored notice for every profile; skip ones already current."""
+    from .documents import document_text  # local: documents imports db only
     stats = {}
     with engine.begin() as conn:
         opps = [dict(r._mapping) for r in conn.execute(select(opportunities))]
+        with_docs = {r.notice_id for r in conn.execute(
+            select(document_checks.c.notice_id).where(document_checks.c.chars > 0))}
+
+        def docs_for(notice_id: str) -> str:
+            # read per notice (not cached): full rescores would otherwise hold
+            # every notice's attachment text in memory at once
+            return document_text(conn, notice_id) if notice_id in with_docs else ""
+
         # Agencies often post one solicitation as several notices (pre-sol,
         # solicitation, re-posts). Keep the newest per solicitation number.
         newest: dict[str, dict] = {}
@@ -204,7 +250,8 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                         and prev[3] == "not_useful"):
                     counts["skipped"] += 1
                     continue
-                s = score_notice(opp, profile)
+                s = score_notice(opp, profile, doc_text=docs_for(opp["notice_id"])
+                                 if _doc_settings(profile) else "")
                 if opp["notice_id"] in superseded and s["bucket"] != "not_useful":
                     s.update(bucket="not_useful", rejected_by="duplicate")
                     s["reasons"] = s["reasons"] + [f"REJECTED (duplicate): newer notice {superseded[opp['notice_id']]} for same solicitation"]

@@ -187,6 +187,40 @@ proposal_reviews = Table(
     Column("decided_at", DateTime(timezone=True), default=utcnow),
 )
 
+# Attachments of a notice (statement of work, drawings, Q&A ...). Many notices
+# have a one-line description and put the real scope in these files, so the
+# scanner downloads them and scores their text too (scanner.documents).
+notice_documents = Table(
+    "notice_documents", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("resource_id", String(64)),
+    Column("name", Text),
+    Column("kind", String(16)),         # file | link
+    Column("file_type", String(16)),    # pdf | docx | doc | xlsx | txt | ...
+    Column("size", Integer),
+    Column("posted_at", DateTime(timezone=True)),
+    Column("uri", Text),                # for links (e.g. PIEE); files use the SAM download URL
+    Column("status", String(16)),       # ok | no_text | skipped | error | link
+    Column("detail", Text),
+    Column("text", Text),
+    Column("chars", Integer, default=0),
+    Column("fetched_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("notice_id", "resource_id", name="uq_notice_document"),
+)
+
+# One row per notice whose attachment list was checked, and for which version.
+document_checks = Table(
+    "document_checks", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("notice_version", Integer),
+    Column("status", String(16)),       # ok | none | error
+    Column("files", Integer, default=0),
+    Column("chars", Integer, default=0),
+    Column("detail", Text),
+    Column("checked_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
 # Dashboard visits, for "since your last visit".
 user_visits = Table(
     "user_visits", metadata,

@@ -1,4 +1,5 @@
-"""One scan cycle: ingest (bulk CSV + API delta) -> score -> notify.
+"""One scan cycle: ingest (bulk CSV + API delta) -> score -> read attachments of
+promising notices -> rescore those -> notify.
 
 Every cycle is logged as one `runs` row (job "cycle") with the same stats the
 worker prints, so the dashboard can answer "did every scheduled scan run?".
@@ -12,7 +13,7 @@ from typing import Callable
 
 from sqlalchemy import insert
 
-from . import ingest, notify, scoring
+from . import documents, ingest, notify, scoring
 from .config import load_profiles
 from .db import engine, runs, utcnow
 
@@ -23,7 +24,8 @@ def _plain(obj):
 
 
 def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
-              trigger: str = "worker", echo: Callable[[str, object], None] | None = None) -> dict:
+              trigger: str = "worker", echo: Callable[[str, object], None] | None = None,
+              read_documents: bool = True) -> dict:
     """Run one cycle and log it. Re-raises after logging if a step fails."""
     started = utcnow()
     out: dict = {}
@@ -43,6 +45,14 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                 step("ingest_api", f"error: {e}")
         profiles = load_profiles()
         step("score", scoring.score_all(profiles))
+        if read_documents:
+            try:
+                docs = documents.run(profiles)
+                step("documents", docs)
+                if docs.get("files_read"):
+                    step("rescore", scoring.score_all(profiles))
+            except Exception as e:  # attachments are a bonus; never block alerts
+                step("documents", f"error: {type(e).__name__}: {e}"[:500])
         step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))
         return out
     except Exception as e:

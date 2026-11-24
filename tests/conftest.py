@@ -26,3 +26,17 @@ os.environ.update({
 from scanner.auth import hash_password  # noqa: E402  (stdlib only, safe to import now)
 
 os.environ["SCANNER_DASHBOARD_PASSWORD_HASH"] = hash_password(TEST_PASSWORD, iterations=100_000)
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_sam_downloads(monkeypatch):
+    """Tests never reach sam.gov; tests that need attachments patch these."""
+    from scanner import documents
+
+    def blocked(*_a, **_k):
+        raise RuntimeError("network disabled in tests")
+    monkeypatch.setattr(documents, "list_resources", blocked)
+    monkeypatch.setattr(documents, "_download", blocked)
+    monkeypatch.setattr(documents, "PAUSE_SECONDS", 0)
