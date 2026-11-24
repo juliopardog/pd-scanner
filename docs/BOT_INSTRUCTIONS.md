@@ -56,14 +56,18 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
 
 ## Webhook alerts
 Matches scoring 55+ arrive as a webhook with `event` (`opportunity.match` or
-`opportunity.updated`), `notice_id`, `score`, `reasons`, `sam_link` and `api_link`. On
-each one: read `GET /opportunities/{notice_id}` and its `/documents`, then post one
-`fit_assessment` note. Start it with two or three plain-English sentences on what the
-job actually is (what, where, for whom). Julio reads that first.
-Cover scope, location and site-visit needs, bonding and insurance, past-performance
-requirements, the deadline, and a clear bid / no-bid recommendation. For
-`opportunity.updated`, say what changed (see `versions`) and whether it changes your
-advice.
+`opportunity.updated`), `notice_id`, `score`, `reasons`, `sam_link` and `api_link`.
+An amendment of a solicitation you already have is `opportunity.updated` with
+`alert_label` set to `Amendment to <solicitation number>` — not a second
+`opportunity.match`. `notice_id` stays the original id (so your old notes still
+attach); `sam_notice_id` is the posting SAM.gov is showing now. A description-only
+edit does not send a webhook. On each alert: read `GET /opportunities/{notice_id}`
+and its `/documents`, then post one `fit_assessment` note. Start it with two or
+three plain-English sentences on what the job actually is (what, where, for whom).
+Julio reads that first. Cover scope, location and site-visit needs, bonding and
+insurance, past-performance requirements, the deadline, and a clear bid / no-bid
+recommendation. For `opportunity.updated`, say what changed (see `versions`) and
+whether it changes your advice. Use `alert_label` as the title when you tell Julio.
 
 ## Rules
 - One note per notice per version. Check `annotations` first and don't repeat yourself.

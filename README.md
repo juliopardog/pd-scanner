@@ -19,8 +19,14 @@ What the real data (16 Nov 2026) taught us, and what the scanner does about it:
   SAM's `state` field would drop half the market, so `geo.py` resolves location from
   the text (states, cities, bases such as Fort Moore or Robins AFB) and falls back
   to the contracting office as a weak signal.
-- **One solicitation is often posted several times under different notice IDs**,
-  so only the newest notice per solicitation number is kept.
+- **One solicitation is often posted several times under different notice IDs**
+  (an amendment gets a new id). Those are one opportunity: the new posting
+  updates the record you already have, and history stays on the original id.
+  A change to the due date, set-aside, award value, or other material fields
+  alerts as `Amendment to <solicitation number>`. A description-only edit is
+  saved and does not send another alert. On startup the scanner merges
+  duplicates already in the database and does not re-send alerts that already
+  went out.
 - **After an award, `BaseType` still shows the original type** (for example
   "Presolicitation"), so the current type is checked to drop award notices.
 - **The "Full" extract still contains notices whose deadlines have passed**
@@ -59,8 +65,12 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
   `jev.mode: shadow` (the default) shows the answers on each notice and on the Bots →
   Jev tab ("rules said no, Jev says yes" and the reverse) without changing scores or
   alerts. `GET /jev` returns the same comparison; `python -m scanner jev [--report]`.
-- **Versions:** an amended notice (new deadline, new text) gets a new version and is
-  re-scored and re-alerted as `opportunity.updated`.
+- **Versions:** an amended notice gets a new version and is re-scored. A material
+  change (due date, set-aside, award value, location, …) re-alerts as
+  `opportunity.updated` with `alert_label` set to `Amendment to <solicitation number>`.
+  A description-only edit does not re-alert. Re-scoring a notice that already
+  alerted (for example after Jev rates it again) does not send another "new"
+  alert; an alert goes out when the score crosses the threshold for the first time.
 - **Same code on SQLite (laptop) and Postgres (server).** Only `SCANNER_DATABASE_URL`
   changes.
 

@@ -11,25 +11,54 @@ from datetime import timezone
 from email.message import EmailMessage
 
 import httpx
-from sqlalchemy import and_, insert, select
+from sqlalchemy import and_, func, insert, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from .config import settings
 from .db import engine, notification_failures, notifications, opportunities, scores, utcnow
 
 
+def _alert_version(row: dict) -> int:
+    for key in ("effective_alert_version", "alert_version", "version"):
+        if row.get(key) is not None:
+            return int(row[key])
+    return 1
+
+
+def alert_label(row: dict) -> str | None:
+    """Human label for an amendment alert. None when this is the first alert."""
+    if _alert_version(row) <= 1:
+        return None
+    sol = (row.get("solicitation_number") or "").strip() or row.get("notice_id")
+    return f"Amendment to {sol}"
+
+
 def _pending(conn, profile_id: str, channel: str, buckets: tuple[str, ...], min_score: float = 0):
-    """Matches with no notification yet on this channel for their current version."""
+    """Matches that still need an alert on this channel.
+
+    Alerts are keyed by `alert_version`, which stays put across a rescore and
+    across a description-only edit. A score that crosses the threshold for the
+    first time still alerts. An opportunity we already alerted is not sent
+    again as "new" just because Jev or the rules scored it again.
+    """
+    eff = func.coalesce(opportunities.c.alert_version, opportunities.c.version, 1)
     already = select(notifications.c.id).where(and_(
-        notifications.c.notice_id == scores.c.notice_id,
+        notifications.c.notice_id == opportunities.c.notice_id,
         notifications.c.profile_id == profile_id,
         notifications.c.channel == channel,
-        notifications.c.notice_version == scores.c.notice_version,
+        notifications.c.notice_version == eff,
     )).exists()
-    q = (select(scores, opportunities)
+    # A prior alert at any version blocks a second "new". An amendment
+    # (alert_version > 1) can still send once for that version.
+    prior = select(notifications.c.id).where(and_(
+        notifications.c.notice_id == opportunities.c.notice_id,
+        notifications.c.profile_id == profile_id,
+        notifications.c.channel == channel,
+    )).exists()
+    q = (select(scores, opportunities, eff.label("effective_alert_version"))
          .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
          .where(scores.c.profile_id == profile_id, scores.c.bucket.in_(buckets),
-                scores.c.score >= min_score, ~already)
+                scores.c.score >= min_score, ~already, or_(eff > 1, ~prior))
          .order_by(scores.c.score.desc()))
     return [dict(r._mapping) for r in conn.execute(q)]
 
@@ -39,8 +68,8 @@ def _record(conn, row: dict, profile_id: str, channel: str, status: str, detail:
         with conn.begin_nested():
             conn.execute(insert(notifications).values(
                 notice_id=row["notice_id"], profile_id=profile_id, channel=channel,
-                kind="new" if row["version"] == 1 else "updated",
-                notice_version=row["notice_version"], status=status, detail=detail[:2000],
+                kind="updated" if alert_label(row) else "new",
+                notice_version=_alert_version(row), status=status, detail=detail[:2000],
                 sent_at=utcnow()))
     except IntegrityError:
         pass
@@ -59,11 +88,16 @@ def payload(row: dict, profile_id: str) -> dict:
     deadline = row.get("response_deadline")
     if deadline is not None and deadline.tzinfo is None:   # stored as UTC
         deadline = deadline.replace(tzinfo=timezone.utc)
+    label = alert_label(row)
     return {
-        "event": "opportunity.match" if row["version"] == 1 else "opportunity.updated",
+        "event": "opportunity.updated" if label else "opportunity.match",
+        "alert_label": label,
         "profile_id": profile_id,
         "notice_id": row["notice_id"],
+        "sam_notice_id": row.get("sam_notice_id") or row["notice_id"],
         "version": row["version"],
+        "alert_version": _alert_version(row),
+        "award_amount": row.get("award_amount"),
         "title": row["title"],
         "solicitation_number": row["solicitation_number"],
         "agency": " / ".join(filter(None, [row.get("department"), row.get("subtier"), row.get("office")])),
@@ -104,15 +138,20 @@ def _due(row: dict) -> str:
     return f"due {d:%Y-%m-%d}" if d else "no deadline listed"
 
 
+def _headline(row: dict) -> str:
+    label = alert_label(row)
+    return f"{label} — {row['title']}" if label else row["title"]
+
+
 def _line(row: dict) -> str:
-    return (f"[{row['score']:.0f}] {row['title']}\n"
+    return (f"[{row['score']:.0f}] {_headline(row)}\n"
             f"    {row['set_aside_code']} · NAICS {row['naics']} · {row['resolved_state'] or '?'} · {_due(row)}\n"
             f"    {row['link']}")
 
 
 def _html_item(r: dict) -> str:
     e = lambda v: html.escape(str(v or ""))  # noqa: E731
-    return (f"<li><b>[{r['score']:.0f}] <a href='{e(r['link'])}'>{e(r['title'])}</a></b><br>"
+    return (f"<li><b>[{r['score']:.0f}] <a href='{e(r['link'])}'>{e(_headline(r))}</a></b><br>"
             f"{e(r['set_aside_code'])} · NAICS {e(r['naics'])} · {e(r['resolved_state'] or '?')} · {_due(r)}"
             f"<br><small>{e('; '.join(r['reasons'] or []))}</small></li>")
 
@@ -171,7 +210,10 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) 
             # 2) instant email for top matches
             rows = _pending(conn, pid, "email", ("interested",), th.get("instant_alert", 70))
             if rows and (smtp_ready or dry_run):
-                subject = f"[{pid}] {len(rows)} strong opportunity match{'es' if len(rows) > 1 else ''}"
+                if len(rows) == 1 and alert_label(rows[0]):
+                    subject = f"[{pid}] {alert_label(rows[0])}"
+                else:
+                    subject = f"[{pid}] {len(rows)} strong opportunity match{'es' if len(rows) > 1 else ''}"
                 ok, detail = (True, "dry run") if dry_run else send_email(to, subject, rows)
                 if ok and not dry_run:
                     for row in rows:
