@@ -162,6 +162,71 @@ def test_cycle_runs_jev_and_survives_failure(monkeypatch):
     assert out["jev"].startswith("error: RuntimeError") and out["notify"] == {"ok": True}
 
 
+IT_SOW = "Provide cloud software as a service platform, hosting, help desk and data migration. " * 10
+
+
+def it_answer(it_remote):
+    a = json.loads(json.dumps(JEV_ANSWER))
+    a["answers"]["it_remote"]["noul"] = it_remote
+    a["answers"]["flooring_main"]["noul"] = 0.01
+    a["answers"]["line"]["choice"] = "cloud_it"
+    return a
+
+
+def it_notice(nid, state="KS"):
+    return notice(nid, title="Cloud Software as a Service Platform Subscription", naics="541511",
+                  psc="DA01", set_aside_code="SBA", pop_state=state, pop_city="Topeka", office_state=state,
+                  description="Cloud software as a service platform with help desk support. " * 5)
+
+
+def bucket_of(nid):
+    with engine.connect() as conn:
+        return conn.execute(select(scores.c.bucket, scores.c.rejected_by, scores.c.reasons)
+                            .where(scores.c.notice_id == nid)).one()
+
+
+def test_remote_it_out_of_state_passes_when_jev_says_remote(monkeypatch):
+    seed(it_notice("it1"))
+    assert bucket_of("it1").rejected_by == "geography"
+    read_docs(monkeypatch, {"it1": IT_SOW})              # geography rejects on IT are read now
+    assert jev.candidates(load_profiles()) == [("it1", "pardo-digital")]
+    stats = jev.run(load_profiles(), client=fake_jev([], answer=it_answer(0.85)))
+    assert stats["rescore"] == 1
+    scoring.score_all(load_profiles())
+    b = bucket_of("it1")
+    assert b.rejected_by is None and b.bucket != "not_useful"
+    assert any("Jev rates it remote-capable IT (85%)" in r for r in b.reasons)
+
+
+def test_remote_it_stays_rejected_when_jev_says_on_site(monkeypatch):
+    seed(it_notice("it2"))
+    read_docs(monkeypatch, {"it2": IT_SOW})
+    jev.run(load_profiles(), client=fake_jev([], answer=it_answer(0.2)))
+    scoring.score_all(load_profiles())
+    b = bucket_of("it2")
+    assert b.rejected_by == "geography" and "Jev: remote-capable IT 20%" in " ".join(b.reasons)
+
+
+def test_flooring_out_of_state_never_rescued(monkeypatch):
+    seed(notice("fl", pop_state="ND", pop_city="Minot", office_state="ND"))
+    assert bucket_of("fl").rejected_by == "geography"
+    assert documents.candidates(load_profiles()) == []   # on-site track: not even read
+    jev.run(load_profiles(), client=fake_jev([], answer=it_answer(0.99)), notice_ids=["fl"])
+    scoring.score_all(load_profiles(), rescore=True)
+    assert bucket_of("fl").rejected_by == "geography"
+
+
+def test_list_sorts_and_shows_jev(monkeypatch):
+    seed(notice("a"), notice("b"))
+    read_docs(monkeypatch, {"a": SOW, "b": SOW})
+    low = json.loads(json.dumps(JEV_ANSWER)); low["answers"]["fit"]["score"] = 0.3
+    jev.run(load_profiles(), client=fake_jev([], answer=low), notice_ids=["a"])
+    jev.run(load_profiles(), client=fake_jev([]), notice_ids=["b"])
+    with TestClient(api_mod.app, base_url="https://testserver") as c:
+        items = c.get("/opportunities", params={"sort": "jev"}, headers=BOT).json()["items"]
+    assert [i["notice_id"] for i in items] == ["b", "a"]
+
+
 def test_api_exposes_jev(monkeypatch):
     seed(notice("f1"))
     read_docs(monkeypatch, {"f1": SOW})

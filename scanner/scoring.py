@@ -27,7 +27,7 @@ from functools import lru_cache
 from sqlalchemy import insert, select, update
 
 from . import geo
-from .db import document_checks, engine, opportunities, score_history, scores, utcnow
+from .db import document_checks, engine, jev_assessments, opportunities, score_history, scores, utcnow
 
 MAX_KEYWORD_POINTS = 40
 MAX_NEGATIVE_POINTS = 60
@@ -104,7 +104,18 @@ def _score_track(opp: dict, track: dict, title: str, body: str,
     return pts + kw_pts - neg, why
 
 
-def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text: str = "") -> dict:
+def _jev_remote_pass(profile: dict) -> float | None:
+    """Jev 'remote-capable IT' probability at which a remote_ok track ignores an
+    out-of-state place of performance (None = rule off)."""
+    cfg = profile.get("jev") or {}
+    if not cfg.get("enabled"):
+        return None
+    v = cfg.get("remote_it_pass")
+    return float(v) if v is not None else None
+
+
+def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text: str = "",
+                 jev_it_remote: float | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     reasons: list[str] = []
     targets = {str(k).upper(): v for k, v in (profile.get("geography", {}).get("states") or {}).items()}
@@ -155,6 +166,7 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     min_relevance = profile.get("min_relevance", 15)
     doc_cfg = _doc_settings(profile)
     docs = doc_text.lower() if doc_cfg and doc_text else ""
+    remote_pass = _jev_remote_pass(profile)
     best = None
     for track_id, track in (profile.get("tracks") or {}).items():
         rel, why = _score_track(opp, track, title, body, docs, doc_cfg)
@@ -171,8 +183,15 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
             geo_pts, geo_why = -5, "-5 location unknown (may be remote)"
         elif basis in ("office", "unknown"):
             geo_reject = "location unknown and track requires on-site work"
+        elif (track.get("remote_ok") and remote_pass is not None and jev_it_remote is not None
+              and jev_it_remote >= remote_pass):
+            # The listed state is often just where the agency sits; Jev read the
+            # work and says it can be done remotely.
+            geo_pts, geo_why = -5, f"-5 listed in {state}, but Jev rates it remote-capable IT ({jev_it_remote:.0%})"
         else:
             geo_reject = f"work is in {state}, outside target states"
+            if track.get("remote_ok") and jev_it_remote is not None:
+                geo_reject += f" (Jev: remote-capable IT {jev_it_remote:.0%})"
         cand = {"track": track_id, "rel": rel, "why": why, "geo_pts": geo_pts,
                 "geo_why": geo_why, "geo_reject": geo_reject}
         rank = (geo_reject is None and rel >= min_relevance, rel + geo_pts)
@@ -213,6 +232,9 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
         opps = [dict(r._mapping) for r in conn.execute(select(opportunities))]
         with_docs = {r.notice_id for r in conn.execute(
             select(document_checks.c.notice_id).where(document_checks.c.chars > 0))}
+        jev_remote = {r.notice_id: r.it_remote for r in conn.execute(
+            select(jev_assessments.c.notice_id, jev_assessments.c.it_remote)
+            .where(jev_assessments.c.error.is_(None), jev_assessments.c.it_remote.is_not(None)))}
 
         def docs_for(notice_id: str) -> str:
             # read per notice (not cached): full rescores would otherwise hold
@@ -251,7 +273,8 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                     counts["skipped"] += 1
                     continue
                 s = score_notice(opp, profile, doc_text=docs_for(opp["notice_id"])
-                                 if _doc_settings(profile) else "")
+                                 if _doc_settings(profile) else "",
+                                 jev_it_remote=jev_remote.get(opp["notice_id"]))
                 if opp["notice_id"] in superseded and s["bucket"] != "not_useful":
                     s.update(bucket="not_useful", rejected_by="duplicate")
                     s["reasons"] = s["reasons"] + [f"REJECTED (duplicate): newer notice {superseded[opp['notice_id']]} for same solicitation"]

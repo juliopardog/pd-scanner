@@ -53,10 +53,16 @@ documents:
 # work?", "remote-capable IT?". Needs JEV_API_KEY in .env (about $1/month).
 # mode: shadow = shown in the app and compared with your labels; does NOT
 # change scores or alerts yet.
+#
+# remote_it_pass (ACTIVE even in shadow mode): a Cloud & IT notice whose place
+# of performance is outside your states is normally rejected. If Jev says it's
+# remote-capable IT with at least this probability, it passes with -5 points
+# instead. Flooring is never affected (on-site only). Remove the line to turn off.
 jev:
   enabled: true
   mode: shadow
   max_per_cycle: 150
+  remote_it_pass: 0.6
   # company: "..."   # optional: override how Pardo Digital is described to Jev
 
 geography:

@@ -54,7 +54,10 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
             except Exception as e:  # attachments are a bonus; never block alerts
                 step("documents", f"error: {type(e).__name__}: {e}"[:500])
             try:
-                step("jev", jev.run(profiles))
+                js = jev.run(profiles)
+                step("jev", js)
+                if isinstance(js, dict) and js.get("rescore"):
+                    step("rescore_jev", scoring.score_all(profiles))
             except Exception as e:  # second opinion only (shadow mode); never block alerts
                 step("jev", f"error: {type(e).__name__}: {e}"[:500])
         step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))

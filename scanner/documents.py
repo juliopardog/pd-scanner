@@ -244,14 +244,20 @@ def eligible(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[
                    opportunities.c.posted_at)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)))
-            .where((scores.c.bucket != "not_useful") | (scores.c.rejected_by == "not_relevant"))
+            .where((scores.c.bucket != "not_useful")
+                   | scores.c.rejected_by.in_(["not_relevant", "geography"]))
         ).all()
     for r in rows:
         dl = as_utc(r.response_deadline)
         if dl is not None and dl < now:
             continue
         profile = profiles[r.profile_id]
-        if r.bucket == "not_useful":
+        if r.bucket == "not_useful" and r.rejected_by == "geography":
+            # relevant work listed out of state: worth a look only on a track
+            # that can be done remotely (Jev then judges whether it really can)
+            if not ((profile.get("tracks") or {}).get(r.track) or {}).get("remote_ok"):
+                continue
+        elif r.bucket == "not_useful":
             if not _has_code_hit(r.reasons):
                 continue
             track = (profile.get("tracks") or {}).get(r.track) or {}

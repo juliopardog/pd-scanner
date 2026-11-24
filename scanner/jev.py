@@ -11,7 +11,9 @@ $0.042 per million input tokens. For each candidate notice we ask:
 
 Shadow mode (profile `jev.mode: shadow`, the default): answers are stored and
 shown next to the rule score, and `report()` compares them with the rules and
-with Julio's labels. They do not change scores or alerts.
+with Julio's labels. They do not change scores or alerts, with one exception:
+`jev.remote_it_pass` lets a remote-capable IT notice listed in another state
+pass the geography rule (see scoring.score_notice).
 
 Candidates are the same notices whose attachments the scanner reads (current
 matches + "not relevant" rejects whose codes point at a track), once their
@@ -26,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 import httpx
-from sqlalchemy import delete, func, insert, select
+from sqlalchemy import delete, func, insert, select, update
 
 from . import documents
 from .config import settings
@@ -247,6 +249,12 @@ def run(profiles: dict[str, dict], client: Optional[httpx.Client] = None,
             with engine.begin() as conn:
                 conn.execute(delete(jev_assessments).where(jev_assessments.c.notice_id == nid))
                 conn.execute(insert(jev_assessments).values(**row))
+                if row["it_remote"] is not None:
+                    # Jev's remote-IT answer can lift a geography rejection
+                    res = conn.execute(update(scores).where(scores.c.notice_id == nid,
+                                                            scores.c.rejected_by == "geography")
+                                       .values(profile_hash="stale"))
+                    stats["rescore"] = stats.get("rescore", 0) + (res.rowcount or 0)
             if echo:
                 echo(f"{nid}: fit={row['fit']} flooring_main={row['flooring_main']} "
                      f"it_remote={row['it_remote']} line={row['line']} {row['error'] or ''}")

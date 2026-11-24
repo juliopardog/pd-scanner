@@ -43,11 +43,19 @@ const sel = (name, label, value, opts) => html`
     ${opts.map(([v, t]) => html`<option value="${v}" ${String(v) === String(value) ? "selected" : ""}>${t}</option>`)}
   </select></div>`;
 
+function jevChip(o) {
+  if (o.jev_fit == null) return "";
+  const f = Math.round(o.jev_fit);
+  const cls = f >= 60 ? "okb" : f >= 40 ? "warnb" : "muted";
+  const it = o.jev_line === "cloud_it" && o.jev_it_remote != null ? ` · remote IT ${Math.round(o.jev_it_remote * 100)}%` : "";
+  return html`<span class="badge ${cls} jev-chip" title="Jev fit for Pardo (0–100), second opinion">Jev ${f}${it}</span>`;
+}
+
 function row(o) {
   return html`
   <a class="orow" href="#/opp/${encodeURIComponent(o.notice_id)}">
     <div class="c-score">${scoreRing(o.score, { size: "sm", bucket: o.bucket })}</div>
-    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)}</div>
+    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)}</div>
       ${o.bucket === "not_useful" ? html`<div class="reject">rejected: ${REJECT[o.rejected_by] || o.rejected_by || "score below 35"}</div>` : ""}</div>
     <div class="c-meta">
       <span class="c-sa">${setAsideBadge(o.set_aside_code)}</span>
@@ -79,7 +87,7 @@ export async function render(el, { params, ctx, isCurrent }) {
         ${sel("sa", "Set-aside", f.sa, [["", "Any set-aside"], ["sdvosb", "SDVOSB"], ["va", "VA veteran"], ["sb", "Small business"]])}
         ${sel("due", "Due within", f.due, [["", "Any time"], ["7", "7 days"], ["14", "14 days"], ["30", "30 days"]])}
         ${sel("label", "Your label", f.label, [["", "Any"], ...Object.entries(LABELS)])}
-        ${sel("sort", "Sort by", f.sort, [["score", "Best score"], ["deadline", "Deadline"], ["posted", "Newest posted"], ["updated", "Recently changed"]])}
+        ${sel("sort", "Sort by", f.sort, [["score", "Best score"], ["deadline", "Deadline"], ["posted", "Newest posted"], ["updated", "Recently changed"], ["jev", "Jev fit"]])}
       </div>
       <div class="filters-2">
         <div class="chips" role="group" aria-label="Buckets">

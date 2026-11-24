@@ -665,7 +665,7 @@ def list_opportunities(
     include_description: bool = False,
     set_aside: Optional[list[str]] = Query(default=None, description="set-aside codes, e.g. SDVOSBC"),
     due_within_days: Optional[int] = Query(default=None, ge=0, le=3650),
-    sort: Literal["score", "deadline", "posted", "updated"] = "score",
+    sort: Literal["score", "deadline", "posted", "updated", "jev"] = "score",
     labels: Optional[list[str]] = Query(default=None, description="latest feedback label, e.g. bid"),
     limit: int = Query(default=50, le=500),
     offset: int = 0,
@@ -712,6 +712,7 @@ def list_opportunities(
         "deadline": [dl.is_(None), dl, scores.c.score.desc()],
         "posted": [opportunities.c.posted_at.desc(), scores.c.score.desc()],
         "updated": [opportunities.c.updated_at.desc(), scores.c.score.desc()],
+        "jev": [jev_assessments.c.fit.is_(None), jev_assessments.c.fit.desc(), scores.c.score.desc()],
     }[sort]
     with engine.connect() as conn:
         total = conn.execute(select(func.count()).select_from(joined).where(and_(*conds))).scalar()
