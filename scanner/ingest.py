@@ -26,8 +26,8 @@ import httpx
 from sqlalchemy import insert, select, update
 
 from .config import BULK_CSV_URL, SAM_API_URL, ingest_set_asides, load_profiles, settings
-from .db import engine, opportunities, opportunity_versions, runs, utcnow
-from .identity import is_older_posting, key_for_row, material_changed, origin_key, parse_award
+from .db import engine, notice_aliases, opportunities, opportunity_versions, runs, utcnow
+from .identity import key_for_row, material_changed, origin_key, parse_award, posting_wins
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 
@@ -35,6 +35,9 @@ HASH_FIELDS = (
     "title", "type", "set_aside_code", "response_deadline", "naics", "psc",
     "pop_state", "pop_city", "description", "active",
 )
+# Award dollars are not part of the hash (adding them would rewrite every row
+# on the next extract). They are still kept in the version history.
+SNAPSHOT_FIELDS = HASH_FIELDS + ("award_amount",)
 
 
 # ---------------------------------------------------------------- parsing ---
@@ -182,7 +185,7 @@ def _jsonable(v):
 
 def _snapshot(conn, notice_id: str, now: datetime) -> None:
     """Keep the content an amendment is about to overwrite (amendment history)."""
-    old = conn.execute(select(opportunities.c.version, *[opportunities.c[f] for f in HASH_FIELDS])
+    old = conn.execute(select(opportunities.c.version, *[opportunities.c[f] for f in SNAPSHOT_FIELDS])
                        .where(opportunities.c.notice_id == notice_id)).first()
     if old is None:
         return
@@ -210,6 +213,10 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
     stats = {"seen": 0, "kept": 0, "new": 0, "updated": 0, "unchanged": 0, "linked": 0}
     with engine.begin() as conn:
         stored = {r.notice_id: dict(r._mapping) for r in conn.execute(select(opportunities))}
+        aliases = {
+            r.sam_notice_id: r.notice_id
+            for r in conn.execute(select(notice_aliases.c.sam_notice_id, notice_aliases.c.notice_id))
+        }
         sol_index: dict[tuple, str] = {}
         for rec in stored.values():
             key = key_for_row(rec)
@@ -226,6 +233,11 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
                 conn.execute(insert(opportunities), to_insert)
                 to_insert.clear()
 
+        def link(sam_id: str, canonical_id: str) -> None:
+            remember_alias(conn, sam_id, canonical_id)
+            if sam_id and sam_id != canonical_id:
+                aliases[sam_id] = canonical_id
+
         for row in rows:
             stats["seen"] += 1
             if not row.get("notice_id") or row.get("set_aside_code") not in allowed_set_asides:
@@ -235,6 +247,8 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
                 row.pop(carry, None)
             key = key_for_row(row)
             canonical_id = row["notice_id"] if row["notice_id"] in stored else None
+            if canonical_id is None and aliases.get(row["notice_id"]) in stored:
+                canonical_id = aliases[row["notice_id"]]
             if canonical_id is None and key is not None:
                 canonical_id = sol_index.get(key)
 
@@ -254,20 +268,21 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
                 continue
 
             prev = stored[canonical_id]
+            current_sam = prev.get("sam_notice_id") or canonical_id
             same_notice = canonical_id == row["notice_id"]
-            if not same_notice and is_older_posting(row.get("posted_at"), prev.get("posted_at")):
-                remember_alias(conn, row["notice_id"], canonical_id)
+            # A different notice id replaces the posting we kept only when it
+            # wins on date, or on notice id when the dates tie. Replays of the
+            # loser, in any order, only add an alias.
+            if row["notice_id"] != current_sam and not posting_wins(
+                    row["notice_id"], row.get("posted_at"), current_sam, prev.get("posted_at")):
+                link(row["notice_id"], canonical_id)
                 stats["linked"] += 1
-                stats["unchanged"] += 1
-                continue
-            # The original notice id stays in later CSV extracts. Once a newer
-            # posting is the record, don't let that older row overwrite it.
-            if (same_notice and prev.get("sam_notice_id") not in (None, "", row["notice_id"])
-                    and is_older_posting(row.get("posted_at"), prev.get("posted_at"))):
                 stats["unchanged"] += 1
                 continue
             if row.get("description") is None:
                 row["description"] = prev.get("description")
+            if not row.get("solicitation_number"):
+                row["solicitation_number"] = prev.get("solicitation_number")
             # The search API omits award dollars. An empty value there is "not
             # in this payload", not "the award was withdrawn". The bulk CSV is
             # the full record, so an empty Award$ there is real.
@@ -277,12 +292,9 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
             row["sam_notice_id"] = row["notice_id"]
             hash_changed = prev.get("content_hash") != row["content_hash"]
             material = material_changed(prev, row)
-            # The daily CSV repeats an amendment we already folded in. Same
-            # notice id, same text: nothing to do. A different notice id with
-            # the same text still counts (its files may be new).
-            already = (not same_notice and prev.get("sam_notice_id") == row["notice_id"]
-                       and not hash_changed and not material)
-            if not hash_changed and not material and (same_notice or already):
+            sol_changed = (row.get("solicitation_number") or None) != (prev.get("solicitation_number") or None)
+            # The daily CSV repeats the posting we already kept.
+            if row["notice_id"] == current_sam and not hash_changed and not material and not sol_changed:
                 stats["unchanged"] += 1
                 continue
             flush()
@@ -294,7 +306,7 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
                           sam_notice_id=row["sam_notice_id"])
             conn.execute(update(opportunities).where(opportunities.c.notice_id == canonical_id).values(**values))
             if not same_notice:
-                remember_alias(conn, row["notice_id"], canonical_id)
+                link(row["notice_id"], canonical_id)
                 stats["linked"] += 1
             stored[canonical_id] = {**prev, **values, "notice_id": canonical_id}
             if key is not None:

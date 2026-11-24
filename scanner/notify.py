@@ -26,7 +26,13 @@ def _alert_version(row: dict) -> int:
 
 
 def alert_label(row: dict) -> str | None:
-    """Human label for an amendment alert. None when this is the first alert."""
+    """Human label for an amendment alert. None the first time we alert this one.
+
+    An amendment that is the first time the score crosses the line is still a
+    new match. "Amendment to …" is only for a solicitation we already sent.
+    """
+    if not row.get("has_prior_alert"):
+        return None
     if _alert_version(row) <= 1:
         return None
     sol = (row.get("solicitation_number") or "").strip() or row.get("notice_id")
@@ -55,7 +61,8 @@ def _pending(conn, profile_id: str, channel: str, buckets: tuple[str, ...], min_
         notifications.c.profile_id == profile_id,
         notifications.c.channel == channel,
     )).exists()
-    q = (select(scores, opportunities, eff.label("effective_alert_version"))
+    q = (select(scores, opportunities, eff.label("effective_alert_version"),
+                prior.label("has_prior_alert"))
          .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
          .where(scores.c.profile_id == profile_id, scores.c.bucket.in_(buckets),
                 scores.c.score >= min_score, ~already, or_(eff > 1, ~prior))

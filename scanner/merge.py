@@ -121,23 +121,39 @@ def _adopt(conn, canonical_id: str, latest: dict, now) -> None:
         sam_notice_id=latest.get("sam_notice_id") or latest["notice_id"],
     )
     conn.execute(update(opportunities).where(opportunities.c.notice_id == canonical_id).values(**values))
-    # The files for the amendment live on the new SAM id. Re-read them.
+
+
+def _invalidate_derived(conn, canonical_id: str) -> None:
+    """Document text and Jev answers may have come from the other posting.
+
+    Drop them even when the canonical row already held the newest content, so
+    the next cycle reads the posting we kept instead of trusting a transferred
+    check that happens to share its version number.
+    """
     conn.execute(update(document_checks).where(document_checks.c.notice_id == canonical_id)
                  .values(notice_version=0))
+    conn.execute(delete(jev_assessments).where(jev_assessments.c.notice_id == canonical_id))
 
 
 def _silence_already_alerted(conn, canonical_id: str) -> None:
     """Don't announce a merged amendment that one of its notice ids already sent.
 
-    A bookkeeping row (status skipped, original send time) blocks the next
-    cycle from treating it as unseen. A solicitation nobody was told about is
-    left alone, so the first real alert can still go out.
+    The alert counter moves past every notification version we kept. Otherwise
+    the next real amendment would reuse a version number that already has a
+    row, and the send would be swallowed. A bookkeeping row (status skipped,
+    original send time) covers the counter when no kept row sits on it.
+    A solicitation nobody was told about is left alone.
     """
     rows = list(conn.execute(select(notifications).where(notifications.c.notice_id == canonical_id)))
     if not rows:
         return
     alert_version = conn.execute(select(opportunities.c.alert_version)
                                  .where(opportunities.c.notice_id == canonical_id)).scalar() or 1
+    retained = max(int(r.notice_version or 0) for r in rows)
+    if retained > alert_version:
+        alert_version = retained
+        conn.execute(update(opportunities).where(opportunities.c.notice_id == canonical_id)
+                     .values(alert_version=alert_version))
     seen: set[tuple] = set()
     for row in rows:
         key = (row.profile_id, row.channel)
@@ -195,6 +211,7 @@ def _merge(conn) -> dict:
             conn.execute(delete(opportunities).where(opportunities.c.notice_id == dup_id))
             removed += 1
         _adopt(conn, canon_id, latest, now)
+        _invalidate_derived(conn, canon_id)
         _silence_already_alerted(conn, canon_id)
     return {"groups": groups_merged, "removed": removed}
 

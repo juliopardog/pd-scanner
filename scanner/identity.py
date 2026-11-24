@@ -117,6 +117,20 @@ def is_older_posting(incoming_posted, current_posted) -> bool:
     return incoming < current
 
 
+def posting_wins(incoming_id: str, incoming_posted, current_sam_id: str, current_posted) -> bool:
+    """Whether a different SAM notice should replace the posting we already kept.
+
+    A later `posted_at` wins. When the timestamps are equal (or missing), the
+    greater notice id wins. That choice does not depend on CSV row order, so
+    ingesting the same extract again does not flip the record or alert again.
+    """
+    if is_older_posting(current_posted, incoming_posted):
+        return True
+    if is_older_posting(incoming_posted, current_posted):
+        return False
+    return (incoming_id or "") > (current_sam_id or "")
+
+
 def origin_key(row: dict) -> tuple:
     """Earliest posting we saw wins the permanent id (so history stays put)."""
     seen = as_utc(row.get("first_seen_at")) or as_utc(row.get("posted_at"))

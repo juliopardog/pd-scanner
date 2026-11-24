@@ -435,13 +435,14 @@ def _fmt_local(dt: datetime) -> str:
 FIELD_LABELS = {"title": "title", "type": "notice type", "set_aside_code": "set-aside",
                 "response_deadline": "deadline", "naics": "NAICS", "psc": "PSC",
                 "pop_state": "place-of-performance state", "pop_city": "place-of-performance city",
-                "description": "description", "active": "active flag"}
+                "description": "description", "active": "active flag",
+                "award_amount": "award amount"}
 
 
 def _snapshot_of(opp: dict) -> dict:
-    from .ingest import HASH_FIELDS
+    from .ingest import SNAPSHOT_FIELDS
     out = {}
-    for f in HASH_FIELDS:
+    for f in SNAPSHOT_FIELDS:
         v = opp.get(f)
         out[f] = _iso(v) if isinstance(v, datetime) else v
     return out

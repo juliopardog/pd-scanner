@@ -12,8 +12,8 @@ from sqlalchemy import insert, select, text, update
 from scanner import documents, ingest, notify, scoring
 from scanner.config import load_profiles
 from scanner.db import (
-    engine, feedback, metadata, notice_aliases, notifications, opportunities,
-    opportunity_versions, scores,
+    document_checks, engine, feedback, jev_assessments, metadata, notice_aliases,
+    notifications, opportunities, opportunity_versions, scores,
 )
 
 NOW = datetime.now(timezone.utc)
@@ -378,3 +378,141 @@ def test_schema_upgrade_adds_columns_and_merges(monkeypatch):
     notify.run(_profiles())
     # The amendment was already alerted before the upgrade, so nothing new goes out.
     assert sent == []
+
+
+def test_equal_posted_dates_do_not_flip_or_realert_on_reingest(monkeypatch):
+    sent = _alert(monkeypatch)
+    profiles = _profiles()
+    posted = NOW - timedelta(days=2)
+    low = notice("aaa-low", posted_at=posted, response_deadline=NOW + timedelta(days=21))
+    high = notice("zzz-high", posted_at=posted, response_deadline=NOW + timedelta(days=40))
+    ingest.upsert([low, high], ALLOWED)
+    scoring.score_all(profiles)
+    notify.run(profiles)
+    row = _one()
+    assert row.sam_notice_id == "zzz-high"
+    assert as_utc_deadline(row) > NOW + timedelta(days=30)
+    version, alert, sent_once = row.version, row.alert_version, len(sent)
+
+    ingest.upsert([high, low], ALLOWED)
+    ingest.upsert([low, high], ALLOWED)
+    scoring.score_all(profiles)
+    notify.run(profiles)
+    again = _one()
+    assert again.sam_notice_id == "zzz-high"
+    assert again.version == version and again.alert_version == alert
+    assert len(sent) == sent_once
+
+
+def as_utc_deadline(row):
+    from scanner.db import as_utc
+    return as_utc(row.response_deadline)
+
+
+def test_first_qualifying_amendment_alerts_as_a_new_match(monkeypatch):
+    sent = _alert(monkeypatch)
+    profiles = _profiles()
+    ingest.upsert([notice(pop_state="TX", pop_city="Austin", office_state="TX",
+                          description="Install carpet tile in Austin, Texas.")], ALLOWED)
+    scoring.score_all(profiles)
+    notify.run(profiles)
+    assert sent == []
+    ingest.upsert([notice(
+        AMEND, posted_at=NOW - timedelta(days=1),
+        pop_state="GA", pop_city="Atlanta", office_state="GA",
+        description="Install carpet tile in Atlanta, Georgia.",
+        response_deadline=NOW + timedelta(days=30),
+    )], ALLOWED)
+    scoring.score_all(profiles)
+    notify.run(profiles)
+    assert len(sent) == 1
+    assert sent[0]["event"] == "opportunity.match" and sent[0]["alert_label"] is None
+    with engine.connect() as conn:
+        assert conn.execute(select(notifications.c.kind)).scalar() == "new"
+
+
+def test_merged_alert_counter_skips_versions_already_used(monkeypatch):
+    sent = _alert(monkeypatch)
+    profiles = _profiles()
+    older = notice(posted_at=NOW - timedelta(days=10))
+    newer = notice("mmm-amend", posted_at=NOW - timedelta(days=1),
+                   response_deadline=NOW + timedelta(days=35), description="Amendment 0001.")
+    with engine.begin() as conn:
+        conn.execute(insert(opportunities).values(
+            **older, content_hash=ingest.content_hash(older), version=1, alert_version=1,
+            sam_notice_id=ORIG, first_seen_at=NOW - timedelta(days=9), updated_at=NOW - timedelta(days=9)))
+        conn.execute(insert(opportunities).values(
+            **newer, content_hash=ingest.content_hash(newer), version=5, alert_version=5,
+            sam_notice_id="mmm-amend", first_seen_at=NOW - timedelta(days=1),
+            updated_at=NOW - timedelta(days=1)))
+        for ver in (1, 3, 5):
+            conn.execute(insert(notifications).values(
+                notice_id="mmm-amend", profile_id="pardo-digital", channel="webhook", kind="updated",
+                notice_version=ver, status="sent", detail="HTTP 204",
+                sent_at=NOW - timedelta(days=1)))
+    from scanner.merge import merge_duplicate_solicitations
+    merge_duplicate_solicitations()
+    assert _one().alert_version >= 5
+
+    ingest.upsert([notice(
+        "zzz-later", posted_at=NOW, response_deadline=NOW + timedelta(days=50),
+        description="Amendment 0002.",
+    )], ALLOWED)
+    row = _one()
+    assert row.alert_version > 5
+    scoring.score_all(profiles)
+    notify.run(profiles)
+    assert len(sent) == 1 and sent[0]["alert_label"] == f"Amendment to {SOL}"
+
+
+def test_merge_drops_a_transferred_document_check_when_content_stays():
+    kept = notice(posted_at=NOW - timedelta(days=1))
+    older = notice("older-dup", posted_at=NOW - timedelta(days=8))
+    with engine.begin() as conn:
+        conn.execute(insert(opportunities).values(
+            **kept, content_hash=ingest.content_hash(kept), version=1, alert_version=1,
+            sam_notice_id=ORIG, first_seen_at=NOW - timedelta(days=12), updated_at=NOW - timedelta(days=1)))
+        conn.execute(insert(opportunities).values(
+            **older, content_hash=ingest.content_hash(older), version=1, alert_version=1,
+            sam_notice_id="older-dup", first_seen_at=NOW - timedelta(days=2),
+            updated_at=NOW - timedelta(days=8)))
+        conn.execute(insert(document_checks).values(
+            notice_id="older-dup", notice_version=1, status="ok", files=1, chars=500))
+        conn.execute(insert(jev_assessments).values(
+            notice_id="older-dup", profile_id="pardo-digital", notice_version=1,
+            doc_chars=500, fit=80, it_remote=0.1, line="flooring"))
+    from scanner.merge import merge_duplicate_solicitations
+    merge_duplicate_solicitations()
+    with engine.connect() as conn:
+        check = conn.execute(select(document_checks)).one()
+        jev = conn.execute(select(jev_assessments)).all()
+    assert check.notice_id == ORIG and check.notice_version == 0
+    assert jev == []
+
+
+def test_alias_survives_a_corrected_solicitation_number():
+    ingest.upsert([notice()], ALLOWED)
+    ingest.upsert([notice(AMEND, posted_at=NOW - timedelta(days=1), description="Amendment 0001.")], ALLOWED)
+    ingest.upsert([notice(
+        AMEND, solicitation_number="CORRECTED-SOL-99999", posted_at=NOW - timedelta(days=1),
+        description="Amendment 0001.",
+    )], ALLOWED)
+    row = _one()
+    assert row.notice_id == ORIG
+    assert row.solicitation_number == "CORRECTED-SOL-99999"
+    with engine.connect() as conn:
+        assert conn.execute(select(notice_aliases.c.notice_id)
+                            .where(notice_aliases.c.sam_notice_id == AMEND)).scalar() == ORIG
+
+
+def test_award_amount_is_kept_in_the_version_diff():
+    ingest.upsert([notice(award_amount="100000")], ALLOWED)
+    ingest.upsert([notice(award_amount="250000")], ALLOWED)
+    with engine.connect() as conn:
+        snap = conn.execute(select(opportunity_versions)).one()
+        opp = dict(conn.execute(select(opportunities)).one()._mapping)
+        from scanner.api import _versions
+        versions = _versions(conn, opp)
+    assert snap.snapshot["award_amount"] == "100000"
+    assert any(c["field"] == "award_amount" and c["from"] == "100000" and c["to"] == "250000"
+               for c in versions[0]["changes"])
