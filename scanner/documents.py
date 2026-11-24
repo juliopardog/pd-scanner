@@ -174,10 +174,16 @@ def _parse_dt(s: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def fetch_notice(client: httpx.Client, notice_id: str, existing: dict[str, dict]) -> tuple[list[dict], list[str]]:
-    """Return (rows to store, resource ids to keep as they are)."""
+def fetch_notice(client: httpx.Client, notice_id: str, existing: dict[str, dict],
+                 sam_notice_id: str | None = None) -> tuple[list[dict], list[str]]:
+    """Return (rows to store, resource ids to keep as they are).
+
+    `notice_id` is our permanent id. `sam_notice_id` is the posting SAM.gov
+    currently serves (an amendment has a different one). Files are stored under
+    the permanent id.
+    """
     rows, keep = [], []
-    attachments = list_resources(client, notice_id)
+    attachments = list_resources(client, sam_notice_id or notice_id)
     # newest first; SAM lists amendments' files alongside the originals
     attachments.sort(key=lambda a: a.get("postedDate") or "", reverse=True)
     files = 0
@@ -304,14 +310,16 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
                 stats["stopped_early"] = True
                 break
             with engine.connect() as conn:
-                version = conn.execute(select(opportunities.c.version)
-                                       .where(opportunities.c.notice_id == notice_id)).scalar()
+                found = conn.execute(select(opportunities.c.version, opportunities.c.sam_notice_id)
+                                     .where(opportunities.c.notice_id == notice_id)).first()
+                version = found.version if found else None
+                sam_id = (found.sam_notice_id if found and found.sam_notice_id else notice_id)
                 existing = {r.resource_id: dict(r._mapping) for r in conn.execute(
                     select(notice_documents.c.resource_id, notice_documents.c.status)
                     .where(notice_documents.c.notice_id == notice_id))}
             try:
                 time.sleep(PAUSE_SECONDS)
-                rows, keep = fetch_notice(client, notice_id, existing)
+                rows, keep = fetch_notice(client, notice_id, existing, sam_notice_id=sam_id)
                 status, detail = ("ok" if rows or keep else "none"), None
             except Exception as e:
                 rows, keep, status = [], list(existing), "error"

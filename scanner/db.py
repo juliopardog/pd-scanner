@@ -18,11 +18,17 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
-# One row per SAM.gov notice (latest version). `version` increments when the
-# content hash changes (amendments, deadline extensions, new description).
+# One row per solicitation we are tracking (latest content). The primary key is
+# the first SAM notice id we stored, so feedback and alerts stay attached when
+# SAM publishes an amendment under a new notice id. That later id is
+# `sam_notice_id` (and a row in notice_aliases). `version` increments on any
+# content change. `alert_version` increments only for a material change
+# (due date, set-aside, award value, place of performance, ...); a
+# description-only edit does not.
 opportunities = Table(
     "opportunities", metadata,
     Column("notice_id", String(64), primary_key=True),
+    Column("sam_notice_id", String(64), index=True),
     Column("solicitation_number", String(128), index=True),
     Column("title", Text),
     Column("department", String(255)),
@@ -48,9 +54,18 @@ opportunities = Table(
     Column("description", Text),
     Column("source", String(16)),           # bulk_csv | api
     Column("content_hash", String(64)),
+    Column("award_amount", String(32)),    # SAM Award$; empty until an award is posted
     Column("version", Integer, default=1),
+    Column("alert_version", Integer, default=1),
     Column("first_seen_at", DateTime(timezone=True), default=utcnow),
     Column("updated_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Other SAM notice ids that are the same solicitation (amendments, reposts).
+notice_aliases = Table(
+    "notice_aliases", metadata,
+    Column("sam_notice_id", String(64), primary_key=True),
+    Column("notice_id", String(64), nullable=False, index=True),
 )
 
 # Score of one notice for one profile. Recomputed whenever the notice or the
@@ -269,6 +284,34 @@ if engine.dialect.name == "sqlite":
         cur.close()
 
 
+def ensure_schema() -> None:
+    """Add columns introduced after the first deploy. create_all does not alter.
+
+    Safe to run every startup. Existing rows keep their notice id; sam_notice_id
+    starts as that id, and alert_version starts as the current content version
+    so alerts already recorded still match.
+    """
+    from sqlalchemy import inspect, text
+    with engine.begin() as conn:
+        cols = {c["name"] for c in inspect(conn).get_columns("opportunities")}
+        for name, ddl in (
+            ("sam_notice_id", "VARCHAR(64)"),
+            ("award_amount", "VARCHAR(32)"),
+            ("alert_version", "INTEGER"),
+        ):
+            if name not in cols:
+                conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
+        conn.execute(text(
+            "UPDATE opportunities SET sam_notice_id = notice_id "
+            "WHERE sam_notice_id IS NULL OR sam_notice_id = ''"))
+        conn.execute(text(
+            "UPDATE opportunities SET alert_version = COALESCE(version, 1) "
+            "WHERE alert_version IS NULL"))
+        conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS ix_opportunities_sam_notice_id "
+            "ON opportunities (sam_notice_id)"))
+
+
 def init_db() -> None:
     # The api and worker containers start together; if both try to create the
     # tables at the same moment one of them can lose the race. Just retry.
@@ -276,6 +319,9 @@ def init_db() -> None:
     for attempt in range(5):
         try:
             metadata.create_all(engine)
+            ensure_schema()
+            from .merge import merge_duplicate_solicitations
+            merge_duplicate_solicitations()
             return
         except Exception:
             if attempt == 4:
