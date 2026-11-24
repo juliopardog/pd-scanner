@@ -1,0 +1,75 @@
+"""Long-running worker: python -m scanner.scheduler
+
+- every SCANNER_INTERVAL_HOURS (default 3): ingest (bulk CSV if changed,
+  plus API delta within its daily allowance) -> score -> instant alerts/webhooks
+- once a day at SCANNER_DIGEST_HOUR (local time of SCANNER_TZ, default 7am
+  America/New_York): a fresh scan followed by the email digest. Whether today's
+  digest went out is recorded in the database, so restarts never send it twice.
+
+Each cycle is logged in `runs` (job "cycle"); see scanner/cycle.py.
+
+On AWS you'd replace this loop with EventBridge Scheduler triggering the same
+`python -m scanner run` command (ECS task or Lambda container) — see README.
+"""
+from __future__ import annotations
+
+import time
+import traceback
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select
+
+from . import ingest
+from .config import settings
+from .cycle import run_cycle
+from .db import engine, init_db, runs, utcnow
+
+INTERVAL = settings.interval_hours * 3600
+DIGEST_HOUR = settings.digest_hour
+TZ = ZoneInfo(settings.tz)
+TICK = 300  # seconds between checks of "is anything due?"
+
+
+def digest_sent_today(now: datetime) -> bool:
+    """True once today's digest went out, or after 3 failed tries (no retry storm)."""
+    local_midnight = now.astimezone(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(runs.c.status, func.count()).select_from(runs)
+            .where(runs.c.job == "digest", runs.c.started_at >= local_midnight.astimezone(timezone.utc))
+            .group_by(runs.c.status)
+        ).all()
+    counts = dict(rows)
+    return counts.get("ok", 0) > 0 or counts.get("failed", 0) >= 3
+
+
+def cycle(digest: bool) -> None:
+    started = utcnow()
+    now = datetime.now(TZ)
+    print(f"[{now:%Y-%m-%d %H:%M %Z}] {'scan + digest' if digest else 'scan'}", flush=True)
+    result = run_cycle(digest=digest, use_api=True, trigger="worker",
+                       echo=lambda name, value: print(f"  {name}:", value, flush=True))["notify"]
+    if digest:
+        digests = [r["digest"] for r in result.values() if isinstance(r, dict) and "digest" in r]
+        ok = all(isinstance(d, dict) and d.get("ok") for d in digests)
+        ingest._log_run("digest", started, "ok" if ok else "failed", {"result": str(result)[:2000]})
+
+
+def main() -> None:
+    init_db()
+    last_scan = 0.0
+    while True:
+        try:
+            now = datetime.now(TZ)
+            digest_due = now.hour >= DIGEST_HOUR and not digest_sent_today(now)
+            if digest_due or time.monotonic() - last_scan >= INTERVAL or last_scan == 0.0:
+                cycle(digest=digest_due)
+                last_scan = time.monotonic()
+        except Exception:
+            traceback.print_exc()
+        time.sleep(TICK)
+
+
+if __name__ == "__main__":
+    main()

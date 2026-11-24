@@ -1,0 +1,61 @@
+"""One scan cycle: ingest (bulk CSV + API delta) -> score -> notify.
+
+Every cycle is logged as one `runs` row (job "cycle") with the same stats the
+worker prints, so the dashboard can answer "did every scheduled scan run?".
+Used by the worker (scanner.scheduler) and by `python -m scanner run`.
+"""
+from __future__ import annotations
+
+import json
+import traceback
+from typing import Callable
+
+from sqlalchemy import insert
+
+from . import ingest, notify, scoring
+from .config import load_profiles
+from .db import engine, runs, utcnow
+
+
+def _plain(obj):
+    """Stats as JSON-safe values (datetimes etc. become strings)."""
+    return json.loads(json.dumps(obj, default=str))
+
+
+def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
+              trigger: str = "worker", echo: Callable[[str, object], None] | None = None) -> dict:
+    """Run one cycle and log it. Re-raises after logging if a step fails."""
+    started = utcnow()
+    out: dict = {}
+
+    def step(name: str, value) -> None:
+        out[name] = value
+        if echo:
+            echo(name, value)
+
+    status, error = "ok", None
+    try:
+        step("ingest_bulk", ingest.ingest_bulk())
+        if use_api:
+            try:
+                step("ingest_api", ingest.ingest_api())
+            except Exception as e:  # API limits must never block the bulk path
+                step("ingest_api", f"error: {e}")
+        profiles = load_profiles()
+        step("score", scoring.score_all(profiles))
+        step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))
+        return out
+    except Exception as e:
+        status = "failed"
+        tb = traceback.format_exc().strip().splitlines()
+        error = {"error": f"{type(e).__name__}: {e}"[:1000], "traceback": "\n".join(tb[-12:])[:4000]}
+        raise
+    finally:
+        stats = {**_plain(out), "digest": digest, "trigger": trigger}
+        if dry_run:
+            stats["dry_run"] = True
+        if error:
+            stats.update(error)
+        with engine.begin() as conn:
+            conn.execute(insert(runs).values(job="cycle", started_at=started, finished_at=utcnow(),
+                                             status=status, stats=stats))

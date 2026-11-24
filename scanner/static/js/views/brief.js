@@ -1,0 +1,125 @@
+import { get, post } from "../api.js";
+import {
+  agency, ago, due, empty, errorBox, fmtWhen, greeting, html, labelBadge, mount, num, plural,
+  scoreRing, skeleton, todayLong, untilText,
+} from "../ui.js";
+import { bindQuickActions, pickCard, timeline, timelineEvents } from "./common.js";
+
+const ALL_BUCKETS = ["interested", "maybe", "not_useful"];
+
+function summarySentence(s) {
+  const parts = [];
+  parts.push(s.cycles ? `${plural(s.cycles, "scan")} ran${s.cycles_failed ? ` (${s.cycles_failed} failed)` : ""}` : "no scans ran");
+  if (s.new_interested) parts.push(`${s.new_interested} new strong match${s.new_interested > 1 ? "es" : ""}`);
+  if (s.new_maybe) parts.push(`${s.new_maybe} new possible match${s.new_maybe > 1 ? "es" : ""}`);
+  if (!s.new_interested && !s.new_maybe) parts.push("no new matches");
+  if (s.amended) parts.push(plural(s.amended, "amendment"));
+  if (s.dropped) parts.push(`${s.dropped} dropped off the list`);
+  const sent = [];
+  if (s.emails_sent) sent.push(plural(s.emails_sent, "email"));
+  if (s.webhooks_sent) sent.push(plural(s.webhooks_sent, "bot alert"));
+  parts.push(sent.length ? `${sent.join(" and ")} sent` : "no alerts sent");
+  if (s.annotations || s.proposals) parts.push(`bots added ${plural(s.annotations + s.proposals, "note")}`);
+  const failed = s.alerts_failed + s.cycles_failed;
+  parts.push(failed ? `${plural(s.alerts_failed, "alert")} failed` : "nothing failed");
+  const txt = parts.join(", ");
+  return txt.charAt(0).toUpperCase() + txt.slice(1) + ".";
+}
+
+export async function render(el, { ctx, isCurrent }) {
+  mount(el, html`<div class="hero">${skeleton()}</div><div class="section">${skeleton(2)}</div>`);
+  let sys, act, picks, maybes, dueSoon;
+  try {
+    [sys, act, picks, maybes, dueSoon] = await Promise.all([
+      ctx.refreshSystem(),
+      get("/activity"),
+      get("/opportunities", { bucket: "interested", limit: 8 }),
+      get("/opportunities", { bucket: "maybe", limit: 6 }),
+      get("/opportunities", { bucket: ALL_BUCKETS, labels: ["interested", "bid"], sort: "deadline", limit: 8 }),
+    ]);
+  } catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
+  if (!isCurrent()) return;
+  sys = sys || {};
+  const s = act.summary;
+  const sinceTxt = act.since_source === "last_visit"
+    ? html`Since your last visit <span class="since">(${fmtWhen(act.since)})</span>:`
+    : act.since_source === "default" ? html`In the last 24 hours:` : html`Since ${fmtWhen(act.since)}:`;
+  const tile = (label, value, opts = {}) => html`
+    <a class="kpi${opts.hot && value ? " hot" : ""}" href="${opts.href || "#/activity"}">
+      <div class="label">${label}</div>
+      <div class="value ${value ? "" : "zero"}">${num(value)}</div>
+      <div class="sub ${opts.subClass || ""}">${opts.sub || ""}</div></a>`;
+  const events = timelineEvents(act).slice(0, 14);
+  const notes = act.annotations.slice(0, 3);
+  const pending = ctx.state.pendingProposals;
+  const best = sys.best_this_week;
+  const firstName = (ctx.state.user || "julio").replace(/^./, (c) => c.toUpperCase());
+  const nextScan = sys.next_cycle_at ? untilText(sys.next_cycle_at) : "—";
+
+  mount(el, html`
+    <section class="hero" aria-labelledby="brief-h">
+      <div class="label primary">01 / Brief · ${todayLong()}</div>
+      <h1 id="brief-h">${greeting()}, <span class="accent">${firstName}</span></h1>
+      <p class="summary">${sinceTxt} ${summarySentence(s)}</p>
+      <div class="label" style="margin-top:12px">Last scan ${ago(sys.last_cycle_at)} · next ${nextScan} · digest ${sys.digest_sent_today ? "sent today" : untilText(sys.next_digest_at)}</div>
+    </section>
+    <div class="kpis">
+      ${tile("New interested", s.new_interested, { hot: true, href: "#/opportunities?bucket=interested&sort=posted", sub: `${num(sys.buckets?.interested)} open in total` })}
+      ${tile("New maybe", s.new_maybe, { href: "#/opportunities?bucket=maybe&sort=posted", sub: `${num(sys.buckets?.maybe)} open in total` })}
+      ${tile("Amended", s.amended, { href: "#/activity", sub: s.dropped ? `${s.dropped} dropped off` : "deadline or text changed" })}
+      ${tile("Due in 7 days", s.due_7_days, { hot: true, href: "#/opportunities?due=7&sort=deadline", sub: "interested + maybe" })}
+      ${tile("Alerts sent", s.emails_sent + s.webhooks_sent, {
+        href: "#/activity?tab=alerts", sub: s.alerts_failed ? `${s.alerts_failed} failed` : "none failed",
+        subClass: s.alerts_failed ? "danger" : "" })}
+    </div>
+
+    <div class="grid-2 section">
+      <div>
+        <div class="section-head"><h2>Top picks</h2><a class="small" href="#/opportunities?bucket=interested">All interested →</a></div>
+        <div class="picks" id="picks">
+          ${picks.items.length ? picks.items.map((o) => pickCard(o)) : empty(
+            "No interested matches right now.",
+            html`The scanner is tracking ${num(sys.total_notices)} set-aside notices${best ? html`; the best new one this week scored <strong style="display:inline">${Math.round(best.score)}</strong> (<a href="#/opp/${encodeURIComponent(best.notice_id)}">${best.title}</a>)` : ""}. Interested starts at 50.`)}
+        </div>
+
+        <div class="section-head section"><h2>Worth a look</h2><a class="small" href="#/opportunities?bucket=maybe">All maybes →</a></div>
+        <div class="card flush list">
+          ${maybes.items.length ? maybes.items.map((o) => html`
+            <a class="list-item" href="#/opp/${encodeURIComponent(o.notice_id)}">
+              ${scoreRing(o.score, { size: "sm", bucket: o.bucket })}
+              <div class="grow"><div class="t">${o.title}</div><div class="s">${agency(o)}</div></div>
+              ${due(o.response_deadline)}
+            </a>`) : html`<div style="padding:16px">${empty("No maybes open.", "Maybes score 35–49: worth a glance, not an alert.")}</div>`}
+        </div>
+      </div>
+
+      <div>
+        <div class="section-head"><h2>Due soon</h2><a class="small" href="#/pipeline">Pipeline →</a></div>
+        <div class="card flush list">
+          ${dueSoon.items.length ? dueSoon.items.map((o) => html`
+            <a class="list-item" href="#/opp/${encodeURIComponent(o.notice_id)}">
+              <div class="grow"><div class="t">${o.title}</div><div class="s">${labelBadge(o.label)} ${agency(o)}</div></div>
+              ${due(o.response_deadline)}
+            </a>`) : html`<div style="padding:16px">${empty("Nothing marked yet.", "Mark a notice Interested or Bid and it shows here, soonest deadline first.")}</div>`}
+        </div>
+
+        <div class="section-head section"><h2>What happened</h2><a class="small" href="#/activity">Full log →</a></div>
+        <div class="card">
+          ${events.length ? timeline(events) : empty("Quiet since your last visit.", "No scans, alerts or bot actions in this window.")}
+        </div>
+
+        <div class="section-head section"><h2>Bots said</h2><a class="small" href="#/bots">Bots →</a></div>
+        <div class="card stack">
+          ${pending ? html`<a class="btn" href="#/bots">${plural(pending, "proposal")} waiting for your review</a>` : html`<div class="muted small">No rule proposals waiting.</div>`}
+          ${notes.length ? notes.map((n) => html`
+            <div><div class="label">${n.author} · ${n.kind.replace(/_/g, " ")}${n.fit_score != null ? ` · fit ${Math.round(n.fit_score)}` : ""}</div>
+              <a href="#/opp/${encodeURIComponent(n.notice_id)}" class="small">${n.title}</a>
+              <div class="small muted">${n.body.length > 200 ? n.body.slice(0, 200) + "…" : n.body}</div></div>`)
+            : html`<div class="muted small">No new bot notes ${act.since_source === "last_visit" ? "since your last visit" : "in the last 24 hours"}.</div>`}
+        </div>
+      </div>
+    </div>`);
+
+  bindQuickActions(el.querySelector("#picks"));
+  post("/auth/seen").catch(() => {});
+}

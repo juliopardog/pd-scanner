@@ -1,0 +1,239 @@
+// Small UI toolkit: safe HTML templates, Eastern-time formatting, shared pieces.
+
+// ------------------------------------------------------------- templating --
+class Raw { constructor(s) { this.s = s; } toString() { return this.s; } }
+export const raw = (s) => new Raw(String(s ?? ""));
+const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+export const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ESC[c]);
+function render(v) {
+  if (v === null || v === undefined || v === false) return "";
+  if (v instanceof Raw) return v.s;
+  if (Array.isArray(v)) return v.map(render).join("");
+  return esc(String(v));
+}
+/** Tagged template: interpolations are escaped unless wrapped in raw()/html``. */
+export function html(strings, ...vals) {
+  let out = strings[0];
+  vals.forEach((v, i) => { out += render(v) + strings[i + 1]; });
+  return new Raw(out);
+}
+export function mount(el, tpl) { el.innerHTML = render(tpl); return el; }
+
+// ----------------------------------------------------------------- time ---
+export const TZ = "America/New_York";
+const fmt = (opts) => new Intl.DateTimeFormat("en-US", { timeZone: TZ, ...opts });
+const F = {
+  time: fmt({ hour: "numeric", minute: "2-digit" }),
+  dayTime: fmt({ weekday: "short", hour: "numeric", minute: "2-digit" }),
+  date: fmt({ month: "short", day: "numeric" }),
+  dateY: fmt({ month: "short", day: "numeric", year: "numeric" }),
+  full: fmt({ weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
+  ymd: fmt({ year: "numeric", month: "2-digit", day: "2-digit" }),
+  weekdayLong: fmt({ weekday: "long", month: "long", day: "numeric" }),
+  hour: fmt({ hour: "numeric", hourCycle: "h23" }),
+};
+export const toDate = (v) => (v instanceof Date ? v : v ? new Date(v) : null);
+const sameDay = (a, b) => F.ymd.format(a) === F.ymd.format(b);
+export function fmtTime(v) { const d = toDate(v); return d ? F.time.format(d) : "—"; }
+export function fmtDate(v) {
+  const d = toDate(v); if (!d) return "—";
+  return d.getFullYear() === new Date().getFullYear() ? F.date.format(d) : F.dateY.format(d);
+}
+export function fmtFull(v) { const d = toDate(v); return d ? F.full.format(d) : "—"; }
+/** "2:41 PM" today, "Tue 9:12 PM" this week, else "Nov 12, 2:41 PM". */
+export function fmtWhen(v) {
+  const d = toDate(v); if (!d) return "—";
+  const now = new Date();
+  if (sameDay(d, now)) return F.time.format(d);
+  if (Math.abs(now - d) < 6 * 864e5) return F.dayTime.format(d);
+  return `${fmtDate(d)}, ${F.time.format(d)}`;
+}
+export function ago(v) {
+  const d = toDate(v); if (!d) return "never";
+  const s = (Date.now() - d) / 1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  if (s < 86400) { const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60); return m && h < 6 ? `${h} h ${m} min ago` : `${h} h ago`; }
+  const days = Math.round(s / 86400); return `${days} day${days === 1 ? "" : "s"} ago`;
+}
+export function untilText(v) {
+  const d = toDate(v); if (!d) return "—";
+  const s = (d - Date.now()) / 1000;
+  if (s <= 0) return "due now";
+  return sameDay(d, new Date()) ? F.time.format(d) : fmtWhen(d);
+}
+export function greeting() {
+  const h = Number(F.hour.format(new Date()));
+  return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+}
+export const todayLong = () => F.weekdayLong.format(new Date());
+
+/** Deadline countdown: red < 7 days, amber < 14. */
+export function due(deadline, { long = false } = {}) {
+  const d = toDate(deadline);
+  if (!d) return html`<span class="due later">no deadline listed</span>`;
+  const ms = d - Date.now();
+  const days = ms / 864e5;
+  let txt, cls;
+  if (ms < 0) { txt = `closed ${fmtDate(d)}`; cls = "closed"; }
+  else if (sameDay(d, new Date())) { txt = `due today ${F.time.format(d)}`; cls = "urgent"; }
+  else if (days < 1.5 && sameDay(d, new Date(Date.now() + 864e5))) { txt = `due tomorrow ${F.time.format(d)}`; cls = "urgent"; }
+  else {
+    const n = Math.ceil(days);
+    txt = `due in ${n} days`; cls = n < 7 ? "urgent" : n < 14 ? "soon" : "later";
+    if (long) txt += ` · ${fmtDate(d)}`;
+  }
+  return html`<span class="due ${cls}" title="${fmtFull(d)} Eastern">${txt}</span>`;
+}
+
+// ---------------------------------------------------------- vocabulary ---
+export const TRACKS = { cloud_it: "Cloud & IT", flooring: "Commercial Flooring" };
+export const trackName = (t) => TRACKS[t] || (t ? t.replace(/_/g, " ") : "—");
+export const LABELS = {
+  interested: "Interested", bid: "Bid", won: "Won", lost: "Lost", no_bid: "No-bid", not_interested: "Not interested",
+};
+export const REJECT = {
+  set_aside: "set-aside not targeted", inactive: "notice inactive/archived", notice_type: "notice type not targeted",
+  cancelled: "cancelled", deadline_passed: "deadline passed", deadline_too_close: "deadline too close to bid",
+  not_relevant: "not relevant to your tracks", geography: "outside your target states",
+  duplicate: "older duplicate of the same solicitation", no_tracks: "no tracks configured",
+};
+export const BASIS = {
+  pop: "from the notice's place of performance",
+  text: "named in the notice text (place of performance left blank)",
+  office: "guessed from the contracting office's state, not confirmed",
+  remote: "remote / nationwide work",
+  unknown: "not stated in the notice",
+};
+export const CHANNEL = { email: "Email alert", digest: "Daily digest email", webhook: "Bot alert (webhook)" };
+
+export function setAsideBadge(code) {
+  if (!code) return "";
+  if (code.startsWith("SDVOSB")) return html`<span class="badge sdvosb" title="${code}">SDVOSB${code === "SDVOSBS" ? " sole source" : ""}</span>`;
+  if (code === "VSA" || code === "VSS") return html`<span class="badge va" title="${code}">VA veteran${code === "VSS" ? " sole source" : ""}</span>`;
+  if (code === "SBA") return html`<span class="badge" title="SBA">Small business</span>`;
+  if (code === "SBP") return html`<span class="badge" title="SBP">Partial small biz</span>`;
+  return html`<span class="badge">${code}</span>`;
+}
+export const labelBadge = (l) => (l ? html`<span class="badge label-${l}">${LABELS[l] || l}</span>` : "");
+export const bucketBadge = (b) => html`<span class="badge bucket-${b}">${b === "not_useful" ? "not useful" : b}</span>`;
+
+export function agency(o) {
+  const parts = [o.department, o.subtier, o.office].filter(Boolean);
+  const uniq = parts.filter((p, i) => parts.indexOf(p) === i);
+  return uniq.slice(-2).join(" · ") || "—";
+}
+export function place(o) {
+  const st = o.resolved_state || o.pop_state;
+  return [o.pop_city, st].filter(Boolean).join(", ") || (o.location_basis === "remote" ? "Remote" : "—");
+}
+
+// ------------------------------------------------------------ pieces ---
+export function scoreRing(score, { size = "", bucket } = {}) {
+  const s = Math.max(0, Math.min(100, Number(score) || 0));
+  const r = 15.5, c = 2 * Math.PI * r;
+  const cls = bucket ? (bucket === "interested" ? "" : bucket === "maybe" ? "maybe" : "low")
+    : s >= 50 ? "" : s >= 35 ? "maybe" : "low";
+  return html`<div class="ring ${size} ${cls}" role="img" aria-label="Score ${Math.round(s)} out of 100">
+    <svg viewBox="0 0 36 36" aria-hidden="true"><circle class="track-c" cx="18" cy="18" r="${r}" fill="none" stroke-width="3"/>
+    <circle class="val" cx="18" cy="18" r="${r}" fill="none" stroke-width="3" stroke-dasharray="${(c * s / 100).toFixed(2)} ${c.toFixed(2)}"/></svg>
+    <span>${Math.round(s)}</span></div>`;
+}
+
+/** "+30 NAICS 238330" -> {pts: 30, text: "NAICS 238330"} */
+export function parseReason(r) {
+  const m = /^([+-])(\d+(?:\.\d+)?)\s+(.*)$/.exec(r || "");
+  if (!m) return { pts: null, text: r || "" };
+  return { pts: (m[1] === "-" ? -1 : 1) * Number(m[2]), text: m[3] };
+}
+export function topReasons(reasons, n = 3) {
+  return (reasons || []).map(parseReason).filter((x) => x.pts && x.pts > 0)
+    .sort((a, b) => b.pts - a.pts).slice(0, n);
+}
+export function reasonList(items) {
+  return html`<ul class="reasons">${items.map((x) => html`<li><span class="pts ${x.pts < 0 ? "neg" : ""}">${x.pts > 0 ? "+" : ""}${x.pts ?? ""}</span><span>${x.text}</span></li>`)}</ul>`;
+}
+
+export function empty(title, body) {
+  return html`<div class="empty"><strong>${title}</strong>${body}</div>`;
+}
+export const skeleton = (n = 1) => html`${Array.from({ length: n }, () => html`<div class="skeleton"></div>`)}`;
+
+export function errorBox(err) {
+  return empty("Couldn't load this.", err && err.message ? err.message : String(err));
+}
+
+let toastTimer;
+export function toast(msg, { error = false } = {}) {
+  let el = document.querySelector(".toast");
+  if (!el) { el = document.createElement("div"); el.className = "toast"; el.setAttribute("role", "status"); document.body.append(el); }
+  el.className = `toast${error ? " error" : ""}`;
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 3600);
+}
+
+export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+export const num = (n) => Number(n || 0).toLocaleString("en-US");
+
+// --------------------------------------------------- scan cycle wording ---
+export function describeBulk(b) {
+  if (!b) return null;
+  if (typeof b === "string") return `SAM.gov file: ${b}`;
+  if (b.skipped) return "SAM.gov file unchanged since last scan";
+  const n = b.new || 0, u = b.updated || 0;
+  return `Pulled the new SAM.gov file: ${num(n)} new, ${num(u)} amended postings`;
+}
+export function describeApi(a) {
+  if (!a) return null;
+  if (typeof a === "string") return a.startsWith("error") ? `Same-day SAM.gov check failed (${a.slice(7)})` : a;
+  if (a.skipped) {
+    const s = a.skipped;
+    if (s.includes("ago")) return "Same-day SAM.gov check waiting (calls are spaced out)";
+    if (s.includes("allowance")) return "Same-day SAM.gov checks used up for today";
+    if (s.includes("KEY")) return "Same-day SAM.gov check off (no API key)";
+    return `Same-day SAM.gov check skipped: ${s}`;
+  }
+  return `Same-day SAM.gov check: ${plural(a.requests || 0, "API call")}, ${num(a.new || 0)} new`;
+}
+export function describeNotify(n) {
+  if (!n || typeof n !== "object") return null;
+  let bots = 0, botFail = 0, emails = 0, emailFail = 0, digest = 0;
+  for (const p of Object.values(n)) {
+    if (!p || typeof p !== "object") continue;
+    if (p.webhook && typeof p.webhook === "object") { bots += p.webhook.sent || 0; botFail += p.webhook.failed || 0; }
+    if (p.email && typeof p.email === "object") { if (p.email.ok) emails += p.email.matches || 0; else emailFail += p.email.matches || 0; }
+    if (p.digest && typeof p.digest === "object" && p.digest.ok) digest += p.digest.matches || 0;
+  }
+  const parts = [];
+  if (bots) parts.push(plural(bots, "bot alert"));
+  if (emails) parts.push(`${plural(emails, "match", "matches")} emailed`);
+  if (digest) parts.push(`digest with ${plural(digest, "match", "matches")}`);
+  if (botFail) parts.push(`${botFail} bot alert${botFail > 1 ? "s" : ""} failed`);
+  if (emailFail) parts.push(`${emailFail} email${emailFail > 1 ? "s" : ""} failed`);
+  return parts.length ? parts.join(", ") : "No new alerts needed";
+}
+export function describeCycle(run) {
+  const s = run.stats || {};
+  const lines = [describeBulk(s.ingest_bulk), describeApi(s.ingest_api), describeNotify(s.notify)].filter(Boolean);
+  if (run.status === "failed") lines.unshift(`Failed: ${s.error || "unknown error"}`);
+  return lines;
+}
+
+// --------------------------------------------------------------- icons ---
+const P = {
+  brief: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  opps: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
+  pipeline: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="10" rx="1"/><rect x="17" y="4" width="4" height="6" rx="1"/>',
+  activity: '<path d="M12 7v5l3 2"/><circle cx="12" cy="12" r="9"/>',
+  bots: '<rect x="4" y="8" width="16" height="12" rx="2"/><path d="M12 4v4M9 14h.01M15 14h.01"/>',
+  settings: '<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>',
+  alert: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/>',
+  wifi: '<path d="M2 8.8a15 15 0 0 1 20 0M5 12.9a10 10 0 0 1 14 0M8.5 16.4a5 5 0 0 1 7 0M12 20h.01"/><path d="m3 3 18 18"/>',
+  ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+  back: '<path d="m15 18-6-6 6-6"/>',
+  chev: '<path d="m9 6 6 6-6 6"/>',
+  out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+};
+export const icon = (name, cls = "") => raw(`<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${P[name] || ""}</svg>`);

@@ -1,0 +1,18 @@
+{
+  "name": "Pardo Digital — Opportunity Command",
+  "short_name": "PD Scanner",
+  "description": "Federal contract opportunities scored for Pardo Digital LLC.",
+  "id": "/app/",
+  "start_url": "/app/#/brief",
+  "scope": "/app/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#07100b",
+  "theme_color": "#07100b",
+  "icons": [
+    { "src": "/app/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/app/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/app/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/app/icons/pd.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

@@ -1,0 +1,200 @@
+import { get, post } from "../api.js";
+import {
+  agency, BASIS, bucketBadge, CHANNEL, due, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
+  labelBadge, mount, parseReason, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName,
+} from "../ui.js";
+
+const CATS = [
+  ["naics", "NAICS code"], ["psc", "Product/service code"], ["kw", "Keywords"], ["sa", "Set-aside"],
+  ["type", "Notice type"], ["geo", "Location"],
+];
+
+function category(text, pts) {
+  if (/^NAICS/.test(text)) return "naics";
+  if (/^PSC/.test(text)) return "psc";
+  if (/in (title|description)$/.test(text)) return "kw";
+  if (pts < 0) return "neg";
+  if (/^set-aside/.test(text)) return "sa";
+  if (/remote|location|place of performance|named in text|contracting office/.test(text)) return "geo";
+  return "type";
+}
+
+function breakdown(score) {
+  const reasons = score.reasons || [];
+  const rejected = reasons.filter((r) => r.startsWith("REJECTED"));
+  const capped = reasons.find((r) => r.startsWith("(keywords capped"));
+  const parsed = reasons.map(parseReason).filter((x) => x.pts !== null);
+  const sums = Object.fromEntries([...CATS.map(([k]) => [k, 0]), ["neg", 0]]);
+  for (const x of parsed) sums[category(x.text, x.pts)] += x.pts;
+  if (capped) sums.kw = Math.min(sums.kw, Number((/(\d+)/.exec(capped) || [0, 40])[1]));
+  const pos = CATS.reduce((a, [k]) => a + Math.max(0, sums[k]), 0);
+  const scale = Math.max(100, pos);
+  const pct = (v) => `${(100 * Math.abs(v) / scale).toFixed(2)}%`;
+  return html`
+    ${rejected.map((r) => html`<div class="note" style="border-color:oklch(62% .24 25 / .5);margin-bottom:12px"><strong class="danger">Rejected:</strong> ${r.replace(/^REJECTED \([^)]*\):\s*/, "")} <span class="label">(${REJECT[score.rejected_by] || score.rejected_by})</span></div>`)}
+    <div class="bar" role="img" aria-label="Points added: ${Math.round(pos)}">
+      ${CATS.filter(([k]) => sums[k] > 0).map(([k, label]) => html`<span class="seg-${k}" style="width:${pct(sums[k])}" title="${label}: +${sums[k]}"></span>`)}
+    </div>
+    ${sums.neg < 0 ? html`<div class="bar" style="margin-top:6px;background:transparent" role="img" aria-label="Points removed: ${-sums.neg}"><span class="seg-neg" style="width:${pct(sums.neg)}" title="Penalties: ${sums.neg}"></span></div>` : ""}
+    <div class="legend">
+      ${CATS.filter(([k]) => sums[k]).map(([k, label]) => html`<span><i class="seg-${k}"></i>${label} ${sums[k] > 0 ? "+" : ""}${sums[k]}</span>`)}
+      ${sums.neg ? html`<span><i class="seg-neg"></i>Penalties ${sums.neg}</span>` : ""}
+      <span class="tabular" style="color:var(--foreground)">= ${Math.round(score.score)} ${pos - (-sums.neg) > 100 ? "(capped at 100)" : ""}</span>
+    </div>
+    <ul class="reasons" style="margin-top:14px">
+      ${reasons.filter((r) => !r.startsWith("REJECTED")).map((r) => {
+        const x = parseReason(r);
+        return html`<li><span class="pts ${x.pts < 0 ? "neg" : ""}">${x.pts === null ? "" : (x.pts > 0 ? "+" : "") + x.pts}</span><span>${x.text}</span></li>`;
+      })}
+    </ul>`;
+}
+
+function spark(hist) {
+  if (hist.length < 2) return "";
+  const W = 300, H = 64, pad = 4;
+  const xs = hist.map((_, i) => pad + (i * (W - 2 * pad)) / (hist.length - 1));
+  const ys = hist.map((h) => H - pad - ((Math.max(0, Math.min(100, h.score)) / 100) * (H - 2 * pad)));
+  const line = xs.map((x, i) => `${i ? "L" : "M"}${x.toFixed(1)},${ys[i].toFixed(1)}`).join(" ");
+  const y50 = H - pad - 0.5 * (H - 2 * pad);
+  return html`<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Score over time">
+    <line class="th" x1="0" x2="${W}" y1="${y50}" y2="${y50}"/>
+    <path class="area" d="${line} L${xs[xs.length - 1]},${H} L${xs[0]},${H} Z"/><path class="line" d="${line}"/></svg>`;
+}
+
+function changeLine(c) {
+  if (c.field === "description") return html`<li class="change">Description text changed</li>`;
+  const fmt = (v) => (c.field === "response_deadline" && v ? fmtFull(v) : v || "none");
+  return html`<li class="change">${c.label}: <span class="from">${fmt(c.from)}</span> → <strong>${fmt(c.to)}</strong></li>`;
+}
+
+export async function render(el, { arg, ctx, isCurrent }) {
+  mount(el, skeleton(3));
+  let d;
+  try { d = await get(`/opportunities/${encodeURIComponent(arg)}`); }
+  catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
+  if (!isCurrent()) return;
+  const o = d.opportunity, s = d.score || { score: 0, bucket: "not_useful", reasons: [] };
+  const latest = d.feedback.length ? d.feedback[d.feedback.length - 1] : null;
+  const byBot = {};
+  for (const a of d.annotations) (byBot[a.author] = byBot[a.author] || []).push(a);
+  const stateTxt = s.resolved_state || o.pop_state;
+  const placeTxt = [o.pop_city, stateTxt].filter(Boolean).join(", ") || (s.location_basis === "remote" ? "Remote / nationwide" : "Not stated");
+
+  mount(el, html`
+    <a href="#/opportunities" class="small" data-back>${icon("back")} Back</a>
+    <div class="detail-head" style="margin-top:12px">
+      <div class="back-col">${scoreRing(s.score, { size: "lg", bucket: s.bucket })}</div>
+      <div>
+        <div class="label primary">${o.type || "Notice"} · v${o.version}</div>
+        <h1 style="margin-top:6px">${o.title}</h1>
+        <div class="muted" style="margin-top:6px">${agency(o)}</div>
+        <div class="row" style="margin-top:12px">
+          ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
+          ${bucketBadge(s.bucket)} ${due(o.response_deadline, { long: true })}
+        </div>
+      </div>
+      <div class="stack" style="align-items:flex-end">
+
+        <a class="btn primary" href="${o.link}" target="_blank" rel="noopener noreferrer">Open on SAM.gov ${icon("ext")}</a>
+      </div>
+    </div>
+
+    <div class="grid-2 section detail-grid">
+      <div class="stack" style="gap:24px">
+        <section class="card"><div class="section-head"><h2>Why it scored ${Math.round(s.score)}</h2><span class="label">${s.reasons.length} rules applied</span></div>${breakdown(s)}</section>
+
+        <section class="card"><div class="section-head"><h2>Description</h2>
+          ${o.description && o.description.length > 1200 ? html`<button class="btn ghost sm" data-expand>Show all</button>` : ""}</div>
+          ${o.description ? html`<div class="desc" id="desc">${o.description}</div>` : empty("No description text.", "SAM.gov didn't include text for this notice — open it on SAM.gov for attachments.")}
+        </section>
+
+        <section class="card"><div class="section-head"><h2>Version history</h2><span class="label">now v${o.version}</span></div>
+          <ol class="timeline">${d.versions.map((v) => html`<li><span class="node ${v.changes.length ? "amber" : "muted"}"></span>
+            <div class="when">v${v.version}${v.seen_at ? ` · ${fmtWhen(v.seen_at)}` : ""}</div>
+            <div class="what">${v.summary}</div>
+            ${v.changes.length ? html`<ul class="reasons" style="margin-top:4px">${v.changes.map(changeLine)}</ul>` : ""}</li>`)}</ol>
+        </section>
+
+        <section class="card"><div class="section-head"><h2>Score history</h2></div>
+          ${d.score_history.length ? html`${spark(d.score_history)}
+            <ul class="reasons">${[...d.score_history].reverse().map((h) => html`<li><span class="pts">${Math.round(h.score)}</span>
+              <span>${fmtWhen(h.scored_at)} · ${h.prev_bucket ? html`${h.prev_bucket.replace("_", " ")} → ` : ""}${h.bucket.replace("_", " ")} · v${h.notice_version}${h.rejected_by ? ` · ${REJECT[h.rejected_by] || h.rejected_by}` : ""}</span></li>`)}</ul>`
+            : empty("No score changes recorded yet.", `Scored ${Math.round(s.score)} on ${fmtWhen(s.scored_at)}. Changes are kept from now on.`)}
+        </section>
+
+        <section class="card"><div class="section-head"><h2>Bot notes</h2><span class="label">${d.annotations.length} total</span></div>
+          ${d.annotations.length ? Object.entries(byBot).map(([bot, list]) => html`
+            <div class="label primary" style="margin:6px 0 8px">${bot}</div>
+            <div class="stack">${list.slice().reverse().map((a) => html`<div class="fit">
+              <div class="label">${a.kind.replace(/_/g, " ")}${a.fit_score != null ? ` · fit ${Math.round(a.fit_score)}` : ""} · ${fmtWhen(a.created_at)}</div>
+              <div class="desc" style="max-height:none">${a.body}</div></div>`)}</div>`)
+            : empty("No bot notes yet.", "grok-analyst and grok-scout post fit assessments here after a webhook alert.")}
+        </section>
+
+        <section class="card"><div class="section-head"><h2>Alerts sent</h2></div>
+          ${d.alerts.length ? html`<ul class="reasons">${d.alerts.map((a) => html`<li>
+            <span class="badge ${a.status === "failed" ? "fail" : "okb"}">${a.status}</span>
+            <span>${CHANNEL[a.channel] || a.channel} · v${a.notice_version} · ${fmtWhen(a.at)}${a.detail ? ` · ${a.detail}` : ""}</span></li>`)}</ul>`
+            : empty("No alerts for this notice.", s.score >= 55 ? "It qualifies; alerts go out at the next scan." : "Instant alerts go out at 55+; maybes go in the morning digest.")}
+        </section>
+      </div>
+
+      <aside class="stack aside-first" style="gap:24px">
+        <section class="card decision" aria-labelledby="dec-h">
+          <h2 id="dec-h">Your decision</h2>
+          <p class="small muted" style="margin:6px 0 12px">${latest ? html`Currently ${labelBadge(latest.label)} by ${latest.author}, ${fmtWhen(latest.created_at)}` : "No decision yet."}</p>
+          <div class="opts" role="group" aria-label="Label">
+            ${Object.entries(LABELS).map(([k, t]) => html`<button type="button" class="btn sm ${k === "not_interested" || k === "no_bid" || k === "lost" ? "ghost" : ""}" data-label="${k}" aria-pressed="false">${t}</button>`)}
+          </div>
+          <div class="field" style="margin-top:12px"><label class="label" for="note">Note (optional)</label>
+            <textarea class="input" id="note" maxlength="4000" placeholder="Why? e.g. site visit required, teaming partner needed"></textarea></div>
+          <button class="btn primary" id="save" style="width:100%;margin-top:12px" disabled>Save decision</button>
+        </section>
+
+        <section class="card"><h2 style="margin-bottom:14px">Key facts</h2>
+          <dl class="facts">
+            <div><dt>Deadline</dt><dd>${o.response_deadline ? html`${fmtFull(o.response_deadline)} ET<br>${due(o.response_deadline)}` : "Not listed"}</dd></div>
+            <div><dt>Posted</dt><dd>${fmtFull(o.posted_at)}</dd></div>
+            <div><dt>Place of performance</dt><dd>${placeTxt}<br><span class="small muted">${BASIS[s.location_basis] || s.location_basis || ""}</span></dd></div>
+            <div><dt>Set-aside</dt><dd>${o.set_aside || o.set_aside_code || "—"}</dd></div>
+            <div><dt>NAICS / PSC</dt><dd class="tabular">${o.naics || "—"} / ${o.psc || "—"}</dd></div>
+            <div><dt>Solicitation #</dt><dd class="tabular">${o.solicitation_number || "—"}</dd></div>
+            <div><dt>Contact</dt><dd>${o.contact_name || "—"}${o.contact_email ? html`<br><a href="mailto:${o.contact_email}">${o.contact_email}</a>` : ""}${o.contact_phone ? html`<br><a href="tel:${o.contact_phone}">${o.contact_phone}</a>` : ""}</dd></div>
+            <div><dt>Tracked since</dt><dd>${fmtWhen(o.first_seen_at)} · ${o.source === "api" ? "SAM.gov API" : "SAM.gov daily file"}</dd></div>
+          </dl>
+        </section>
+
+        <section class="card"><h2 style="margin-bottom:12px">Decision history</h2>
+          ${d.feedback.length ? html`<ol class="timeline">${d.feedback.slice().reverse().map((f) => html`<li><span class="node amber"></span>
+            <div class="when">${fmtWhen(f.created_at)} · ${f.author}</div><div class="what">${labelBadge(f.label)}</div>
+            ${f.note ? html`<div class="detail">${f.note}</div>` : ""}</li>`)}</ol>`
+            : html`<p class="small muted" style="margin:0">Nobody has labeled this yet.</p>`}
+        </section>
+      </aside>
+    </div>`);
+
+  // back goes to wherever we came from (keeps list filters)
+  el.querySelector("[data-back]").addEventListener("click", (e) => {
+    if (history.length > 1) { e.preventDefault(); history.back(); }
+  });
+  const exp = el.querySelector("[data-expand]");
+  if (exp) exp.addEventListener("click", () => { el.querySelector("#desc").classList.toggle("open"); exp.textContent = exp.textContent === "Show all" ? "Show less" : "Show all"; });
+
+  let chosen = null;
+  const save = el.querySelector("#save");
+  el.querySelector(".opts").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-label]"); if (!b) return;
+    chosen = b.dataset.label;
+    el.querySelectorAll("[data-label]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    save.disabled = false;
+    save.textContent = `Save: ${LABELS[chosen]}`;
+  });
+  save.addEventListener("click", async () => {
+    save.disabled = true;
+    try {
+      await post(`/opportunities/${encodeURIComponent(o.notice_id)}/feedback`, { label: chosen, note: el.querySelector("#note").value.trim() || null });
+      toast(`Saved: ${LABELS[chosen]}.`);
+      render(el, { arg, ctx, isCurrent });
+    } catch (err) { toast(err.message, { error: true }); save.disabled = false; }
+  });
+}

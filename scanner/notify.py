@@ -1,0 +1,202 @@
+"""Alerts: instant email for top matches, daily digest email, and a signed
+webhook to your bots for every useful match (new or amended)."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import html
+import json
+import smtplib
+from datetime import timezone
+from email.message import EmailMessage
+
+import httpx
+from sqlalchemy import and_, insert, select
+from sqlalchemy.exc import IntegrityError
+
+from .config import settings
+from .db import engine, notification_failures, notifications, opportunities, scores, utcnow
+
+
+def _pending(conn, profile_id: str, channel: str, buckets: tuple[str, ...], min_score: float = 0):
+    """Matches with no notification yet on this channel for their current version."""
+    already = select(notifications.c.id).where(and_(
+        notifications.c.notice_id == scores.c.notice_id,
+        notifications.c.profile_id == profile_id,
+        notifications.c.channel == channel,
+        notifications.c.notice_version == scores.c.notice_version,
+    )).exists()
+    q = (select(scores, opportunities)
+         .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
+         .where(scores.c.profile_id == profile_id, scores.c.bucket.in_(buckets),
+                scores.c.score >= min_score, ~already)
+         .order_by(scores.c.score.desc()))
+    return [dict(r._mapping) for r in conn.execute(q)]
+
+
+def _record(conn, row: dict, profile_id: str, channel: str, status: str, detail: str = "") -> None:
+    try:
+        with conn.begin_nested():
+            conn.execute(insert(notifications).values(
+                notice_id=row["notice_id"], profile_id=profile_id, channel=channel,
+                kind="new" if row["version"] == 1 else "updated",
+                notice_version=row["notice_version"], status=status, detail=detail[:2000],
+                sent_at=utcnow()))
+    except IntegrityError:
+        pass
+
+
+def _record_failure(conn, row: dict, profile_id: str, channel: str, detail: str) -> None:
+    """Log a failed send for the dashboard. It is NOT a `notifications` row, so the
+    same alert is still retried next cycle."""
+    with conn.begin_nested():
+        conn.execute(insert(notification_failures).values(
+            notice_id=row["notice_id"], profile_id=profile_id, channel=channel,
+            notice_version=row["notice_version"], detail=(detail or "")[:2000], failed_at=utcnow()))
+
+
+def payload(row: dict, profile_id: str) -> dict:
+    deadline = row.get("response_deadline")
+    if deadline is not None and deadline.tzinfo is None:   # stored as UTC
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    return {
+        "event": "opportunity.match" if row["version"] == 1 else "opportunity.updated",
+        "profile_id": profile_id,
+        "notice_id": row["notice_id"],
+        "version": row["version"],
+        "title": row["title"],
+        "solicitation_number": row["solicitation_number"],
+        "agency": " / ".join(filter(None, [row.get("department"), row.get("subtier"), row.get("office")])),
+        "type": row["type"],
+        "set_aside": row["set_aside_code"],
+        "naics": row["naics"],
+        "psc": row["psc"],
+        "state": row["resolved_state"],
+        "location_basis": row["location_basis"],
+        "response_deadline": deadline.isoformat() if deadline else None,
+        "score": row["score"],
+        "bucket": row["bucket"],
+        "track": row["track"],
+        "reasons": row["reasons"],
+        "sam_link": row["link"],
+        "api_link": f"{settings.public_base_url}/opportunities/{row['notice_id']}?profile={profile_id}",
+    }
+
+
+def send_webhook(body: dict) -> tuple[bool, str]:
+    data = json.dumps(body, default=str).encode()
+    headers = {"Content-Type": "application/json", "User-Agent": "opportunity-scanner/1.0"}
+    if settings.webhook_secret:
+        sig = hmac.new(settings.webhook_secret.encode(), data, hashlib.sha256).hexdigest()
+        headers["X-Scanner-Signature"] = f"sha256={sig}"
+    if settings.webhook_token:
+        t = settings.webhook_token
+        headers["Authorization"] = t if t.lower().startswith("bearer ") else f"Bearer {t}"
+    try:
+        r = httpx.post(settings.webhook_url, content=data, headers=headers, timeout=20)
+        return r.is_success, f"HTTP {r.status_code}"
+    except httpx.HTTPError as e:
+        return False, str(e)
+
+
+def _due(row: dict) -> str:
+    d = row.get("response_deadline")
+    return f"due {d:%Y-%m-%d}" if d else "no deadline listed"
+
+
+def _line(row: dict) -> str:
+    return (f"[{row['score']:.0f}] {row['title']}\n"
+            f"    {row['set_aside_code']} · NAICS {row['naics']} · {row['resolved_state'] or '?'} · {_due(row)}\n"
+            f"    {row['link']}")
+
+
+def _html_item(r: dict) -> str:
+    e = lambda v: html.escape(str(v or ""))  # noqa: E731
+    return (f"<li><b>[{r['score']:.0f}] <a href='{e(r['link'])}'>{e(r['title'])}</a></b><br>"
+            f"{e(r['set_aside_code'])} · NAICS {e(r['naics'])} · {e(r['resolved_state'] or '?')} · {_due(r)}"
+            f"<br><small>{e('; '.join(r['reasons'] or []))}</small></li>")
+
+
+def send_email(to: list[str], subject: str, rows: list[dict]) -> tuple[bool, str]:
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = settings.smtp_from or settings.smtp_user
+    msg["To"] = ", ".join(to)
+    msg.set_content("\n\n".join(_line(r) for r in rows))
+    msg.add_alternative(f"<ul>{''.join(_html_item(r) for r in rows)}</ul>", subtype="html")
+    try:
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=30) as s:
+            s.starttls()
+            if settings.smtp_user:
+                s.login(settings.smtp_user, settings.smtp_password)
+            s.send_message(msg)
+        return True, "sent"
+    except (smtplib.SMTPException, OSError) as e:
+        return False, str(e)
+
+
+def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) -> dict:
+    stats: dict[str, dict] = {}
+    with engine.connect() as conn:
+        for pid, profile in profiles.items():
+            cfg = profile.get("notify") or {}
+            th = profile.get("thresholds") or {}
+            s = stats.setdefault(pid, {})
+
+            # 1) webhook: every useful match, new or amended
+            if (cfg.get("webhook") or {}).get("enabled"):
+                min_score = float((cfg.get("webhook") or {}).get("min_score") or 0)
+                rows = _pending(conn, pid, "webhook", ("interested", "maybe"), min_score)
+                if not settings.webhook_url and not dry_run:
+                    s["webhook"] = f"{len(rows)} pending; SCANNER_WEBHOOK_URL not set"
+                else:
+                    sent = failed = 0
+                    for row in rows:
+                        if dry_run:
+                            print(json.dumps(payload(row, pid), default=str)[:300]); sent += 1; continue
+                        ok, detail = send_webhook(payload(row, pid))
+                        if ok:
+                            sent += 1; _record(conn, row, pid, "webhook", "sent", detail)
+                        else:
+                            failed += 1   # not in notifications -> retried next run
+                            _record_failure(conn, row, pid, "webhook", detail)
+                    s["webhook"] = {"sent": sent, "failed": failed}
+
+            email_cfg = cfg.get("email") or {}
+            to = email_cfg.get("to") or []
+            if not email_cfg.get("enabled"):
+                continue
+            smtp_ready = bool(settings.smtp_host and to)
+
+            # 2) instant email for top matches
+            rows = _pending(conn, pid, "email", ("interested",), th.get("instant_alert", 70))
+            if rows and (smtp_ready or dry_run):
+                subject = f"[{pid}] {len(rows)} strong opportunity match{'es' if len(rows) > 1 else ''}"
+                ok, detail = (True, "dry run") if dry_run else send_email(to, subject, rows)
+                if ok and not dry_run:
+                    for row in rows:
+                        _record(conn, row, pid, "email", "sent", detail)
+                elif not ok:
+                    for row in rows:
+                        _record_failure(conn, row, pid, "email", detail)
+                s["email"] = {"matches": len(rows), "ok": ok, "detail": detail}
+            elif rows:
+                s["email"] = f"{len(rows)} pending; SMTP or notify.email.to not configured"
+
+            # 3) daily digest of everything useful not yet digested
+            if digest and email_cfg.get("daily_digest"):
+                rows = _pending(conn, pid, "digest", ("interested", "maybe"))
+                if rows and (smtp_ready or dry_run):
+                    subject = f"[{pid}] Daily digest: {len(rows)} opportunities"
+                    ok, detail = (True, "dry run") if dry_run else send_email(to, subject, rows)
+                    if ok and not dry_run:
+                        for row in rows:
+                            _record(conn, row, pid, "digest", "sent", detail)
+                    elif not ok:
+                        for row in rows:
+                            _record_failure(conn, row, pid, "digest", detail)
+                    s["digest"] = {"matches": len(rows), "ok": ok}
+                elif rows:
+                    s["digest"] = f"{len(rows)} pending; SMTP or notify.email.to not configured"
+        conn.commit()
+    return stats

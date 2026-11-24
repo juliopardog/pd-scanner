@@ -1,0 +1,40 @@
+# One small server (e.g. AWS Lightsail / EC2 t4g.small) runs everything:
+#   docker compose up -d
+# Put HTTPS in front of the api (Caddy, an ALB, or Cloudflare Tunnel) before
+# giving the URL to your bots.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: scanner
+      POSTGRES_USER: scanner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scanner"]
+      interval: 10s
+    restart: unless-stopped
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      SCANNER_DATABASE_URL: postgresql+psycopg://scanner:${POSTGRES_PASSWORD}@db:5432/scanner
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["./config:/app/config:ro"]
+    depends_on: { db: { condition: service_healthy } }
+    restart: unless-stopped
+
+  worker:
+    build: .
+    command: ["python", "-m", "scanner.scheduler"]
+    env_file: .env
+    environment:
+      SCANNER_DATABASE_URL: postgresql+psycopg://scanner:${POSTGRES_PASSWORD}@db:5432/scanner
+    volumes: ["./config:/app/config:ro", "csvcache:/app/data"]
+    depends_on: { db: { condition: service_healthy } }
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  csvcache:

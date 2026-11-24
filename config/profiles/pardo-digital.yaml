@@ -1,0 +1,163 @@
+# Opportunity profile for Pardo Digital LLC.
+# One YAML file = one "profile". Add more files here later (new business line,
+# a teaming partner, a client you scout for) and every profile is scored
+# independently against the same ingested data.
+#
+# Edit this file to tune what you see. Bots can PROPOSE changes through the API
+# (POST /profiles/{id}/proposals); a human applies them here.
+
+id: pardo-digital
+name: Pardo Digital LLC
+uei: YC7JJRGHB535
+cage: 25HZ7
+
+# ---- Hard filters (fail any = "not_useful", with the reason recorded) -------
+set_asides:
+  # code: score bonus. Codes not listed here are rejected.
+  SDVOSBC: 20   # SDVOSB set-aside (FAR 19.14)
+  SDVOSBS: 20   # SDVOSB sole source
+  VSA: 15       # VA veteran-owned set-aside
+  VSS: 15       # VA veteran-owned sole source
+  SBA: 5        # Total small business set-aside
+  SBP: 3        # Partial small business set-aside
+
+notice_types:   # matched against the notice's ORIGINAL (base) type
+  Solicitation: 5
+  Combined Synopsis/Solicitation: 5
+  Presolicitation: 3
+  Sources Sought: 2        # no bid yet: chance to shape the requirement
+  Special Notice: 0
+  # Award Notice / Justification / Sale of Surplus Property are rejected.
+
+min_relevance: 15          # a track needs this many NAICS/PSC/keyword points to count
+min_days_to_respond: 3    # less than this = reject (can't produce a quality bid)
+tight_deadline_days: 7     # less than this = penalty
+
+geography:
+  states:                  # state code: score bonus
+    GA: 10
+    AL: 5
+    FL: 5
+    SC: 5
+    NC: 5
+    TN: 5
+    MS: 5
+  # When place of performance is blank (≈54% of SAM.gov notices), the scanner
+  # looks for these states/cities/bases in the title and description.
+  # Tracks with remote_ok: true are allowed even if the location is elsewhere
+  # or unknown, as long as nothing pins them to a non-target state.
+
+# ---- Business lines. Each notice is scored against every track; best wins --
+tracks:
+  cloud_it:
+    label: Cloud & IT
+    remote_ok: true
+    naics:                 # exact 6-digit match: points; 4-digit prefix: half
+      "541511": 25
+      "541512": 25
+      "541513": 20
+      "541519": 20
+      "518210": 25
+      "541430": 10
+      "611420": 10
+      "541613": 5
+      "811210": 3          # noisy: mostly medical/lab equipment repair
+      "423430": 5
+    psc_prefixes:          # Product Service Code prefix: points
+      "D": 15              # IT & telecom services
+      "7": 5               # IT products
+      "R4": 3              # professional support
+    keywords:              # word or phrase (case-insensitive): points; title counts 2x
+      aws: 12
+      amazon web services: 12
+      cloud: 8
+      migration: 5
+      infrastructure as code: 8
+      terraform: 8
+      devops: 8
+      kubernetes: 6
+      website: 8
+      web development: 10
+      web application: 10
+      software development: 8
+      application development: 8
+      database: 4
+      information technology: 4
+      help desk: 3
+      network: 2
+      bilingual: 6
+      spanish: 4
+    negative_keywords:     # matched anywhere: subtract points
+      dental: 25
+      medical equipment: 20
+      x-ray: 20
+      mri: 20
+      ultrasound: 20
+      phacoemulsification: 25
+      steris: 25
+      sterilizer: 20
+      calibration: 10
+      microscope: 15
+      laboratory equipment: 15
+      brand name or equal: 10
+      top secret: 15
+      ts/sci: 15
+      aircraft: 15
+      pyxis: 25            # pharmacy dispensing cabinets, not IT work
+
+  flooring:
+    label: Commercial Flooring
+    remote_ok: false
+    naics:
+      "238330": 30         # flooring contractors
+      "236220": 8          # commercial building construction (flooring often inside)
+      "238390": 8          # other building finishing
+      "561720": 3          # janitorial (floor care sometimes bundled)
+    psc_prefixes:
+      "Z1": 6              # maintenance/repair of buildings
+      "Z2": 6
+      "Y1": 4              # construction of buildings
+    keywords:
+      flooring: 15
+      floor covering: 15
+      carpet: 12
+      carpet tile: 12
+      vinyl: 8
+      luxury vinyl: 12
+      lvt: 12
+      lvp: 12
+      vct: 10
+      resilient floor: 12
+      laminate: 8
+      hardwood: 8
+      replace floor: 12
+      floor replacement: 12
+      floor repair: 12     # "Floor Repair/Replacement" titles
+      rubber base: 6
+      floor: 4
+    negative_keywords:
+      floor plan: 8
+      floor care: 6
+      dredging: 20
+      pavement: 10
+      roofing: 10
+      hvac: 8
+
+# ---- Buckets & alerts --------------------------------------------------------
+thresholds:
+  # Calibrated 2026-11-19 against real data: across 21k+ notices the best ever
+  # scored 52, and a textbook in-region flooring job (exact NAICS + PSC, small-
+  # business set-aside) lands around 55-60. SDVOSB set-asides add +15 more.
+  interested: 50           # score >= this -> "interested"
+  maybe: 35                # score >= this -> "maybe", below -> "not_useful"
+  instant_alert: 55        # score >= this -> immediate email/webhook
+
+notify:
+  email:
+    enabled: true
+    to: ["julio@pardodigital.com"]   # add more: ["a@x.com", "b@x.com"]; SMTP creds come from .env
+    daily_digest: true
+  webhook:
+    enabled: true
+    min_score: 55          # only send instant-alert matches to the bot routine
+    # URL + key come from .env (SCANNER_WEBHOOK_URL / SCANNER_WEBHOOK_TOKEN)

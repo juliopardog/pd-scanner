@@ -1,0 +1,228 @@
+"""Database schema (SQLAlchemy Core). SQLite locally, Postgres in production —
+only SCANNER_DATABASE_URL changes."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    JSON, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
+    Text, UniqueConstraint, create_engine, event,
+)
+
+from .config import settings
+
+metadata = MetaData()
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# One row per SAM.gov notice (latest version). `version` increments when the
+# content hash changes (amendments, deadline extensions, new description).
+opportunities = Table(
+    "opportunities", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("solicitation_number", String(128), index=True),
+    Column("title", Text),
+    Column("department", String(255)),
+    Column("subtier", String(255)),
+    Column("office", String(255)),
+    Column("posted_at", DateTime(timezone=True), index=True),
+    Column("type", String(64)),
+    Column("base_type", String(64)),
+    Column("set_aside_code", String(16), index=True),
+    Column("set_aside", String(128)),
+    Column("response_deadline", DateTime(timezone=True), index=True),
+    Column("naics", String(8), index=True),
+    Column("psc", String(8)),
+    Column("pop_city", String(128)),
+    Column("pop_state", String(8), index=True),
+    Column("pop_zip", String(16)),
+    Column("office_state", String(8)),
+    Column("active", String(8)),
+    Column("contact_name", String(255)),
+    Column("contact_email", String(255)),
+    Column("contact_phone", String(64)),
+    Column("link", Text),
+    Column("description", Text),
+    Column("source", String(16)),           # bulk_csv | api
+    Column("content_hash", String(64)),
+    Column("version", Integer, default=1),
+    Column("first_seen_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Score of one notice for one profile. Recomputed whenever the notice or the
+# profile changes, so tuning the YAML re-sorts history too.
+scores = Table(
+    "scores", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("score", Float, index=True),
+    Column("bucket", String(16), index=True),       # interested | maybe | not_useful
+    Column("track", String(32)),
+    Column("resolved_state", String(8)),
+    Column("location_basis", String(32)),           # pop | text | office | remote | unknown
+    Column("reasons", JSON),                        # ["+20 set-aside SDVOSBC", ...]
+    Column("rejected_by", String(64)),              # hard filter name, or null
+    Column("notice_version", Integer),
+    Column("profile_hash", String(64)),
+    Column("scored_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("notice_id", "profile_id", name="uq_score"),
+)
+
+# Human or bot judgement. This is the training signal for tuning the profile.
+feedback = Table(
+    "feedback", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("label", String(32)),        # interested|not_interested|bid|no_bid|won|lost
+    Column("note", Text),
+    Column("author", String(64)),       # token name, e.g. "grok-analyst" or "julio"
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Free-form analysis a bot attaches to a notice (summary, risks, fit, next steps).
+annotations = Table(
+    "annotations", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("author", String(64)),
+    Column("kind", String(32)),         # summary | fit_assessment | risk | action_items | other
+    Column("fit_score", Float, nullable=True),
+    Column("body", Text),
+    Column("data", JSON, nullable=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Profile changes suggested by bots; a human reviews and edits the YAML.
+proposals = Table(
+    "proposals", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("profile_id", String(64), index=True),
+    Column("author", String(64)),
+    Column("summary", Text),
+    Column("change", JSON),             # e.g. {"tracks.cloud_it.negative_keywords.dental": 30}
+    Column("evidence", JSON, nullable=True),   # notice ids that motivated it
+    Column("status", String(16), default="pending"),  # pending|accepted|rejected
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+)
+
+notifications = Table(
+    "notifications", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("channel", String(16)),      # email | webhook | digest
+    Column("kind", String(16)),         # new | updated | digest
+    Column("notice_version", Integer),
+    Column("status", String(16)),       # sent | failed | skipped
+    Column("detail", Text),
+    Column("sent_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("notice_id", "profile_id", "channel", "notice_version", name="uq_notification"),
+)
+
+runs = Table(
+    "runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("job", String(32), index=True),  # cycle | ingest_bulk | ingest_api | digest
+    Column("started_at", DateTime(timezone=True), default=utcnow),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("status", String(16)),
+    Column("stats", JSON),
+    Column("source_etag", String(128)),
+)
+
+# Content of a notice BEFORE an amendment overwrote it. `version` is the version
+# this snapshot was (the row in `opportunities` now holds version + 1 or later).
+opportunity_versions = Table(
+    "opportunity_versions", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("version", Integer),
+    Column("captured_at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("snapshot", JSON),           # the hashed fields, as they were
+)
+
+# Appended whenever a notice's score or bucket changes for a profile.
+score_history = Table(
+    "score_history", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("notice_version", Integer),
+    Column("score", Float),
+    Column("bucket", String(16)),
+    Column("prev_score", Float, nullable=True),
+    Column("prev_bucket", String(16), nullable=True),
+    Column("rejected_by", String(64), nullable=True),
+    Column("scored_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Alert sends that failed. Kept apart from `notifications` so the failed send is
+# still retried on the next cycle (a row in `notifications` means "done").
+notification_failures = Table(
+    "notification_failures", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("channel", String(16)),
+    Column("notice_version", Integer),
+    Column("detail", Text),
+    Column("failed_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# A human decision on a bot proposal (proposals.status is updated too).
+proposal_reviews = Table(
+    "proposal_reviews", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("proposal_id", Integer, index=True),
+    Column("status", String(16)),       # accepted | rejected
+    Column("note", Text, nullable=True),
+    Column("reviewer", String(64)),
+    Column("decided_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Dashboard visits, for "since your last visit".
+user_visits = Table(
+    "user_visits", metadata,
+    Column("user", String(64), primary_key=True),
+    Column("last_seen_at", DateTime(timezone=True)),
+    Column("prev_seen_at", DateTime(timezone=True), nullable=True),
+)
+
+
+def as_utc(dt: datetime | None) -> datetime | None:
+    """SQLite hands datetimes back without tzinfo; everything stored is UTC."""
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+engine = create_engine(settings.database_url, future=True)
+
+if engine.dialect.name == "sqlite":
+    @event.listens_for(engine, "connect")
+    def _sqlite_pragmas(dbapi_conn, _):  # pragma: no cover
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA foreign_keys=ON")
+        cur.close()
+
+
+def init_db() -> None:
+    # The api and worker containers start together; if both try to create the
+    # tables at the same moment one of them can lose the race. Just retry.
+    import time
+    for attempt in range(5):
+        try:
+            metadata.create_all(engine)
+            return
+        except Exception:
+            if attempt == 4:
+                raise
+            time.sleep(2 + attempt * 2)

@@ -1,0 +1,118 @@
+"""Command line: python -m scanner <command>
+
+  init                      create tables
+  ingest [--force] [--file PATH] [--api]   pull SAM.gov data
+  score [--rescore]         score all notices for all profiles
+  notify [--digest] [--dry-run]
+  run [--digest]            ingest + score + notify (what the scheduler calls)
+  top [--profile ID] [-n 20] [--bucket maybe]   print best matches
+  explain NOTICE_ID         show every scoring reason for one notice
+  serve [--port 8000] [--docs]   start the API + dashboard (/docs only with --docs)
+  dashboard-password [--write-env FILE]   make the dashboard login hash for .env
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from sqlalchemy import select
+
+from . import ingest, notify, scoring
+from .config import load_profiles
+from .db import engine, init_db, opportunities, scores
+
+
+def _print(obj) -> None:
+    print(json.dumps(obj, indent=2, default=str))
+
+
+def cmd_top(profile: str | None, n: int, bucket: str) -> None:
+    profiles = load_profiles()
+    pid = profile or next(iter(profiles))
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(scores.c.score, scores.c.track, scores.c.resolved_state, scores.c.location_basis,
+                   opportunities.c.title, opportunities.c.set_aside_code, opportunities.c.naics,
+                   opportunities.c.response_deadline, opportunities.c.notice_id, opportunities.c.type)
+            .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
+            .where(scores.c.profile_id == pid, scores.c.bucket == bucket)
+            .order_by(scores.c.score.desc()).limit(n)).all()
+    for r in rows:
+        due = r.response_deadline.strftime("%Y-%m-%d") if r.response_deadline else "—"
+        print(f"{r.score:5.1f}  {r.track:<9} {r.resolved_state or '?':<3}({r.location_basis[:4]}) "
+              f"{r.set_aside_code:<8} {r.naics or '':<7} due {due}  {r.title[:80]}\n"
+              f"       {r.type} · {r.notice_id}")
+    print(f"\n{len(rows)} shown ({bucket}, profile {pid})")
+
+
+def cmd_explain(notice_id: str) -> None:
+    profiles = load_profiles()
+    with engine.connect() as conn:
+        opp = conn.execute(select(opportunities).where(opportunities.c.notice_id == notice_id)).first()
+    if not opp:
+        raise SystemExit("notice not found")
+    opp = dict(opp._mapping)
+    print(f"{opp['title']}\n{opp['link']}\n")
+    for pid, p in profiles.items():
+        s = scoring.score_notice(opp, p)
+        print(f"[{pid}] score={s['score']} bucket={s['bucket']} track={s['track']} "
+              f"state={s['resolved_state']} ({s['location_basis']})")
+        for reason in s["reasons"]:
+            print(f"   {reason}")
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="scanner")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("init")
+    p = sub.add_parser("ingest"); p.add_argument("--force", action="store_true")
+    p.add_argument("--file", type=Path); p.add_argument("--api", action="store_true")
+    p.add_argument("--api-days", type=int, default=1)
+    p = sub.add_parser("score"); p.add_argument("--rescore", action="store_true")
+    p = sub.add_parser("notify"); p.add_argument("--digest", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("run"); p.add_argument("--digest", action="store_true")
+    p.add_argument("--api", action="store_true"); p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("top"); p.add_argument("--profile"); p.add_argument("-n", type=int, default=20)
+    p.add_argument("--bucket", default="interested", choices=["interested", "maybe", "not_useful"])
+    p = sub.add_parser("explain"); p.add_argument("notice_id")
+    p = sub.add_parser("serve"); p.add_argument("--host", default="127.0.0.1"); p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--docs", action="store_true", help="serve /docs (off by default on the public URL)")
+    p = sub.add_parser("dashboard-password", help="make the dashboard password hash line for .env")
+    p.add_argument("--write-env", type=Path, metavar="FILE",
+                   help="write the line into this .env file instead of printing it")
+    a = ap.parse_args(argv)
+
+    if a.cmd == "dashboard-password":   # no database needed
+        from .auth import password_cli
+        password_cli(a.write_env)
+        return
+    init_db()
+    if a.cmd == "init":
+        print("database ready")
+    elif a.cmd == "ingest":
+        _print(ingest.ingest_api(a.api_days) if a.api else ingest.ingest_bulk(a.force, a.file))
+    elif a.cmd == "score":
+        _print(scoring.score_all(load_profiles(), rescore=a.rescore))
+    elif a.cmd == "notify":
+        _print(notify.run(load_profiles(), digest=a.digest, dry_run=a.dry_run))
+    elif a.cmd == "run":
+        from .cycle import run_cycle
+        _print(run_cycle(digest=a.digest, use_api=a.api, dry_run=a.dry_run, trigger="cli"))
+    elif a.cmd == "top":
+        cmd_top(a.profile, a.n, a.bucket)
+    elif a.cmd == "explain":
+        cmd_explain(a.notice_id)
+    elif a.cmd == "serve":
+        import os
+        import uvicorn
+        if a.docs:
+            os.environ["SCANNER_PUBLIC_DOCS"] = "1"
+            from .config import settings
+            settings.public_docs = True
+        uvicorn.run("scanner.api:app", host=a.host, port=a.port)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,111 @@
+// Pieces shared by several screens.
+import { post } from "../api.js";
+import {
+  agency, CHANNEL, describeCycle, due, fmtWhen, html, LABELS, labelBadge, place, plural, reasonList,
+  scoreRing, setAsideBadge, toast, topReasons, trackName,
+} from "../ui.js";
+
+export function pickCard(o, { actions = true } = {}) {
+  const fit = o.fit_body ? html`<div class="fit"><div class="label">${o.fit_author || "bot"} · fit ${o.fit_score != null ? Math.round(o.fit_score) : "—"}</div>${o.fit_body.length > 240 ? o.fit_body.slice(0, 240) + "…" : o.fit_body}</div>` : "";
+  return html`
+  <article class="card pick" data-notice="${o.notice_id}">
+    ${scoreRing(o.score, { bucket: o.bucket })}
+    <div>
+      <a class="title" href="#/opp/${encodeURIComponent(o.notice_id)}">${o.title}</a>
+      <div class="agency">${agency(o)}</div>
+      <div class="meta">
+        ${setAsideBadge(o.set_aside_code)}
+        <span class="badge track">${trackName(o.track)}</span>
+        <span class="badge">${place(o)}</span>
+        ${due(o.response_deadline, { long: true })}
+        <span data-label-slot>${labelBadge(o.label)}</span>
+      </div>
+      ${reasonList(topReasons(o.reasons, 3))}
+      ${fit}
+      ${actions ? quickActions(o) : ""}
+    </div>
+  </article>`;
+}
+
+export function quickActions(o) {
+  return html`<div class="actions" role="group" aria-label="Decision">
+    <button class="btn sm" data-quick="interested" data-id="${o.notice_id}">Interested</button>
+    <button class="btn sm primary" data-quick="bid" data-id="${o.notice_id}">Bid</button>
+    <button class="btn sm ghost" data-quick="not_interested" data-id="${o.notice_id}">Pass</button>
+  </div>`;
+}
+
+/** Wire up [data-quick] buttons inside `el`. */
+export function bindQuickActions(el, { onDone } = {}) {
+  el.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-quick]");
+    if (!b) return;
+    const label = b.dataset.quick, id = b.dataset.id;
+    b.disabled = true;
+    try {
+      await post(`/opportunities/${encodeURIComponent(id)}/feedback`, { label });
+      toast(`Marked ${LABELS[label].toLowerCase()}.`);
+      const card = b.closest("[data-notice]");
+      const slot = card && card.querySelector("[data-label-slot]");
+      if (slot) slot.innerHTML = String(labelBadge(label));
+      onDone && onDone(id, label);
+    } catch (err) {
+      toast(err.message, { error: true });
+    } finally { b.disabled = false; }
+  });
+}
+
+/** Merge runs / alerts / bot actions into one newest-first event list. */
+export function timelineEvents(a, { includeIngest } = {}) {
+  const ev = [];
+  const hasCycles = a.runs.some((r) => r.job === "cycle");
+  for (const r of a.runs) {
+    if (r.job === "cycle") {
+      const lines = describeCycle(r);
+      ev.push({ at: r.started_at, kind: r.status === "failed" ? "fail" : "ok",
+                what: r.status === "failed" ? "Scan failed" : r.stats && r.stats.digest ? "Scan + morning digest" : "Scan finished",
+                detail: lines.join(" · ") });
+    } else if (r.job === "digest") {
+      ev.push({ at: r.started_at, kind: r.status === "ok" ? "ok" : "fail",
+                what: r.status === "ok" ? "Daily digest email sent" : "Daily digest email failed", detail: "" });
+    } else if ((includeIngest || !hasCycles) && (r.job === "ingest_bulk" || r.job === "ingest_api")) {
+      const s = r.stats || {};
+      ev.push({ at: r.started_at, kind: "muted", what: r.job === "ingest_bulk" ? "SAM.gov file check" : "Same-day SAM.gov check",
+                detail: r.job === "ingest_bulk" ? (s.reason ? "File unchanged since last scan" : `${s.new || 0} new, ${s.updated || 0} amended postings`)
+                  : `${plural(s.requests || 0, "API call")}, ${s.new || 0} new` });
+    }
+  }
+  const groups = new Map();
+  for (const n of a.notifications.sent) {
+    const key = `${n.channel}|${(n.sent_at || "").slice(0, 16)}`;
+    const g = groups.get(key) || { at: n.sent_at, channel: n.channel, titles: [] };
+    g.titles.push(n.title || n.notice_id);
+    groups.set(key, g);
+  }
+  for (const g of groups.values()) {
+    ev.push({ at: g.at, kind: "ok", what: `${CHANNEL[g.channel] || g.channel} sent`,
+              detail: g.titles.length === 1 ? g.titles[0] : `${g.titles.length} matches: ${g.titles.slice(0, 2).join("; ")}${g.titles.length > 2 ? "…" : ""}` });
+  }
+  for (const f of a.notifications.failed) {
+    ev.push({ at: f.failed_at, kind: "fail", what: `${CHANNEL[f.channel] || f.channel} failed`, detail: `${f.title || f.notice_id} — ${f.detail || ""}. Will retry next scan.` });
+  }
+  for (const f of a.feedback) {
+    ev.push({ at: f.created_at, kind: "amber", what: `${f.author} marked ${LABELS[f.label] ? LABELS[f.label].toLowerCase() : f.label}`, detail: f.title, href: `#/opp/${encodeURIComponent(f.notice_id)}` });
+  }
+  for (const n of a.annotations) {
+    ev.push({ at: n.created_at, kind: "amber", what: `${n.author} added ${n.kind.replace(/_/g, " ")}${n.fit_score != null ? ` (fit ${Math.round(n.fit_score)})` : ""}`, detail: n.title, href: `#/opp/${encodeURIComponent(n.notice_id)}` });
+  }
+  for (const p of a.proposals) {
+    ev.push({ at: p.created_at, kind: "amber", what: `${p.author} proposed a rule change`, detail: p.summary, href: "#/bots" });
+  }
+  return ev.sort((x, y) => (y.at || "").localeCompare(x.at || ""));
+}
+
+export function timeline(events) {
+  return html`<ol class="timeline">${events.map((e) => html`
+    <li><span class="node ${e.kind === "fail" ? "fail" : e.kind === "muted" ? "muted" : e.kind === "amber" ? "amber" : ""}"></span>
+      <div class="when">${fmtWhen(e.at)}</div>
+      <div class="what">${e.href ? html`<a href="${e.href}">${e.what}</a>` : e.what}</div>
+      ${e.detail ? html`<div class="detail">${e.detail}</div>` : ""}
+    </li>`)}</ol>`;
+}

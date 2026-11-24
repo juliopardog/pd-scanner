@@ -1,0 +1,94 @@
+"""Settings (from environment / .env) and opportunity profiles (from YAML)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+PROFILE_DIR = ROOT / "config" / "profiles"
+
+BULK_CSV_URL = (
+    "https://s3.amazonaws.com/falextracts/Contract%20Opportunities/datagov/"
+    "ContractOpportunitiesFullCSV.csv"
+)
+SAM_API_URL = "https://api.sam.gov/opportunities/v2/search"
+
+
+def _load_dotenv(path: Path) -> None:
+    """Minimal .env loader (KEY=VALUE lines). Real env vars win."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_dotenv(ROOT / ".env")
+
+
+@dataclass
+class Settings:
+    database_url: str = os.getenv("SCANNER_DATABASE_URL", f"sqlite:///{ROOT / 'data' / 'scanner.db'}")
+    data_dir: Path = Path(os.getenv("SCANNER_DATA_DIR", str(ROOT / "data")))
+    sam_api_key: str = os.getenv("SAM_API_KEY", "")
+    # Max SAM.gov API calls the scanner may use per UTC day. The key may be shared
+    # with the bots (a key with no entity role gets only 10/day), so keep headroom.
+    sam_api_daily_calls: int = int(os.getenv("SAM_API_DAILY_CALLS", "4") or 0)
+    # "name:token,name2:token2" — each bot gets its own token so actions are attributable.
+    api_tokens: dict[str, str] = field(default_factory=dict)
+    smtp_host: str = os.getenv("SMTP_HOST", "")
+    smtp_port: int = int(os.getenv("SMTP_PORT", "587"))
+    smtp_user: str = os.getenv("SMTP_USER", "")
+    # Gmail shows app passwords as "abcd efgh ijkl mnop"; spaces aren't part of it.
+    smtp_password: str = os.getenv("SMTP_PASSWORD", "").replace(" ", "")
+    smtp_from: str = os.getenv("SMTP_FROM", "")
+    webhook_url: str = os.getenv("SCANNER_WEBHOOK_URL", "")
+    webhook_secret: str = os.getenv("SCANNER_WEBHOOK_SECRET", "")
+    # Receivers that want "Authorization: Bearer <key>" (e.g. a bot routine).
+    webhook_token: str = os.getenv("SCANNER_WEBHOOK_TOKEN", "").strip()
+    public_base_url: str = os.getenv("SCANNER_PUBLIC_URL", "http://localhost:8000")
+    # Schedule (read by the worker; the API reads it to say when the next scan is).
+    interval_hours: float = float(os.getenv("SCANNER_INTERVAL_HOURS", "3") or 3)
+    digest_hour: int = int(os.getenv("SCANNER_DIGEST_HOUR", "7") or 7)
+    tz: str = os.getenv("SCANNER_TZ", "America/New_York") or "America/New_York"
+    # Dashboard login (one human user). Hash from `python -m scanner dashboard-password`.
+    dashboard_user: str = os.getenv("SCANNER_DASHBOARD_USER", "julio") or "julio"
+    dashboard_password_hash: str = os.getenv("SCANNER_DASHBOARD_PASSWORD_HASH", "").strip()
+    session_secret: str = os.getenv("SCANNER_SESSION_SECRET", "").strip()
+    public_docs: bool = os.getenv("SCANNER_PUBLIC_DOCS", "") == "1"
+
+    def __post_init__(self) -> None:
+        raw = os.getenv("SCANNER_API_TOKENS", "")
+        for pair in filter(None, (p.strip() for p in raw.split(","))):
+            name, _, token = pair.partition(":")
+            if token:
+                self.api_tokens[token] = name
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+
+
+settings = Settings()
+
+
+def load_profiles() -> dict[str, dict]:
+    profiles = {}
+    for path in sorted(PROFILE_DIR.glob("*.yaml")):
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data["_path"] = str(path)
+        profiles[data["id"]] = data
+    if not profiles:
+        raise SystemExit(f"No profiles found in {PROFILE_DIR}")
+    return profiles
+
+
+def ingest_set_asides(profiles: dict[str, dict]) -> set[str]:
+    """Union of set-asides any profile cares about = what we store."""
+    codes: set[str] = set()
+    for p in profiles.values():
+        codes.update(p.get("set_asides", {}).keys())
+    return codes

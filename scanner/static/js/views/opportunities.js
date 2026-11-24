@@ -1,0 +1,144 @@
+import { get } from "../api.js";
+import {
+  agency, bucketBadge, due, empty, errorBox, html, LABELS, labelBadge, mount, num, place, REJECT,
+  scoreRing, setAsideBadge, skeleton, trackName,
+} from "../ui.js";
+
+const SET_ASIDES = { sdvosb: ["SDVOSBC", "SDVOSBS"], va: ["VSA", "VSS"], sb: ["SBA", "SBP"] };
+const PAGE = 50;
+
+function readFilters(params) {
+  return {
+    q: params.q || "", bucket: (params.bucket || "interested,maybe").split(",").filter(Boolean),
+    nu: params.nu === "1", track: params.track || "", state: params.state || "", sa: params.sa || "",
+    due: params.due || "", label: params.label || "", sort: params.sort || "score",
+  };
+}
+
+function toHash(f) {
+  const p = new URLSearchParams();
+  if (f.q) p.set("q", f.q);
+  const b = f.bucket.join(",");
+  if (b && b !== "interested,maybe") p.set("bucket", b);
+  for (const k of ["track", "state", "sa", "due", "label"]) if (f[k]) p.set(k, f[k]);
+  if (f.nu) p.set("nu", "1");
+  if (f.sort !== "score") p.set("sort", f.sort);
+  const s = p.toString();
+  return `#/opportunities${s ? "?" + s : ""}`;
+}
+
+function apiParams(f, offset) {
+  const buckets = [...f.bucket];
+  if (f.nu && !buckets.includes("not_useful")) buckets.push("not_useful");
+  return {
+    bucket: buckets.length ? buckets : ["interested", "maybe"], q: f.q, track: f.track, state: f.state,
+    set_aside: f.sa ? SET_ASIDES[f.sa] : undefined, due_within_days: f.due, labels: f.label ? [f.label] : undefined,
+    sort: f.sort, limit: PAGE, offset, open_only: true,
+  };
+}
+
+const sel = (name, label, value, opts) => html`
+  <div class="field"><label class="label" for="f-${name}">${label}</label>
+  <select class="input" id="f-${name}" name="${name}">
+    ${opts.map(([v, t]) => html`<option value="${v}" ${String(v) === String(value) ? "selected" : ""}>${t}</option>`)}
+  </select></div>`;
+
+function row(o) {
+  return html`
+  <a class="orow" href="#/opp/${encodeURIComponent(o.notice_id)}">
+    <div class="c-score">${scoreRing(o.score, { size: "sm", bucket: o.bucket })}</div>
+    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)}</div>
+      ${o.bucket === "not_useful" ? html`<div class="reject">rejected: ${REJECT[o.rejected_by] || o.rejected_by || "score below 35"}</div>` : ""}</div>
+    <div class="c-meta">
+      <span class="c-sa">${setAsideBadge(o.set_aside_code)}</span>
+      <span class="c-track"><span class="small">${trackName(o.track)}</span></span>
+      <span class="c-state"><span class="badge">${o.resolved_state || "—"}</span></span>
+      <span class="c-due">${due(o.response_deadline)}</span>
+      <span class="c-label">${o.label ? labelBadge(o.label) : o.bucket !== "interested" ? bucketBadge(o.bucket) : ""}</span>
+    </div>
+  </a>`;
+}
+
+export async function render(el, { params, ctx, isCurrent }) {
+  const f = readFilters(params);
+  let settings = null;
+  try { settings = await ctx.settings(); } catch { /* fall back to defaults */ }
+  if (!isCurrent()) return;
+  const states = Object.keys(settings?.profile?.geography?.states || { GA: 1, AL: 1, FL: 1, SC: 1, NC: 1, TN: 1, MS: 1 });
+  const tracks = Object.entries(settings?.profile?.tracks || {}).map(([k, t]) => [k, t.label || trackName(k)]);
+
+  mount(el, html`
+    <div class="page-head"><div><div class="label primary">02 / Opportunities</div><h1>Opportunities</h1></div>
+      <div class="muted small" id="total"></div></div>
+    <form class="card" id="filters" role="search">
+      <div class="filters">
+        <div class="field search"><label class="label" for="f-q">Search</label>
+          <input class="input" id="f-q" name="q" type="search" placeholder="Title, description or solicitation #" value="${f.q}"></div>
+        ${sel("track", "Track", f.track, [["", "Any track"], ...(tracks.length ? tracks : [["cloud_it", "Cloud & IT"], ["flooring", "Commercial Flooring"]])])}
+        ${sel("state", "State", f.state, [["", "Any state"], ...states.map((s) => [s, s])])}
+        ${sel("sa", "Set-aside", f.sa, [["", "Any set-aside"], ["sdvosb", "SDVOSB"], ["va", "VA veteran"], ["sb", "Small business"]])}
+        ${sel("due", "Due within", f.due, [["", "Any time"], ["7", "7 days"], ["14", "14 days"], ["30", "30 days"]])}
+        ${sel("label", "Your label", f.label, [["", "Any"], ...Object.entries(LABELS)])}
+        ${sel("sort", "Sort by", f.sort, [["score", "Best score"], ["deadline", "Deadline"], ["posted", "Newest posted"], ["updated", "Recently changed"]])}
+      </div>
+      <div class="filters-2">
+        <div class="chips" role="group" aria-label="Buckets">
+          <button type="button" class="chip" data-bucket="interested" aria-pressed="${f.bucket.includes("interested")}">Interested · 50+</button>
+          <button type="button" class="chip" data-bucket="maybe" aria-pressed="${f.bucket.includes("maybe")}">Maybe · 35–49</button>
+        </div>
+        <label class="switch"><input type="checkbox" name="nu" ${f.nu ? "checked" : ""}> Include not useful (shows why each was rejected)</label>
+      </div>
+    </form>
+    <div class="card flush otable" id="table">
+      <div class="orow head label" aria-hidden="true"><span>Score</span><span>Opportunity</span><span>Set-aside</span><span class="c-track">Track</span><span class="c-state">State</span><span class="c-due">Deadline</span><span class="c-label">Status</span></div>
+      <div id="rows">${skeleton(2)}</div>
+    </div>
+    <div class="load-more"><button class="btn ghost" id="more" hidden>Load more</button></div>`);
+
+  const rowsEl = el.querySelector("#rows"), moreBtn = el.querySelector("#more"), totalEl = el.querySelector("#total");
+  let offset = 0, loadToken = 0;
+
+  async function load(reset) {
+    const token = ++loadToken;
+    if (reset) { offset = 0; rowsEl.innerHTML = String(skeleton(1)); }
+    let data;
+    try { data = await get("/opportunities", apiParams(f, offset)); }
+    catch (err) { if (token === loadToken) mount(rowsEl, html`<div style="padding:16px">${errorBox(err)}</div>`); return; }
+    if (token !== loadToken || !isCurrent()) return;
+    const items = data.items.map(row).join("");
+    if (reset) rowsEl.innerHTML = items; else rowsEl.insertAdjacentHTML("beforeend", items);
+    offset += data.items.length;
+    totalEl.textContent = `${num(data.total)} match${data.total === 1 ? "" : "es"}`;
+    moreBtn.hidden = offset >= data.total;
+    if (!data.total) {
+      const sys = ctx.state.system || {};
+      mount(rowsEl, html`<div style="padding:16px">${empty("Nothing matches these filters.",
+        html`The scanner is tracking ${num(sys.total_notices)} notices${f.nu ? "" : " — turn on “Include not useful” to see rejected ones and why"}. Try clearing a filter.`)}</div>`);
+    }
+  }
+
+  const form = el.querySelector("#filters");
+  let typing;
+  const apply = () => { history.replaceState(null, "", toHash(f)); load(true); };
+  form.addEventListener("submit", (e) => { e.preventDefault(); f.q = form.q.value.trim(); apply(); });
+  form.addEventListener("input", (e) => {
+    if (e.target.name === "q") { clearTimeout(typing); typing = setTimeout(() => { f.q = form.q.value.trim(); apply(); }, 350); }
+  });
+  form.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.name === "nu") f.nu = t.checked;
+    else if (t.name && t.name !== "q") f[t.name] = t.value;
+    else return;
+    apply();
+  });
+  form.addEventListener("click", (e) => {
+    const c = e.target.closest("[data-bucket]");
+    if (!c) return;
+    const b = c.dataset.bucket, on = c.getAttribute("aria-pressed") !== "true";
+    c.setAttribute("aria-pressed", String(on));
+    f.bucket = on ? [...new Set([...f.bucket, b])] : f.bucket.filter((x) => x !== b);
+    apply();
+  });
+  moreBtn.addEventListener("click", () => load(false));
+  load(true);
+}
