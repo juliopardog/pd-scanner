@@ -97,6 +97,7 @@ export const REJECT = {
   cancelled: "cancelled", deadline_passed: "deadline passed", deadline_too_close: "deadline too close to bid",
   not_relevant: "not relevant to your tracks", geography: "outside your target states",
   duplicate: "older duplicate of the same solicitation", no_tracks: "no tracks configured",
+  jev: "Jev: not Pardo's work",
 };
 export const BASIS = {
   pop: "from the notice's place of performance",

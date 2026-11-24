@@ -28,7 +28,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 import httpx
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import delete, func, insert, or_, select, update
 
 from . import documents
 from .config import settings
@@ -189,15 +189,40 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
         done = {r.notice_id: (r.notice_version, r.doc_chars or 0, r.error) for r in conn.execute(
             select(jev_assessments.c.notice_id, jev_assessments.c.notice_version,
                    jev_assessments.c.doc_chars, jev_assessments.c.error))}
-    out = []
+    out, seen = [], set()
     for nid, version, pid, _key in eligible:
         chk = checks.get(nid)
         if not chk or chk[0] != version:
             continue                      # wait until its documents have been read
+        seen.add(nid)
         prev = done.get(nid)
         if prev and prev[0] == version and prev[1] == chk[1] and not prev[2]:
             continue                      # already assessed on the same text
         out.append((nid, pid))
+    # Then every other open notice that passed the hard filters (set-aside,
+    # type, deadline) on its description alone, so Jev can catch what the
+    # keywords miss. Re-asked when the notice changes or its documents are read.
+    with engine.connect() as conn:
+        rest = conn.execute(
+            select(scores.c.notice_id, scores.c.profile_id, opportunities.c.version)
+            .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
+            .where(scores.c.profile_id.in_(list(active)),
+                   or_(scores.c.rejected_by.is_(None),
+                       scores.c.rejected_by.in_(["not_relevant", "geography", "jev"])),
+                   or_(opportunities.c.response_deadline.is_(None),
+                       opportunities.c.response_deadline >= now))
+            .order_by(opportunities.c.posted_at.desc())).all()
+    for r in rest:
+        if r.notice_id in seen:
+            continue
+        seen.add(r.notice_id)
+        prev = done.get(r.notice_id)
+        chk = checks.get(r.notice_id)
+        if chk and chk[0] == r.version:
+            continue                      # handled above once documents are read
+        if prev and prev[0] == r.version and not prev[2]:
+            continue
+        out.append((r.notice_id, r.profile_id))
     return out
 
 
@@ -249,10 +274,10 @@ def run(profiles: dict[str, dict], client: Optional[httpx.Client] = None,
             with engine.begin() as conn:
                 conn.execute(delete(jev_assessments).where(jev_assessments.c.notice_id == nid))
                 conn.execute(insert(jev_assessments).values(**row))
-                if row["it_remote"] is not None:
-                    # Jev's remote-IT answer can lift a geography rejection
-                    res = conn.execute(update(scores).where(scores.c.notice_id == nid,
-                                                            scores.c.rejected_by == "geography")
+                if row["fit"] is not None or row["it_remote"] is not None:
+                    # Jev's answers feed the score (remote IT, promote/drop):
+                    # rescore this notice in the same cycle
+                    res = conn.execute(update(scores).where(scores.c.notice_id == nid)
                                        .values(profile_hash="stale"))
                     stats["rescore"] = stats.get("rescore", 0) + (res.rowcount or 0)
             if echo:

@@ -85,7 +85,8 @@ function documentsCard(docs, check) {
 }
 
 function jevCard(j) {
-  const head = html`<div class="section-head"><h2>Jev second opinion</h2><span class="label">test mode</span></div>`;
+  const active = j && j.mode === "active";
+  const head = html`<div class="section-head"><h2>Jev second opinion</h2><span class="label">${active ? "active" : "test mode"}</span></div>`;
   if (!j) return html`<section class="card">${head}${empty("Not assessed yet.", "Jev rates notices after their documents are read, each scan.")}</section>`;
   if (j.error) return html`<section class="card">${head}<p class="small muted" style="margin:0">Jev couldn't assess this one: ${j.error}</p></section>`;
   const pct = (v) => (v == null ? "—" : `${Math.round(v * 100)}%`);
@@ -98,7 +99,7 @@ function jevCard(j) {
       <div><dt>Flooring is the main work</dt><dd>${pct(j.flooring_main)}</dd></div>
       <div><dt>Remote-capable IT</dt><dd>${pct(j.it_remote)}</dd></div>
     </dl>
-    <p class="small muted" style="margin:10px 0 0">${j.model} · ${fmtWhen(j.assessed_at)} · read ${j.doc_chars ? `${j.doc_chars.toLocaleString()} characters of documents` : "no documents"}. Shown for comparison; not part of the score yet.</p>
+    <p class="small muted" style="margin:10px 0 0">${j.model} · ${fmtWhen(j.assessed_at)} · read ${j.doc_chars ? `${j.doc_chars.toLocaleString()} characters of documents` : "no documents"}. ${active ? "Fit 75+ raises a notice to Interested; under 25 drops it." : "Shown for comparison; not part of the score yet."}</p>
   </section>`;
 }
 

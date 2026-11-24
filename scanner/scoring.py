@@ -114,9 +114,21 @@ def _jev_remote_pass(profile: dict) -> float | None:
     return float(v) if v is not None else None
 
 
+def _jev_gates(profile: dict) -> tuple[float | None, float | None]:
+    """(promote_at, drop_below) when Jev is in active mode, else (None, None)."""
+    cfg = profile.get("jev") or {}
+    if not cfg.get("enabled") or cfg.get("mode") != "active":
+        return None, None
+    up, down = cfg.get("promote_at"), cfg.get("drop_below")
+    return (float(up) if up is not None else None, float(down) if down is not None else None)
+
+
 def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text: str = "",
-                 jev_it_remote: float | None = None) -> dict:
+                 jev: dict | None = None) -> dict:
+    """jev: the notice's latest Jev answers {fit, it_remote, line} (optional)."""
     now = now or datetime.now(timezone.utc)
+    jev = jev or {}
+    jev_it_remote, jev_fit = jev.get("it_remote"), jev.get("fit")
     reasons: list[str] = []
     targets = {str(k).upper(): v for k, v in (profile.get("geography", {}).get("states") or {}).items()}
     loc = geo.resolve(opp, set(targets))
@@ -167,7 +179,9 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     doc_cfg = _doc_settings(profile)
     docs = doc_text.lower() if doc_cfg and doc_text else ""
     remote_pass = _jev_remote_pass(profile)
-    best = None
+    promote_at, drop_below = _jev_gates(profile)
+    promote = promote_at is not None and jev_fit is not None and jev_fit >= promote_at
+    best, cands = None, {}
     for track_id, track in (profile.get("tracks") or {}).items():
         rel, why = _score_track(opp, track, title, body, docs, doc_cfg)
         # geography is track-specific (IT can be remote, flooring can't)
@@ -194,6 +208,7 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
                 geo_reject += f" (Jev: remote-capable IT {jev_it_remote:.0%})"
         cand = {"track": track_id, "rel": rel, "why": why, "geo_pts": geo_pts,
                 "geo_why": geo_why, "geo_reject": geo_reject}
+        cands[track_id] = cand
         rank = (geo_reject is None and rel >= min_relevance, rel + geo_pts)
         if best is None or rank > best["rank"]:
             cand["rank"] = rank
@@ -201,9 +216,17 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
 
     if best is None:
         return reject("no_tracks", "profile has no tracks")
+    promoted_track = False
+    if best["rel"] < min_relevance and promote:
+        # Keywords missed it but Jev rates it a strong fit: use the track Jev
+        # names (if its location rules allow), else any track that allows it.
+        order = sorted(cands.values(), key=lambda c: (c["track"] != jev.get("line"), -c["rel"]))
+        alt = next((c for c in order if c["geo_reject"] is None), None)
+        if alt is not None:
+            best, promoted_track = alt, True
     result["track"] = best["track"]
     reasons.extend(best["why"])
-    if best["rel"] < min_relevance:
+    if best["rel"] < min_relevance and not promoted_track:
         return reject("not_relevant", f"relevance {best['rel']:g} < {min_relevance} for best track '{best['track']}'")
     if best["geo_reject"]:
         return reject("geography", best["geo_reject"])
@@ -218,9 +241,17 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
 
     total = max(0.0, min(100.0, total))
     th = profile.get("thresholds") or {}
+    if promote and total < jev_fit:
+        reasons.append(f"↑ raised from {total:g} to {jev_fit:.0f}: Jev rates it a strong fit "
+                       f"({jev_fit:.0f} ≥ {promote_at:g})")
+        total = float(jev_fit)
     result["score"] = round(total, 1)
     result["bucket"] = ("interested" if total >= th.get("interested", 60)
                         else "maybe" if total >= th.get("maybe", 35) else "not_useful")
+    if (drop_below is not None and jev_fit is not None and jev_fit < drop_below
+            and result["bucket"] != "not_useful"):
+        reject("jev", f"Jev rates it not Pardo's work (fit {jev_fit:.0f} < {drop_below:g}); rules gave {total:g}")
+        result["bucket"] = "not_useful"
     return result
 
 
@@ -232,9 +263,11 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
         opps = [dict(r._mapping) for r in conn.execute(select(opportunities))]
         with_docs = {r.notice_id for r in conn.execute(
             select(document_checks.c.notice_id).where(document_checks.c.chars > 0))}
-        jev_remote = {r.notice_id: r.it_remote for r in conn.execute(
-            select(jev_assessments.c.notice_id, jev_assessments.c.it_remote)
-            .where(jev_assessments.c.error.is_(None), jev_assessments.c.it_remote.is_not(None)))}
+        jev_by_id = {r.notice_id: {"fit": r.fit, "it_remote": r.it_remote, "line": r.line}
+                     for r in conn.execute(
+                         select(jev_assessments.c.notice_id, jev_assessments.c.fit,
+                                jev_assessments.c.it_remote, jev_assessments.c.line)
+                         .where(jev_assessments.c.error.is_(None)))}
 
         def docs_for(notice_id: str) -> str:
             # read per notice (not cached): full rescores would otherwise hold
@@ -274,7 +307,7 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                     continue
                 s = score_notice(opp, profile, doc_text=docs_for(opp["notice_id"])
                                  if _doc_settings(profile) else "",
-                                 jev_it_remote=jev_remote.get(opp["notice_id"]))
+                                 jev=jev_by_id.get(opp["notice_id"]))
                 if opp["notice_id"] in superseded and s["bucket"] != "not_useful":
                     s.update(bucket="not_useful", rejected_by="duplicate")
                     s["reasons"] = s["reasons"] + [f"REJECTED (duplicate): newer notice {superseded[opp['notice_id']]} for same solicitation"]

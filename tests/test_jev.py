@@ -84,7 +84,7 @@ def test_skipped_without_key(monkeypatch):
 
 def test_waits_for_documents_then_assesses_with_them(monkeypatch):
     seed(notice("f1"))
-    assert jev.candidates(load_profiles()) == []         # documents not read yet
+    assert jev.candidates(load_profiles()) == [("f1", "pardo-digital")]   # rated on the description first
     read_docs(monkeypatch, {"f1": SOW})
     assert jev.candidates(load_profiles()) == [("f1", "pardo-digital")]
     seen = []
@@ -237,5 +237,55 @@ def test_api_exposes_jev(monkeypatch):
         items = c.get("/opportunities", headers=BOT).json()["items"]
         assert items[0]["jev_fit"] == 90.0 and items[0]["jev_flooring_main"] == 0.96
         rep = c.get("/jev", headers=BOT).json()
-        assert rep["assessed"] == 1 and rep["mode"] == "shadow" and rep["enabled"] is True
+        assert rep["assessed"] == 1 and rep["mode"] == "active" and rep["enabled"] is True
         assert c.get("/jev").status_code == 401
+
+
+def fit_answer(score):
+    a = json.loads(json.dumps(JEV_ANSWER))
+    a["answers"]["fit"]["score"] = score          # fit = 100 * score / 3
+    return a
+
+
+def test_active_mode_drops_match_jev_rates_low(monkeypatch):
+    seed(notice("m1"))
+    assert bucket_of("m1").bucket != "not_useful"
+    stats = jev.run(load_profiles(), client=fake_jev([], answer=fit_answer(0.3)), notice_ids=["m1"])
+    assert stats["rescore"] == 1
+    scoring.score_all(load_profiles())
+    b = bucket_of("m1")
+    assert b.bucket == "not_useful" and b.rejected_by == "jev"
+    assert any("Jev rates it not Pardo's work (fit 10" in r for r in b.reasons)
+
+
+def test_active_mode_promotes_keyword_miss(monkeypatch):
+    # in-state, SDVOSB, but nothing the keywords recognise
+    seed(notice("p1", title="Annual Support Agreement", naics="999999", psc="R999",
+                description="Vendor shall provide support as described."))
+    assert bucket_of("p1").rejected_by == "not_relevant"
+    assert ("p1", "pardo-digital") in jev.candidates(load_profiles())   # rated even without documents
+    jev.run(load_profiles(), client=fake_jev([], answer=fit_answer(2.7)), notice_ids=["p1"])
+    scoring.score_all(load_profiles())
+    with engine.connect() as conn:
+        r = conn.execute(select(scores).where(scores.c.notice_id == "p1")).one()
+    assert r.bucket == "interested" and r.score == 90.0 and r.rejected_by is None
+    assert any("Jev rates it a strong fit" in x for x in r.reasons)
+
+
+def test_promotion_never_overrides_hard_rules(monkeypatch):
+    seed(notice("h1", response_deadline=NOW + timedelta(days=1)), notice("h2", pop_state="ND", pop_city="Minot", office_state="ND"))
+    jev.run(load_profiles(), client=fake_jev([]), notice_ids=["h1", "h2"])   # fit 90, flooring
+    scoring.score_all(load_profiles(), rescore=True)
+    assert bucket_of("h1").rejected_by == "deadline_too_close"
+    assert bucket_of("h2").rejected_by == "geography"
+
+
+def test_shadow_mode_ignores_fit(monkeypatch):
+    profiles = load_profiles()
+    prof = json.loads(json.dumps(profiles["pardo-digital"], default=str))
+    prof["jev"]["mode"] = "shadow"
+    opp = notice("s1")
+    opp["version"] = 1
+    assert scoring.score_notice(opp, prof, jev={"fit": 5})["bucket"] != "not_useful"
+    prof["jev"]["mode"] = "active"
+    assert scoring.score_notice(opp, prof, jev={"fit": 5})["rejected_by"] == "jev"

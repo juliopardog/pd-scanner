@@ -58,10 +58,19 @@ documents:
 # of performance is outside your states is normally rejected. If Jev says it's
 # remote-capable IT with at least this probability, it passes with -5 points
 # instead. Flooring is never affected (on-site only). Remove the line to turn off.
+# mode: active (turned on 2026-11-24) = Jev's fit also changes the result:
+#   promote_at: fit at/above this raises a notice to Interested (score = Jev's
+#     fit) even if the keywords missed it. Hard rules still apply: set-aside,
+#     notice type, deadline, and on-site flooring only in your states.
+#   drop_below: fit under this moves a keyword match to "not useful" (shown
+#     with the reason when you turn on "Include not useful").
+# Back to test mode: change `mode: active` to `mode: shadow`.
 jev:
   enabled: true
-  mode: shadow
-  max_per_cycle: 150
+  mode: active
+  promote_at: 75
+  drop_below: 25
+  max_per_cycle: 400
   remote_it_pass: 0.6
   # company: "..."   # optional: override how Pardo Digital is described to Jev
 

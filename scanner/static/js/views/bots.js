@@ -96,9 +96,11 @@ export async function render(el, { params, ctx, isCurrent }) {
     const L = j.labels;
     const cost = "$" + j.est_cost_30d_usd.toFixed(2);
     mount(body, html`
-      <div class="note" style="margin-bottom:16px"><strong>Jev is in test mode${j.enabled ? "" : " (off: no JEV_API_KEY)"}.</strong>
-        After a notice's documents are read, Jev rates its fit (0–100) and answers "is flooring the main work?" and "remote-capable IT?".
-        Its answers are shown, not used in scores or alerts yet. Label notices as you go; that's how we'll judge it.</div>
+      <div class="note" style="margin-bottom:16px"><strong>Jev is ${j.mode === "active" ? "active" : "in test mode"}${j.enabled ? "" : " (off: no JEV_API_KEY)"}.</strong>
+        Jev rates every open notice's fit for Pardo (0–100, re-rated after its documents are read) and answers "is flooring the main work?" and "remote-capable IT?".
+        ${j.mode === "active"
+          ? "Fit 75+ raises a notice to Interested (and alerts you); under 25 drops a keyword match; remote IT listed out of state is allowed. Label notices so we can keep checking it."
+          : "Its answers are shown, not used in scores or alerts yet. Label notices as you go; that's how we'll judge it."}</div>
       <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));margin-top:0">
         <div class="kpi"><div class="label">Notices assessed</div><div class="value">${j.assessed}</div><div class="sub">${j.errors ? plural(j.errors, "error") : "no errors"} · ${j.model}</div></div>
         <div class="kpi"><div class="label">Cost, last 30 days</div><div class="value">${cost}</div><div class="sub">${j.input_tokens_30d.toLocaleString()} tokens</div></div>

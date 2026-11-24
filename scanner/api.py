@@ -748,7 +748,8 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             # added for the dashboard (bots can ignore these)
             "versions": versions, "score_history": [_row(r) for r in hist], "alerts": alerts,
             "documents": docs["documents"], "document_check": docs["check"],
-            "jev": _row(jv) if jv else None}
+            "jev": ({**_row(jv), "mode": ((load_profiles().get(pid) or {}).get("jev") or {}).get("mode", "shadow")}
+                    if jv else None)}
 
 
 @app.get("/jev")
