@@ -1,5 +1,5 @@
 """One scan cycle: ingest (bulk CSV + API delta) -> score -> read attachments of
-promising notices -> rescore those -> notify.
+promising notices -> rescore those -> Jev second opinion (shadow) -> notify.
 
 Every cycle is logged as one `runs` row (job "cycle") with the same stats the
 worker prints, so the dashboard can answer "did every scheduled scan run?".
@@ -13,7 +13,7 @@ from typing import Callable
 
 from sqlalchemy import insert
 
-from . import documents, ingest, notify, scoring
+from . import documents, ingest, jev, notify, scoring
 from .config import load_profiles
 from .db import engine, runs, utcnow
 
@@ -53,6 +53,10 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                     step("rescore", scoring.score_all(profiles))
             except Exception as e:  # attachments are a bonus; never block alerts
                 step("documents", f"error: {type(e).__name__}: {e}"[:500])
+            try:
+                step("jev", jev.run(profiles))
+            except Exception as e:  # second opinion only (shadow mode); never block alerts
+                step("jev", f"error: {type(e).__name__}: {e}"[:500])
         step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))
         return out
     except Exception as e:

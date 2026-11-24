@@ -48,6 +48,17 @@ documents:
   max_points: 15
   negative_weight: 0
 
+# Jev (TypeSafe AI decision model) gives a second opinion on each candidate
+# notice after its attachments are read: fit 0-100, "is flooring the main
+# work?", "remote-capable IT?". Needs JEV_API_KEY in .env (about $1/month).
+# mode: shadow = shown in the app and compared with your labels; does NOT
+# change scores or alerts yet.
+jev:
+  enabled: true
+  mode: shadow
+  max_per_cycle: 150
+  # company: "..."   # optional: override how Pardo Digital is described to Jev
+
 geography:
   states:                  # state code: score bonus
     GA: 10

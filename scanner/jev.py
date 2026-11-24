@@ -1,0 +1,311 @@
+"""Jev (TypeSafe AI's decision model) as a second opinion on candidate notices.
+
+Jev reads a "state" (here: the notice plus excerpts of its attachments) and
+answers typed questions with calibrated probabilities, in ~0.1-0.3 s, for
+$0.042 per million input tokens. For each candidate notice we ask:
+
+  fit            Score  how well the job fits Pardo Digital (0-100)
+  flooring_main  Noul   is commercial flooring the MAIN work? (0-1)
+  it_remote      Noul   is this IT work a small firm can do remotely? (0-1)
+  line           Choice flooring | cloud_it | other
+
+Shadow mode (profile `jev.mode: shadow`, the default): answers are stored and
+shown next to the rule score, and `report()` compares them with the rules and
+with Julio's labels. They do not change scores or alerts.
+
+Candidates are the same notices whose attachments the scanner reads (current
+matches + "not relevant" rejects whose codes point at a track), once their
+documents have been checked, so Jev judges the real scope, not a one-liner.
+A notice is re-assessed when it is amended or its documents change.
+"""
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Optional
+
+import httpx
+from sqlalchemy import delete, func, insert, select
+
+from . import documents
+from .config import settings
+from .db import (
+    as_utc, document_checks, engine, feedback, jev_assessments, notice_documents, opportunities,
+    scores, utcnow,
+)
+
+PRICE_PER_M_INPUT = 0.042            # USD, TypeSafe list price; output tokens are free
+MAX_PER_CYCLE = 150
+DESCRIPTION_CHARS = 6_000
+DOC_CHARS_TOTAL = 30_000             # Jev: irrelevant text lowers accuracy; keep the scope
+DOC_CHARS_PER_FILE = 12_000
+SCOPE_NAME = re.compile(r"\b(sow|pws|soo|statement of (work|objectives)|performance work|scope|"
+                        r"specification|requirements?|rfq|rfp|solicitation|combined)\b", re.I)
+
+DEFAULT_COMPANY = (
+    "Pardo Digital LLC is a small, service-disabled veteran-owned business (SDVOSB) in Atlanta, GA "
+    "with two lines of work: (1) Cloud & IT services: AWS cloud, cloud migration, DevOps and "
+    "infrastructure as code, web and software development, databases, IT help desk; performed "
+    "remotely for clients anywhere in the US; no security clearances. (2) Commercial flooring: "
+    "installing, repairing and replacing carpet, carpet tile, luxury vinyl (LVT/LVP), VCT, resilient "
+    "flooring and rubber base, on site in GA, AL, FL, SC, NC, TN and MS. It does not do other "
+    "construction trades as the main work (electrical, HVAC, plumbing, roofing, paving, demolition), "
+    "medical or laboratory equipment, classified work, or specialized defense systems."
+)
+
+
+def questions(profile: dict) -> dict:
+    company = ((profile.get("jev") or {}).get("company") or DEFAULT_COMPANY).strip()
+    return {
+        "fit": {
+            "type": "score",
+            "instructions": f"{company}\n\nHow well does this contract opportunity fit Pardo Digital, "
+                            "judged by the actual work required?",
+            "criteria": [
+                "Not a fit: the work is outside both of Pardo's lines",
+                "Weak fit: loosely related, but the main work is something Pardo does not do",
+                "Possible fit: one of Pardo's lines is a real, sizable part of the work",
+                "Strong fit: the core work is exactly one of Pardo's lines",
+            ],
+        },
+        "flooring_main": {
+            "type": "noul",
+            "instructions": "Is commercial flooring (carpet, carpet tile, vinyl/LVT/LVP, VCT, resilient "
+                            "flooring, rubber base) installation, repair or replacement the MAIN work of "
+                            "this contract?",
+            "criteria": {"true": "Flooring is the main scope of work",
+                         "false": "Flooring is absent, or only a minor part of other work"},
+        },
+        "it_remote": {
+            "type": "noul",
+            "instructions": "Is this information technology work (software, cloud, web, data, IT support "
+                            "services) that a small contractor could perform mostly remotely, without "
+                            "security clearances or deep expertise in a specialized military system?",
+            "criteria": {"true": "Remote-capable IT services a small firm could deliver",
+                         "false": "Not IT services, or needs on-site staff, clearances, hardware, or "
+                                  "specialized defense-system expertise"},
+        },
+        "line": {
+            "type": "choice",
+            "instructions": "Which kind of work is this contract mainly for?",
+            "criteria": {
+                "flooring": "Commercial flooring installation, repair or replacement",
+                "cloud_it": "IT services: cloud, software, web, data or IT support",
+                "other": "Anything else (other construction trades, equipment, supplies, services)",
+            },
+        },
+    }
+
+
+def _settings(profile: dict) -> Optional[dict]:
+    j = profile.get("jev")
+    if not isinstance(j, dict) or not j.get("enabled", True):
+        return None
+    return {"mode": j.get("mode", "shadow"), "max_per_cycle": int(j.get("max_per_cycle", MAX_PER_CYCLE))}
+
+
+# ---------------------------------------------------------------- state ---
+
+def _doc_excerpts(conn, notice_id: str) -> str:
+    rows = conn.execute(select(notice_documents.c.name, notice_documents.c.text)
+                        .where(notice_documents.c.notice_id == notice_id,
+                               notice_documents.c.status == "ok")
+                        .order_by(notice_documents.c.posted_at.desc(), notice_documents.c.id)).all()
+    # statement of work / spec files first, then the rest (newest first)
+    rows = sorted(rows, key=lambda r: 0 if SCOPE_NAME.search(r.name or "") else 1)
+    parts, budget = [], DOC_CHARS_TOTAL
+    for r in rows:
+        if budget <= 500:
+            break
+        text = re.sub(r"\s+\n", "\n", (r.text or ""))[: min(DOC_CHARS_PER_FILE, budget)]
+        parts.append(f"=== {r.name} ===\n{text}")
+        budget -= len(text)
+    return "\n\n".join(parts)
+
+
+def build_state(opp: dict, docs: str) -> str:
+    place = ", ".join(x for x in (opp.get("pop_city"), opp.get("pop_state")) if x) or "not stated"
+    dl = as_utc(opp.get("response_deadline"))
+    lines = [
+        f"TITLE: {opp.get('title') or ''}",
+        f"AGENCY: {' / '.join(x for x in (opp.get('department'), opp.get('subtier'), opp.get('office')) if x)}",
+        f"NOTICE TYPE: {opp.get('type') or ''}",
+        f"SET-ASIDE: {opp.get('set_aside') or opp.get('set_aside_code') or 'none'}",
+        f"NAICS: {opp.get('naics') or '-'}   PSC: {opp.get('psc') or '-'}",
+        f"PLACE OF PERFORMANCE: {place}",
+        f"RESPONSE DEADLINE: {dl:%Y-%m-%d}" if dl else "RESPONSE DEADLINE: not stated",
+        "",
+        "DESCRIPTION:",
+        (opp.get("description") or "(none)")[:DESCRIPTION_CHARS],
+    ]
+    if docs:
+        lines += ["", "ATTACHMENTS (excerpts):", docs]
+    return "\n".join(lines)
+
+
+# ----------------------------------------------------------------- call ---
+
+def ask(state: str, qs: dict, client: httpx.Client) -> dict:
+    body = {"model": settings.jev_model, "state": state, "questions": qs}
+    headers = {"Authorization": f"Bearer {settings.jev_api_key}"}
+    for attempt in range(3):
+        resp = client.post(settings.jev_url, json=body, headers=headers)
+        if resp.status_code in (429, 529) and attempt < 2:
+            time.sleep(2 * (attempt + 1))
+            continue
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Jev HTTP {resp.status_code}: {resp.text[:200]}")
+        return resp.json()
+    raise RuntimeError("Jev: too many retries")
+
+
+def parse(answers: dict) -> dict:
+    a = answers or {}
+    fit = a.get("fit") or {}
+    n_levels = max(len(fit.get("legend") or {}), 4)
+    out = {
+        "fit": round(100 * float(fit["score"]) / (n_levels - 1), 1) if fit.get("score") is not None else None,
+        "flooring_main": (a.get("flooring_main") or {}).get("noul"),
+        "it_remote": (a.get("it_remote") or {}).get("noul"),
+        "line": (a.get("line") or {}).get("choice"),
+    }
+    return out
+
+
+# ------------------------------------------------------------ candidates ---
+
+def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[tuple[str, str]]:
+    """(notice_id, profile_id) pairs to (re)assess, matches first."""
+    now = now or datetime.now(timezone.utc)
+    active = {pid for pid, p in profiles.items() if _settings(p)}
+    if not active:
+        return []
+    eligible = documents.eligible({pid: profiles[pid] for pid in active}, now)
+    with engine.connect() as conn:
+        checks = {r.notice_id: (r.notice_version, r.chars or 0) for r in conn.execute(select(document_checks))}
+        done = {r.notice_id: (r.notice_version, r.doc_chars or 0, r.error) for r in conn.execute(
+            select(jev_assessments.c.notice_id, jev_assessments.c.notice_version,
+                   jev_assessments.c.doc_chars, jev_assessments.c.error))}
+    out = []
+    for nid, version, pid, _key in eligible:
+        chk = checks.get(nid)
+        if not chk or chk[0] != version:
+            continue                      # wait until its documents have been read
+        prev = done.get(nid)
+        if prev and prev[0] == version and prev[1] == chk[1] and not prev[2]:
+            continue                      # already assessed on the same text
+        out.append((nid, pid))
+    return out
+
+
+# ------------------------------------------------------------------- run ---
+
+def run(profiles: dict[str, dict], client: Optional[httpx.Client] = None,
+        echo: Optional[Callable[[str], None]] = None,
+        notice_ids: Optional[list[str]] = None) -> dict:
+    if not settings.jev_api_key:
+        return {"skipped": "no JEV_API_KEY"}
+    if notice_ids is not None:
+        pid = next(iter(profiles))
+        todo = [(n, pid) for n in notice_ids]
+    else:
+        todo = candidates(profiles)
+    limit = min((_settings(p) or {}).get("max_per_cycle", MAX_PER_CYCLE) for p in profiles.values())
+    stats = {"candidates": len(todo), "assessed": 0, "errors": 0, "input_tokens": 0}
+    todo = todo[:limit]
+    if not todo:
+        return stats
+    own = client is None
+    client = client or httpx.Client(timeout=45)
+    try:
+        for nid, pid in todo:
+            with engine.connect() as conn:
+                opp = conn.execute(select(opportunities).where(opportunities.c.notice_id == nid)).first()
+                if not opp:
+                    continue
+                opp = dict(opp._mapping)
+                docs = _doc_excerpts(conn, nid)
+                doc_chars = conn.execute(select(document_checks.c.chars)
+                                         .where(document_checks.c.notice_id == nid)).scalar() or 0
+            row = {"notice_id": nid, "profile_id": pid, "notice_version": opp["version"],
+                   "doc_chars": doc_chars, "model": None, "answers": None, "input_tokens": None,
+                   "latency_ms": None, "error": None, "assessed_at": utcnow(),
+                   "fit": None, "flooring_main": None, "it_remote": None, "line": None}
+            started = time.monotonic()
+            try:
+                res = ask(build_state(opp, docs), questions(profiles[pid]), client)
+                row.update(parse(res.get("answers")), model=str(res.get("model") or "")[:32],
+                           answers=res.get("answers"),
+                           input_tokens=(res.get("usage") or {}).get("input_tokens"))
+                stats["assessed"] += 1
+                stats["input_tokens"] += row["input_tokens"] or 0
+            except Exception as e:
+                row["error"] = f"{type(e).__name__}: {e}"[:500]
+                stats["errors"] += 1
+            row["latency_ms"] = int(1000 * (time.monotonic() - started))
+            with engine.begin() as conn:
+                conn.execute(delete(jev_assessments).where(jev_assessments.c.notice_id == nid))
+                conn.execute(insert(jev_assessments).values(**row))
+            if echo:
+                echo(f"{nid}: fit={row['fit']} flooring_main={row['flooring_main']} "
+                     f"it_remote={row['it_remote']} line={row['line']} {row['error'] or ''}")
+            if stats["errors"] >= 5 and stats["assessed"] == 0:
+                stats["stopped"] = "5 errors in a row; check JEV_API_KEY / service status"
+                break
+    finally:
+        if own:
+            client.close()
+    stats["est_cost_usd"] = round(stats["input_tokens"] * PRICE_PER_M_INPUT / 1e6, 5)
+    return stats
+
+
+# ---------------------------------------------------------------- report ---
+
+def report(profile_id: str, now: Optional[datetime] = None) -> dict:
+    """How Jev's answers compare with the rules and with Julio's labels."""
+    now = now or datetime.now(timezone.utc)
+    j, s, o = jev_assessments, scores, opportunities
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(j.c.notice_id, j.c.fit, j.c.flooring_main, j.c.it_remote, j.c.line, j.c.assessed_at,
+                   j.c.error, s.c.bucket, s.c.score, s.c.track, s.c.rejected_by, o.c.title,
+                   o.c.set_aside_code, o.c.response_deadline, o.c.pop_state)
+            .join(s, (s.c.notice_id == j.c.notice_id) & (s.c.profile_id == profile_id))
+            .join(o, o.c.notice_id == j.c.notice_id)).all()
+        tokens_30d = conn.execute(select(func.coalesce(func.sum(j.c.input_tokens), 0))
+                                  .where(j.c.assessed_at >= now - timedelta(days=30))).scalar() or 0
+        labels = {}
+        for f in conn.execute(select(feedback.c.notice_id, feedback.c.label, feedback.c.author)
+                              .where(feedback.c.profile_id == profile_id).order_by(feedback.c.id)):
+            if f.author == settings.dashboard_user:
+                labels[f.notice_id] = f.label
+
+    def item(r):
+        return {"notice_id": r.notice_id, "title": r.title, "fit": r.fit, "line": r.line,
+                "flooring_main": r.flooring_main, "it_remote": r.it_remote, "bucket": r.bucket,
+                "score": r.score, "rejected_by": r.rejected_by, "set_aside_code": r.set_aside_code,
+                "pop_state": r.pop_state, "response_deadline": r.response_deadline.isoformat()
+                if r.response_deadline else None, "label": labels.get(r.notice_id)}
+
+    ok = [r for r in rows if r.fit is not None]
+    open_ = [r for r in ok if as_utc(r.response_deadline) is None or as_utc(r.response_deadline) >= now]
+    rescues = sorted([r for r in open_ if r.bucket == "not_useful" and r.fit >= 60],
+                     key=lambda r: -r.fit)
+    doubts = sorted([r for r in open_ if r.bucket != "not_useful" and r.fit < 40], key=lambda r: r.fit)
+    good = {"interested", "bid", "won"}
+    bad = {"not_interested", "no_bid"}
+    lab = [(labels[r.notice_id], r.fit) for r in ok if r.notice_id in labels]
+
+    def avg(xs):
+        return round(sum(xs) / len(xs), 1) if xs else None
+    return {
+        "assessed": len(ok), "errors": len(rows) - len(ok),
+        "input_tokens_30d": int(tokens_30d),
+        "est_cost_30d_usd": round(tokens_30d * PRICE_PER_M_INPUT / 1e6, 4),
+        "rescues": [item(r) for r in rescues[:25]],
+        "doubts": [item(r) for r in doubts[:25]],
+        "labels": {"count": len(lab),
+                   "avg_fit_when_interested": avg([f for l, f in lab if l in good]),
+                   "avg_fit_when_not": avg([f for l, f in lab if l in bad])},
+    }

@@ -52,6 +52,13 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
   **not** use the SAM API key's quota. A notice is re-read when it is amended. Text is
   kept until 30 days after the deadline. Run it by hand with
   `python -m scanner documents [--limit N] [--notice ID]`.
+- **Jev second opinion (test mode):** with `JEV_API_KEY` in `.env`, each cycle sends
+  every candidate whose attachments have been read to Jev (TypeSafe AI's decision
+  model, ~0.3 s and a fraction of a cent each) with four questions: fit for Pardo
+  (0–100), "is flooring the main work?", "remote-capable IT?", and which line it is.
+  `jev.mode: shadow` (the default) shows the answers on each notice and on the Bots →
+  Jev tab ("rules said no, Jev says yes" and the reverse) without changing scores or
+  alerts. `GET /jev` returns the same comparison; `python -m scanner jev [--report]`.
 - **Versions:** an amended notice (new deadline, new text) gets a new version and is
   re-scored and re-alerted as `opportunity.updated`.
 - **Same code on SQLite (laptop) and Postgres (server).** Only `SCANNER_DATABASE_URL`
@@ -152,6 +159,7 @@ the public URL.
 |---|---|
 | `GET /opportunities?bucket=interested&bucket=maybe&updated_since=…&include_description=true` | What to look at (paginated, newest score first) |
 | `GET /opportunities/{id}` | Full notice, score reasons, all feedback and annotations, plus `documents` (attachment list: name, type, status, `url`) and `document_check` (null = not read yet) |
+| `GET /jev` | Jev test results: notices the rules rejected but Jev rates 60+ (`rescues`), matches Jev rates under 40 (`doubts`), fit vs your labels, cost |
 | `GET /opportunities/{id}/documents?max_chars=100000` | The attachments' extracted text (statement of work etc.), newest files first |
 | `POST /opportunities/{id}/annotations` `{kind, fit_score, body, data}` | Bot analysis: summary, fit assessment, risks, action items |
 | `POST /opportunities/{id}/feedback` `{label, note}` | `interested`, `not_interested`, `bid`, `no_bid`, `won`, `lost` |

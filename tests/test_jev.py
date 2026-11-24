@@ -1,0 +1,176 @@
+"""Jev second opinion (shadow mode): candidates, calls, storage, report, API.
+Jev itself is faked with httpx.MockTransport; nothing leaves the machine."""
+import json
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import insert, select
+
+from conftest import BOT_TOKEN
+from scanner import api as api_mod
+from scanner import cycle, documents, ingest, jev, notify, scoring
+from scanner.config import load_profiles, settings
+from scanner.db import document_checks, engine, feedback, jev_assessments, metadata, scores
+
+BOT = {"Authorization": f"Bearer {BOT_TOKEN}"}
+NOW = datetime.now(timezone.utc)
+SOW = "Remove existing carpet and install luxury vinyl plank flooring throughout Building 4. " * 10
+
+
+@pytest.fixture(autouse=True)
+def fresh_db(monkeypatch):
+    metadata.drop_all(engine)
+    metadata.create_all(engine)
+    monkeypatch.setattr(settings, "jev_api_key", "test-jev-key")
+    yield
+
+
+def notice(nid="f1", **kw):
+    row = {
+        "notice_id": nid, "solicitation_number": f"SOL-{nid}", "title": "Replace Flooring in Building 10",
+        "department": "VA", "subtier": None, "office": "Atlanta VAMC", "posted_at": NOW - timedelta(days=1),
+        "type": "Solicitation", "base_type": "Solicitation", "set_aside_code": "SDVOSBC", "set_aside": "SDVOSB",
+        "response_deadline": NOW + timedelta(days=20), "naics": "238330", "psc": "Z2DA",
+        "pop_city": "Atlanta", "pop_state": "GA", "pop_zip": None, "office_state": "GA", "active": "Yes",
+        "contact_name": None, "contact_email": None, "contact_phone": None,
+        "link": f"https://sam.gov/opp/{nid}/view", "description": "See attached.", "source": "bulk_csv",
+    }
+    row.update(kw)
+    return row
+
+
+def seed(*rows):
+    ingest.upsert([dict(r) for r in rows], {"SDVOSBC", "SBA"})
+    scoring.score_all(load_profiles())
+
+
+def read_docs(monkeypatch, files):
+    def list_resources(_c, nid):
+        return [{"resourceId": f"{nid}-r0", "name": "SOW.txt", "type": "file", "size": 10,
+                 "postedDate": "2026-11-20T10:00:00Z", "accessLevel": "public"}] if nid in files else []
+    monkeypatch.setattr(documents, "list_resources", list_resources)
+    monkeypatch.setattr(documents, "_download", lambda _c, rid: files[rid.rsplit("-", 1)[0]].encode())
+    documents.run(load_profiles())
+
+
+JEV_ANSWER = {
+    "model": "jev-1.14.0",
+    "answers": {
+        "fit": {"type": "score", "score": 2.7, "confidence": 0.8, "legend": {"0": "a", "1": "b", "2": "c", "3": "d"},
+                "probabilities": {"0": 0, "1": 0.05, "2": 0.2, "3": 0.75}},
+        "flooring_main": {"type": "noul", "noul": 0.96},
+        "it_remote": {"type": "noul", "noul": 0.02},
+        "line": {"type": "choice", "choice": "flooring", "confidence": 0.9,
+                 "probabilities": {"flooring": 0.93, "cloud_it": 0.02, "other": 0.05}},
+    },
+    "usage": {"input_tokens": 1200, "output_tokens": 80},
+}
+
+
+def fake_jev(seen, status=200, answer=JEV_ANSWER):
+    def handler(request: httpx.Request):
+        body = json.loads(request.content)
+        seen.append({"auth": request.headers.get("authorization"), **body})
+        return httpx.Response(status, json=answer if status == 200 else {"error": "nope"})
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+def test_skipped_without_key(monkeypatch):
+    monkeypatch.setattr(settings, "jev_api_key", "")
+    assert jev.run(load_profiles()) == {"skipped": "no JEV_API_KEY"}
+
+
+def test_waits_for_documents_then_assesses_with_them(monkeypatch):
+    seed(notice("f1"))
+    assert jev.candidates(load_profiles()) == []         # documents not read yet
+    read_docs(monkeypatch, {"f1": SOW})
+    assert jev.candidates(load_profiles()) == [("f1", "pardo-digital")]
+    seen = []
+    stats = jev.run(load_profiles(), client=fake_jev(seen))
+    assert stats["assessed"] == 1 and stats["input_tokens"] == 1200 and stats["est_cost_usd"] > 0
+    call = seen[0]
+    assert call["auth"] == "Bearer test-jev-key" and call["model"] == settings.jev_model
+    assert set(call["questions"]) == {"fit", "flooring_main", "it_remote", "line"}
+    assert "luxury vinyl plank" in call["state"] and "TITLE: Replace Flooring" in call["state"]
+    with engine.connect() as conn:
+        r = conn.execute(select(jev_assessments)).one()
+    assert r.fit == 90.0 and r.flooring_main == 0.96 and r.line == "flooring" and r.error is None
+    assert r.doc_chars > 0 and r.model == "jev-1.14.0"
+    assert jev.candidates(load_profiles()) == []         # same text: not asked again
+
+
+def test_shadow_mode_does_not_change_scores(monkeypatch):
+    seed(notice("f1"))
+    read_docs(monkeypatch, {"f1": SOW})
+    scoring.score_all(load_profiles())
+    with engine.connect() as conn:
+        before = conn.execute(select(scores.c.score, scores.c.bucket)).one()
+    jev.run(load_profiles(), client=fake_jev([]))
+    scoring.score_all(load_profiles(), rescore=True)
+    with engine.connect() as conn:
+        assert conn.execute(select(scores.c.score, scores.c.bucket)).one() == before
+
+
+def test_amendment_triggers_reassessment(monkeypatch):
+    seed(notice("f1"))
+    read_docs(monkeypatch, {"f1": SOW})
+    jev.run(load_profiles(), client=fake_jev([]))
+    ingest.upsert([notice("f1", response_deadline=NOW + timedelta(days=40))], {"SDVOSBC"})
+    scoring.score_all(load_profiles())
+    read_docs(monkeypatch, {"f1": SOW})                  # documents re-checked for v2
+    assert jev.candidates(load_profiles()) == [("f1", "pardo-digital")]
+
+
+def test_errors_are_stored_and_retried(monkeypatch):
+    seed(notice("f1"))
+    read_docs(monkeypatch, {"f1": SOW})
+    stats = jev.run(load_profiles(), client=fake_jev([], status=401))
+    assert stats["errors"] == 1
+    with engine.connect() as conn:
+        assert "401" in conn.execute(select(jev_assessments.c.error)).scalar()
+    assert jev.candidates(load_profiles()) == [("f1", "pardo-digital")]   # retried next cycle
+
+
+def test_report_rescues_doubts_and_labels(monkeypatch):
+    seed(notice("good"), notice("rej", naics="236220", psc="Z2AA", title="Building 5 Renovation"))
+    read_docs(monkeypatch, {"good": SOW, "rej": SOW})
+    low = json.loads(json.dumps(JEV_ANSWER))
+    low["answers"]["fit"]["score"] = 0.3
+    jev.run(load_profiles(), client=fake_jev([], answer=low), notice_ids=["good"])
+    jev.run(load_profiles(), client=fake_jev([]), notice_ids=["rej"])
+    with engine.begin() as conn:
+        conn.execute(insert(feedback).values(notice_id="good", profile_id="pardo-digital",
+                                             label="interested", author=settings.dashboard_user))
+    rep = jev.report("pardo-digital")
+    assert [r["notice_id"] for r in rep["rescues"]] == ["rej"]     # rules rejected, Jev 90
+    assert [r["notice_id"] for r in rep["doubts"]] == ["good"]     # rules match, Jev 10
+    assert rep["labels"] == {"count": 1, "avg_fit_when_interested": 10.0, "avg_fit_when_not": None}
+    assert rep["input_tokens_30d"] == 2400
+
+
+def test_cycle_runs_jev_and_survives_failure(monkeypatch):
+    monkeypatch.setattr(ingest, "ingest_bulk", lambda: {"skipped": "x"})
+    monkeypatch.setattr(ingest, "ingest_api", lambda: {})
+    monkeypatch.setattr(notify, "run", lambda p, digest, dry_run: {"ok": True})
+
+    def boom(_p):
+        raise RuntimeError("jev down")
+    monkeypatch.setattr(jev, "run", boom)
+    out = cycle.run_cycle(trigger="test")
+    assert out["jev"].startswith("error: RuntimeError") and out["notify"] == {"ok": True}
+
+
+def test_api_exposes_jev(monkeypatch):
+    seed(notice("f1"))
+    read_docs(monkeypatch, {"f1": SOW})
+    jev.run(load_profiles(), client=fake_jev([]))
+    with TestClient(api_mod.app, base_url="https://testserver") as c:
+        d = c.get("/opportunities/f1", headers=BOT).json()
+        assert d["jev"]["fit"] == 90.0 and d["jev"]["line"] == "flooring"
+        items = c.get("/opportunities", headers=BOT).json()["items"]
+        assert items[0]["jev_fit"] == 90.0 and items[0]["jev_flooring_main"] == 0.96
+        rep = c.get("/jev", headers=BOT).json()
+        assert rep["assessed"] == 1 and rep["mode"] == "shadow" and rep["enabled"] is True
+        assert c.get("/jev").status_code == 401

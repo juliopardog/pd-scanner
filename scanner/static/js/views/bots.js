@@ -26,7 +26,7 @@ function proposalCard(p) {
 }
 
 export async function render(el, { params, ctx, isCurrent }) {
-  const tab = ["proposals", "notes", "tuning"].includes(params.tab) ? params.tab : "proposals";
+  const tab = ["proposals", "notes", "tuning", "jev"].includes(params.tab) ? params.tab : "proposals";
   mount(el, skeleton(3));
   const since = new Date(Date.now() - 30 * 864e5).toISOString();
   let bots, props, act, tuning;
@@ -50,7 +50,7 @@ export async function render(el, { params, ctx, isCurrent }) {
         <div class="sub">${plural(a.annotations, "note")} · ${plural(a.feedback, "label")} · ${plural(a.proposals, "proposal")}<br>${a.last_active ? `last active ${ago(a.last_active)}` : "no activity yet"}</div></div>`)}
     </div>
     <div class="tabs section" role="tablist">
-      ${[["proposals", `Proposals${pending.length ? ` (${pending.length})` : ""}`], ["notes", "Notes"], ["tuning", "Tuning"]].map(([k, t]) =>
+      ${[["proposals", `Proposals${pending.length ? ` (${pending.length})` : ""}`], ["notes", "Notes"], ["tuning", "Tuning"], ["jev", "Jev"]].map(([k, t]) =>
         html`<button role="tab" aria-selected="${k === tab}" data-tab="${k}">${t}</button>`)}
     </div>
     <div id="tab"></div>`);
@@ -82,6 +82,33 @@ export async function render(el, { params, ctx, isCurrent }) {
       <a href="#/opp/${encodeURIComponent(n.notice_id)}" style="display:block;margin-top:6px;font-weight:600">${n.title}</a>
       <div class="desc" style="max-height:220px;margin-top:6px">${n.body}</div></article>`)}</div>`
       : empty("No bot notes in the last 30 days.", "Bots post a fit assessment after each webhook alert (score 55+)."));
+  } else if (tab === "jev") {
+    mount(body, skeleton(2));
+    let j;
+    try { j = await get("/jev"); } catch (err) { if (isCurrent()) mount(body, errorBox(err)); return; }
+    if (!isCurrent()) return;
+    const pct = (v) => (v == null ? "—" : `${Math.round(v * 100)}%`);
+    const row = (t) => html`<a class="list-item" href="#/opp/${encodeURIComponent(t.notice_id)}"><div class="grow"><div class="t">${t.title}</div>
+      <div class="s">Jev fit <strong>${Math.round(t.fit)}</strong> · ${t.line || "?"} · flooring main ${pct(t.flooring_main)} · remote IT ${pct(t.it_remote)}
+      · rules: ${Math.round(t.score)} (${t.bucket.replace("_", " ")})${t.rejected_by ? `, ${t.rejected_by.replace(/_/g, " ")}` : ""}
+      · ${t.set_aside_code || ""} ${t.pop_state || ""}${t.label ? html` · ${labelBadge(t.label)}` : ""}</div></div></a>`;
+    const list = (items, why) => items.length ? html`<div class="card flush list">${items.map(row)}</div>` : empty("None right now.", why);
+    const L = j.labels;
+    const cost = "$" + j.est_cost_30d_usd.toFixed(2);
+    mount(body, html`
+      <div class="note" style="margin-bottom:16px"><strong>Jev is in test mode${j.enabled ? "" : " (off: no JEV_API_KEY)"}.</strong>
+        After a notice's documents are read, Jev rates its fit (0–100) and answers "is flooring the main work?" and "remote-capable IT?".
+        Its answers are shown, not used in scores or alerts yet. Label notices as you go; that's how we'll judge it.</div>
+      <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(180px,1fr));margin-top:0">
+        <div class="kpi"><div class="label">Notices assessed</div><div class="value">${j.assessed}</div><div class="sub">${j.errors ? plural(j.errors, "error") : "no errors"} · ${j.model}</div></div>
+        <div class="kpi"><div class="label">Cost, last 30 days</div><div class="value">${cost}</div><div class="sub">${j.input_tokens_30d.toLocaleString()} tokens</div></div>
+        <div class="kpi"><div class="label">Your labels vs Jev</div><div class="value">${L.count}</div>
+          <div class="sub">${L.count ? `avg fit ${L.avg_fit_when_interested ?? "—"} on ones you liked, ${L.avg_fit_when_not ?? "—"} on ones you didn't` : "label notices to compare"}</div></div>
+      </div>
+      <div class="section-head section"><h2>Rules said no, Jev says yes</h2><span class="label">${j.rescues.length}</span></div>
+      ${list(j.rescues, "No rejected notice that Jev rates 60+.")}
+      <div class="section-head section"><h2>Rules said yes, Jev doubts it</h2><span class="label">${j.doubts.length}</span></div>
+      ${list(j.doubts, "No current match that Jev rates under 40.")}`);
   } else {
     const list = (items, why) => items.length ? html`<div class="card flush list">${items.map((t) => html`
       <a class="list-item" href="#/opp/${encodeURIComponent(t.notice_id)}"><div class="grow"><div class="t">${t.title}</div>

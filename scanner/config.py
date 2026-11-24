@@ -62,6 +62,11 @@ class Settings:
     dashboard_password_hash: str = os.getenv("SCANNER_DASHBOARD_PASSWORD_HASH", "").strip()
     session_secret: str = os.getenv("SCANNER_SESSION_SECRET", "").strip()
     public_docs: bool = os.getenv("SCANNER_PUBLIC_DOCS", "") == "1"
+    # Jev (TypeSafe AI decision model): typed, calibrated answers about each
+    # candidate notice. Optional; without a key the step is skipped.
+    jev_api_key: str = os.getenv("JEV_API_KEY", "").strip()
+    jev_model: str = os.getenv("JEV_MODEL", "jev-latest").strip() or "jev-latest"
+    jev_url: str = os.getenv("JEV_URL", "https://api.typesafe.ai/v1/systemone").strip()
 
     def __post_init__(self) -> None:
         raw = os.getenv("SCANNER_API_TOKENS", "")

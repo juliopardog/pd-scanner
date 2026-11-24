@@ -84,6 +84,24 @@ function documentsCard(docs, check) {
   </section>`;
 }
 
+function jevCard(j) {
+  const head = html`<div class="section-head"><h2>Jev second opinion</h2><span class="label">test mode</span></div>`;
+  if (!j) return html`<section class="card">${head}${empty("Not assessed yet.", "Jev rates notices after their documents are read, each scan.")}</section>`;
+  if (j.error) return html`<section class="card">${head}<p class="small muted" style="margin:0">Jev couldn't assess this one: ${j.error}</p></section>`;
+  const pct = (v) => (v == null ? "—" : `${Math.round(v * 100)}%`);
+  const cls = j.fit >= 60 ? "okb" : j.fit >= 40 ? "warnb" : "muted";
+  const lines = { flooring: "Flooring", cloud_it: "Cloud & IT", other: "Other work" };
+  return html`<section class="card">${head}
+    <dl class="facts">
+      <div><dt>Fit for Pardo</dt><dd><span class="badge ${cls}">${Math.round(j.fit)} / 100</span></dd></div>
+      <div><dt>Mainly</dt><dd>${lines[j.line] || j.line || "—"}</dd></div>
+      <div><dt>Flooring is the main work</dt><dd>${pct(j.flooring_main)}</dd></div>
+      <div><dt>Remote-capable IT</dt><dd>${pct(j.it_remote)}</dd></div>
+    </dl>
+    <p class="small muted" style="margin:10px 0 0">${j.model} · ${fmtWhen(j.assessed_at)} · read ${j.doc_chars ? `${j.doc_chars.toLocaleString()} characters of documents` : "no documents"}. Shown for comparison; not part of the score yet.</p>
+  </section>`;
+}
+
 function spark(hist) {
   if (hist.length < 2) return "";
   const W = 300, H = 64, pad = 4;
@@ -187,6 +205,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
             <textarea class="input" id="note" maxlength="4000" placeholder="Why? e.g. site visit required, teaming partner needed"></textarea></div>
           <button class="btn primary" id="save" style="width:100%;margin-top:12px" disabled>Save decision</button>
         </section>
+
+        ${jevCard(d.jev)}
 
         <section class="card"><h2 style="margin-bottom:14px">Key facts</h2>
           <dl class="facts">

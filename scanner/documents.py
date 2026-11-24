@@ -229,14 +229,14 @@ def _has_code_hit(reasons) -> bool:
     return any(isinstance(r, str) and re.match(r"\+[\d.]+ (NAICS|PSC) ", r) for r in reasons or [])
 
 
-def candidates(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
-               now: Optional[datetime] = None) -> list[str]:
-    """Open notices worth reading, best first, whose documents are not yet
-    checked for their current version."""
+def eligible(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[tuple]:
+    """Open notices worth a closer look, best first, as
+    (notice_id, version, profile_id, sort key): current matches, plus "not
+    relevant" rejects whose NAICS/PSC codes point at a track (unless that track
+    is on-site only and the work is clearly in another state)."""
     now = now or datetime.now(timezone.utc)
     picked: dict[str, tuple] = {}
     with engine.connect() as conn:
-        checked = {r.notice_id: r.notice_version for r in conn.execute(select(document_checks))}
         rows = conn.execute(
             select(scores.c.notice_id, scores.c.profile_id, scores.c.bucket, scores.c.score,
                    scores.c.rejected_by, scores.c.reasons, scores.c.track, scores.c.resolved_state,
@@ -250,13 +250,10 @@ def candidates(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
         dl = as_utc(r.response_deadline)
         if dl is not None and dl < now:
             continue
-        if checked.get(r.notice_id) == r.version:
-            continue
         profile = profiles[r.profile_id]
         if r.bucket == "not_useful":
             if not _has_code_hit(r.reasons):
                 continue
-            # an on-site track whose work is clearly elsewhere can't become a match
             track = (profile.get("tracks") or {}).get(r.track) or {}
             states = {str(s).upper() for s in ((profile.get("geography") or {}).get("states") or {})}
             if (not track.get("remote_ok") and r.location_basis in ("pop", "text")
@@ -264,10 +261,18 @@ def candidates(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
                 continue
         posted = as_utc(r.posted_at) or datetime.min.replace(tzinfo=timezone.utc)
         key = (r.bucket != "not_useful", r.score or 0, posted)
-        if r.notice_id not in picked or key > picked[r.notice_id]:
-            picked[r.notice_id] = key
-    order = sorted(picked, key=lambda n: picked[n], reverse=True)
-    return order[:limit]
+        if r.notice_id not in picked or key > picked[r.notice_id][3]:
+            picked[r.notice_id] = (r.notice_id, r.version, r.profile_id, key)
+    return sorted(picked.values(), key=lambda t: t[3], reverse=True)
+
+
+def candidates(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
+               now: Optional[datetime] = None) -> list[str]:
+    """Eligible notices whose documents are not yet checked for their current version."""
+    with engine.connect() as conn:
+        checked = {r.notice_id: r.notice_version for r in conn.execute(select(document_checks))}
+    todo = [nid for nid, version, _pid, _key in eligible(profiles, now) if checked.get(nid) != version]
+    return todo[:limit]
 
 
 # ----------------------------------------------------------------- run ---

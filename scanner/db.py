@@ -221,6 +221,27 @@ document_checks = Table(
     Column("checked_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
+# Jev's typed answers about a notice (scanner.jev). One row per notice, replaced
+# when the notice is amended or its documents change. Shadow mode: shown and
+# compared with labels, not (yet) used in the score.
+jev_assessments = Table(
+    "jev_assessments", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64)),
+    Column("notice_version", Integer),
+    Column("doc_chars", Integer, default=0),      # attachment text the answers were based on
+    Column("model", String(32)),
+    Column("fit", Float),                         # 0-100 (Score question, probability-weighted)
+    Column("flooring_main", Float),               # 0-1: commercial flooring is the main work
+    Column("it_remote", Float),                   # 0-1: IT work a small firm can do remotely
+    Column("line", String(16)),                   # Choice: flooring | cloud_it | other
+    Column("answers", JSON),                      # Jev's full answers (probabilities, confidence)
+    Column("input_tokens", Integer),
+    Column("latency_ms", Integer),
+    Column("error", Text),
+    Column("assessed_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
 # Dashboard visits, for "since your last visit".
 user_visits = Table(
     "user_visits", metadata,

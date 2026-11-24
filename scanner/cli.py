@@ -8,6 +8,7 @@
   top [--profile ID] [-n 20] [--bucket maybe]   print best matches
   explain NOTICE_ID         show every scoring reason for one notice
   documents [--limit 60] [--notice ID]   read attachments of promising notices, then rescore
+  jev [--notice ID] [--report]   ask Jev about candidates (needs JEV_API_KEY), or show the comparison
   serve [--port 8000] [--docs]   start the API + dashboard (/docs only with --docs)
   dashboard-password [--write-env FILE]   make the dashboard login hash for .env
 """
@@ -85,7 +86,9 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("explain"); p.add_argument("notice_id")
     p = sub.add_parser("documents"); p.add_argument("--limit", type=int, default=60)
     p.add_argument("--notice", action="append", help="re-read just this notice (repeatable)")
-    p = sub.add_parser("serve");p.add_argument("--host", default="127.0.0.1"); p.add_argument("--port", type=int, default=8000)
+    p = sub.add_parser("jev"); p.add_argument("--notice", action="append")
+    p.add_argument("--report", action="store_true")
+    p = sub.add_parser("serve"); p.add_argument("--host", default="127.0.0.1"); p.add_argument("--port", type=int, default=8000)
     p.add_argument("--docs", action="store_true", help="serve /docs (off by default on the public URL)")
     p = sub.add_parser("dashboard-password", help="make the dashboard password hash line for .env")
     p.add_argument("--write-env", type=Path, metavar="FILE",
@@ -117,6 +120,13 @@ def main(argv: list[str] | None = None) -> None:
         profiles = load_profiles()
         stats = documents.run(profiles, limit=a.limit, echo=print, notice_ids=a.notice)
         _print({"documents": stats, "rescore": scoring.score_all(profiles)})
+    elif a.cmd == "jev":
+        from . import jev
+        profiles = load_profiles()
+        if a.report:
+            _print(jev.report(next(iter(profiles))))
+        else:
+            _print(jev.run(profiles, echo=print, notice_ids=a.notice))
     elif a.cmd == "serve":
         import os
         import uvicorn

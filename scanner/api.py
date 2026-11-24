@@ -32,7 +32,7 @@ from sqlalchemy import and_, func, insert, or_, select, update
 from . import auth as authlib
 from .config import load_profiles, settings
 from .db import (
-    annotations, as_utc, document_checks, engine, feedback, init_db, notice_documents,
+    annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_documents,
     notification_failures, notifications,
     opportunities, opportunity_versions, proposal_reviews, proposals, runs, score_history,
     scores, user_visits, utcnow,
@@ -677,6 +677,8 @@ def list_opportunities(
             + [fbl.c.label.label("label"), fbl.c.created_at.label("label_at"),
                fbl.c.author.label("label_author")]
             + _annotation_cols()
+            + [jev_assessments.c.fit.label("jev_fit"), jev_assessments.c.flooring_main.label("jev_flooring_main"),
+               jev_assessments.c.it_remote.label("jev_it_remote"), jev_assessments.c.line.label("jev_line")]
             + ([opportunities.c.description] if include_description else []))
     conds = [scores.c.profile_id == pid, scores.c.bucket.in_(buckets), scores.c.score >= min_score]
     if track:
@@ -702,7 +704,8 @@ def list_opportunities(
         conds.append(fbl.c.label.in_(labels))
     joined = (scores.join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
               .outerjoin(latest, latest.c.notice_id == scores.c.notice_id)
-              .outerjoin(fbl, fbl.c.id == latest.c.fid))
+              .outerjoin(fbl, fbl.c.id == latest.c.fid)
+              .outerjoin(jev_assessments, jev_assessments.c.notice_id == scores.c.notice_id))
     dl = opportunities.c.response_deadline
     order = {
         "score": [scores.c.score.desc(), dl.is_(None), dl],
@@ -737,11 +740,28 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
     alerts = list_notifications(notice_id=notice_id, since=None, until=None, channel=None, status=None,
                                 limit=200, who=who)
     docs = _documents(notice_id, include_text=False)
+    with engine.connect() as conn:
+        jv = conn.execute(select(jev_assessments).where(jev_assessments.c.notice_id == notice_id)).first()
     return {"opportunity": _row(opp), "score": _row(sc) if sc else None,
             "feedback": [_row(r) for r in fb], "annotations": [_row(r) for r in an],
             # added for the dashboard (bots can ignore these)
             "versions": versions, "score_history": [_row(r) for r in hist], "alerts": alerts,
-            "documents": docs["documents"], "document_check": docs["check"]}
+            "documents": docs["documents"], "document_check": docs["check"],
+            "jev": _row(jv) if jv else None}
+
+
+@app.get("/jev")
+def jev_report(profile: Optional[str] = None, who: str = Depends(caller)) -> dict:
+    """Jev second opinion (shadow mode): `rescues` = rejected by the rules but Jev
+    rates a fit of 60+; `doubts` = current matches Jev rates under 40; how Jev's
+    fit lines up with Julio's labels; tokens and estimated cost."""
+    from . import jev
+    pid = _profile_id(profile)
+    out = jev.report(pid)
+    prof = load_profiles().get(pid) or {}
+    out.update(enabled=bool(settings.jev_api_key) and bool((prof.get("jev") or {}).get("enabled", False)),
+               mode=(prof.get("jev") or {}).get("mode", "shadow"), model=settings.jev_model)
+    return out
 
 
 DOC_DOWNLOAD = "https://sam.gov/api/prod/opps/v3/opportunities/resources/files/{}/download"
