@@ -33,7 +33,7 @@ export async function render(el, { ctx, isCurrent }) {
     [sys, act, picks, maybes, dueSoon] = await Promise.all([
       ctx.refreshSystem(),
       get("/activity"),
-      get("/opportunities", { bucket: "interested", limit: 8 }),
+      get("/opportunities", { bucket: "interested", limit: 12 }),
       get("/opportunities", { bucket: "maybe", limit: 6 }),
       get("/opportunities", { bucket: ALL_BUCKETS, labels: ["interested", "bid"], sort: "deadline", limit: 8 }),
     ]);
