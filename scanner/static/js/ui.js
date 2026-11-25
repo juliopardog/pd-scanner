@@ -108,6 +108,28 @@ export const BASIS = {
 };
 export const CHANNEL = { email: "Email alert", digest: "Daily digest email", webhook: "Bot alert (webhook)" };
 
+/** "🟡 LEAN BID" when the fit note's call is known, otherwise "". */
+export function bidCallTag(emoji, label) {
+  return emoji && label ? `${emoji} ${label}` : "";
+}
+
+/** Header for a bot note. A known bid call leads, so it shows before the score. */
+export function noteLabel(n, { author = false, when = false } = {}) {
+  const parts = [];
+  if (author && n.author) parts.push(n.author);
+  const tag = n.kind === "fit_assessment" ? bidCallTag(n.bid_emoji, n.bid_label) : "";
+  parts.push(tag || String(n.kind || "note").replace(/_/g, " "));
+  if (n.fit_score != null && n.fit_score !== "") parts.push(`fit ${Math.round(Number(n.fit_score))}`);
+  let text = parts.join(" · ");
+  if (when && n.created_at) text += ` · ${fmtWhen(n.created_at)}`;
+  return text;
+}
+
+/** Note text with the bid-call emoji on the recommendation line, when we have one. */
+export function noteBody(n) {
+  return n.display_body != null ? n.display_body : (n.body || "");
+}
+
 export function setAsideBadge(code) {
   if (!code) return "";
   if (code.startsWith("SDVOSB")) return html`<span class="badge sdvosb" title="${code}">SDVOSB${code === "SDVOSBS" ? " sole source" : ""}</span>`;
