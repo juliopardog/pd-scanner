@@ -10,7 +10,7 @@ const PAGE = 50;
 function readFilters(params) {
   return {
     q: params.q || "", bucket: (params.bucket || "interested,maybe").split(",").filter(Boolean),
-    nu: params.nu === "1", track: params.track || "", state: params.state || "", sa: params.sa || "",
+    nu: params.nu === "1", passed: params.passed === "1", track: params.track || "", state: params.state || "", sa: params.sa || "",
     due: params.due || "", label: params.label || "", sort: params.sort || "score",
   };
 }
@@ -22,6 +22,7 @@ function toHash(f) {
   if (b && b !== "interested,maybe") p.set("bucket", b);
   for (const k of ["track", "state", "sa", "due", "label"]) if (f[k]) p.set(k, f[k]);
   if (f.nu) p.set("nu", "1");
+  if (f.passed) p.set("passed", "1");
   if (f.sort !== "score") p.set("sort", f.sort);
   const s = p.toString();
   return `#/opportunities${s ? "?" + s : ""}`;
@@ -34,6 +35,8 @@ function apiParams(f, offset) {
     bucket: buckets.length ? buckets : ["interested", "maybe"], q: f.q, track: f.track, state: f.state,
     set_aside: f.sa ? SET_ASIDES[f.sa] : undefined, due_within_days: f.due, labels: f.label ? [f.label] : undefined,
     sort: f.sort, limit: PAGE, offset, open_only: true,
+    // hide ones you decided against, unless asked (or you filter by that label)
+    exclude_labels: f.passed || f.label ? undefined : ["no_bid", "not_interested", "lost"],
   };
 }
 
@@ -95,6 +98,7 @@ export async function render(el, { params, ctx, isCurrent }) {
           <button type="button" class="chip" data-bucket="maybe" aria-pressed="${f.bucket.includes("maybe")}">Maybe · 35–49</button>
         </div>
         <label class="switch"><input type="checkbox" name="nu" ${f.nu ? "checked" : ""}> Include not useful (shows why each was rejected)</label>
+        <label class="switch"><input type="checkbox" name="passed" ${f.passed ? "checked" : ""}> Show ones I passed on (No-bid, Not interested, Lost)</label>
       </div>
     </form>
     <div class="card flush otable" id="table">
@@ -135,6 +139,7 @@ export async function render(el, { params, ctx, isCurrent }) {
   form.addEventListener("change", (e) => {
     const t = e.target;
     if (t.name === "nu") f.nu = t.checked;
+    else if (t.name === "passed") f.passed = t.checked;
     else if (t.name && t.name !== "q") f[t.name] = t.value;
     else return;
     apply();

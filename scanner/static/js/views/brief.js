@@ -26,6 +26,9 @@ function summarySentence(s) {
   return txt.charAt(0).toUpperCase() + txt.slice(1) + ".";
 }
 
+// Decided "no": kept out of Top picks / Worth a look (still in Opportunities with "Show ones I passed on").
+const PASSED = ["no_bid", "not_interested", "lost"];
+
 export async function render(el, { ctx, isCurrent }) {
   mount(el, html`<div class="hero">${skeleton()}</div><div class="section">${skeleton(2)}</div>`);
   let sys, act, picks, maybes, dueSoon;
@@ -33,8 +36,8 @@ export async function render(el, { ctx, isCurrent }) {
     [sys, act, picks, maybes, dueSoon] = await Promise.all([
       ctx.refreshSystem(),
       get("/activity"),
-      get("/opportunities", { bucket: "interested", limit: 12 }),
-      get("/opportunities", { bucket: "maybe", limit: 6 }),
+      get("/opportunities", { bucket: "interested", limit: 12, exclude_labels: PASSED }),
+      get("/opportunities", { bucket: "maybe", limit: 6, exclude_labels: PASSED }),
       get("/opportunities", { bucket: ALL_BUCKETS, labels: ["interested", "bid"], sort: "deadline", limit: 8 }),
     ]);
   } catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }

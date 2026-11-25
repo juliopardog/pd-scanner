@@ -672,6 +672,7 @@ def list_opportunities(
     due_within_days: Optional[int] = Query(default=None, ge=0, le=3650),
     sort: Literal["score", "deadline", "posted", "updated", "jev"] = "score",
     labels: Optional[list[str]] = Query(default=None, description="latest feedback label, e.g. bid"),
+    exclude_labels: Optional[list[str]] = Query(default=None, description="hide notices whose latest label is one of these, e.g. no_bid"),
     limit: int = Query(default=50, le=500),
     offset: int = 0,
 ) -> dict:
@@ -709,6 +710,8 @@ def list_opportunities(
         conds.append(opportunities.c.response_deadline >= datetime.now(timezone.utc))
     if labels:
         conds.append(fbl.c.label.in_(labels))
+    if exclude_labels:
+        conds.append(or_(fbl.c.label.is_(None), fbl.c.label.notin_(exclude_labels)))
     joined = (scores.join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
               .outerjoin(latest, latest.c.notice_id == scores.c.notice_id)
               .outerjoin(fbl, fbl.c.id == latest.c.fid)

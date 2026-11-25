@@ -289,3 +289,18 @@ def test_shadow_mode_ignores_fit(monkeypatch):
     assert scoring.score_notice(opp, prof, jev={"fit": 5})["bucket"] != "not_useful"
     prof["jev"]["mode"] = "active"
     assert scoring.score_notice(opp, prof, jev={"fit": 5})["rejected_by"] == "jev"
+
+
+def test_list_can_hide_notices_i_passed_on():
+    seed(notice("keep"), notice("nobid"), notice("later"))
+    with engine.begin() as conn:
+        conn.execute(insert(feedback).values(notice_id="nobid", profile_id="pardo-digital",
+                                             label="no_bid", author=settings.dashboard_user))
+        conn.execute(insert(feedback).values(notice_id="later", profile_id="pardo-digital",
+                                             label="no_bid", author=settings.dashboard_user))
+        conn.execute(insert(feedback).values(notice_id="later", profile_id="pardo-digital",
+                                             label="bid", author=settings.dashboard_user))   # changed mind
+    with TestClient(api_mod.app, base_url="https://testserver") as c:
+        ids = lambda **p: sorted(i["notice_id"] for i in c.get("/opportunities", params=p, headers=BOT).json()["items"])
+        assert ids() == ["keep", "later", "nobid"]
+        assert ids(exclude_labels=["no_bid", "not_interested", "lost"]) == ["keep", "later"]
