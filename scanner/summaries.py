@@ -7,7 +7,7 @@ words: what they want done, where, when, how big, who can bid, what to send,
 what to watch out for, and whether it fits Pardo Digital.
 
 Needs ANTHROPIC_API_KEY in .env (set it with set-secret.sh). Without a key the
-step is skipped. Model: SUMMARY_MODEL (default claude-opus-5-5).
+step is skipped. Model: SUMMARY_MODEL (default claude-haiku-5-5: ~40x cheaper than Opus, nearly as good here).
 
 A summary is redone when the notice is amended or more attachment text is read.
 """
