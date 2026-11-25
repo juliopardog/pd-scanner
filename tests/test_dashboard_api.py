@@ -385,3 +385,55 @@ def test_failed_webhook_recorded_but_still_retried(monkeypatch):
     notify.run(profiles)
     with engine.connect() as conn:
         assert conn.execute(select(notifications.c.status)).scalar() == "sent"
+
+
+# --------------------------------------------------------- fit bid call ---
+
+def test_fit_assessment_carries_the_bid_call(client):
+    seed(notice("fit1"), notice("fit2"))
+    lean = (
+        "Carpet tile replacement. Suggested bid ~$46K. Past performance is the risk.\n"
+        "Recommendation: LEAN BID (conditional) - core flooring, no bond."
+    )
+    assert client.post("/opportunities/fit1/annotations", headers=BOT, json={
+        "kind": "fit_assessment", "fit_score": 80, "body": lean,
+    }).status_code == 201
+    # The recommendation is past the 400-character list preview, so the call has
+    # to be read from the full note, not the snippet.
+    long_no = ("Scope of the flooring work. " * 30) + "Recommendation: NO-BID. Walk away."
+    assert len(long_no) > 400
+    client.post("/opportunities/fit2/annotations", headers=BOT, json={
+        "kind": "fit_assessment", "fit_score": 40, "body": long_no,
+        "data": {"notes": "not a call"},
+    })
+
+    note = client.get("/opportunities/fit1", headers=BOT).json()["annotations"][-1]
+    assert note["bid_call"] == "lean" and note["bid_emoji"] == "🟡" and note["bid_label"] == "LEAN BID"
+    assert "🟡" not in note["body"]
+    assert "Recommendation: 🟡 LEAN BID (conditional)" in note["display_body"]
+
+    hidden = client.get("/opportunities/fit2", headers=BOT).json()["annotations"][-1]
+    assert hidden["bid_call"] == "no_bid" and hidden["bid_emoji"] == "🔴"
+    assert "🔴" not in hidden["body"]
+    assert "Recommendation: 🔴 NO-BID" in hidden["display_body"]
+
+    items = {i["notice_id"]: i for i in client.get("/opportunities", headers=BOT).json()["items"]}
+    assert items["fit1"]["fit_bid_emoji"] == "🟡" and items["fit1"]["fit_bid_label"] == "LEAN BID"
+    assert "Recommendation: 🟡" in items["fit1"]["fit_body"]
+    assert "_fit_body_full" not in items["fit1"] and "_fit_data" not in items["fit1"]
+    assert items["fit2"]["fit_bid_call"] == "no_bid" and items["fit2"]["fit_bid_emoji"] == "🔴"
+    assert "🔴" not in (items["fit2"]["fit_body"] or "")
+
+    unknown = client.post("/opportunities/fit2/annotations", headers=BOT, json={
+        "kind": "fit_assessment", "fit_score": 55, "body": "Strong fit",
+    })
+    assert unknown.status_code == 201
+    latest = client.get("/opportunities/fit2", headers=BOT).json()["annotations"][-1]
+    assert latest["body"] == "Strong fit"
+    assert latest["bid_call"] is None and latest["bid_emoji"] is None and latest["bid_label"] is None
+    assert latest["display_body"] == "Strong fit"
+
+    activity = client.get("/activity", headers=BOT).json()["annotations"]
+    by_body = {a["body"]: a for a in activity}
+    assert by_body[lean]["bid_emoji"] == "🟡" and "🟡" in by_body[lean]["display_body"]
+    assert by_body["Strong fit"]["bid_emoji"] is None

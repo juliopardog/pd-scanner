@@ -1,7 +1,7 @@
 import { get, post } from "../api.js";
 import {
   agency, BASIS, bucketBadge, CHANNEL, due, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
-  labelBadge, mount, parseReason, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName,
+  labelBadge, mount, noteBody, noteLabel, parseReason, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName,
 } from "../ui.js";
 
 const CATS = [
@@ -212,8 +212,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
           ${d.annotations.length ? Object.entries(byBot).map(([bot, list]) => html`
             <div class="label primary" style="margin:6px 0 8px">${bot}</div>
             <div class="stack">${list.slice().reverse().map((a) => html`<div class="fit">
-              <div class="label">${a.kind.replace(/_/g, " ")}${a.fit_score != null ? ` · fit ${Math.round(a.fit_score)}` : ""} · ${fmtWhen(a.created_at)}</div>
-              <div class="desc" style="max-height:none">${a.body}</div></div>`)}</div>`)
+              <div class="label">${noteLabel(a, { when: true })}</div>
+              <div class="desc" style="max-height:none">${noteBody(a)}</div></div>`)}</div>`)
             : empty("No bot notes yet.", "grok-analyst and grok-scout post fit assessments here after a webhook alert.")}
         </section>
 

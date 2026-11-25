@@ -1,5 +1,5 @@
 import { get, patch } from "../api.js";
-import { ago, empty, errorBox, fmtWhen, html, labelBadge, mount, plural, skeleton, toast } from "../ui.js";
+import { ago, empty, errorBox, fmtWhen, html, labelBadge, mount, noteBody, noteLabel, plural, skeleton, toast } from "../ui.js";
 
 function proposalCard(p) {
   const decided = p.status !== "pending";
@@ -78,9 +78,9 @@ export async function render(el, { params, ctx, isCurrent }) {
   } else if (tab === "notes") {
     const notes = act.annotations;
     mount(body, notes.length ? html`<div class="stack">${notes.map((n) => html`<article class="card">
-      <div class="label">${n.author} · ${n.kind.replace(/_/g, " ")}${n.fit_score != null ? ` · fit ${Math.round(n.fit_score)}` : ""} · ${fmtWhen(n.created_at)}</div>
+      <div class="label">${noteLabel(n, { author: true, when: true })}</div>
       <a href="#/opp/${encodeURIComponent(n.notice_id)}" style="display:block;margin-top:6px;font-weight:600">${n.title}</a>
-      <div class="desc" style="max-height:220px;margin-top:6px">${n.body}</div></article>`)}</div>`
+      <div class="desc" style="max-height:220px;margin-top:6px">${noteBody(n)}</div></article>`)}</div>`
       : empty("No bot notes in the last 30 days.", "Bots post a fit assessment after each webhook alert (score 55+)."));
   } else if (tab === "jev") {
     mount(body, skeleton(2));

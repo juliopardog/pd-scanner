@@ -1,6 +1,6 @@
 import { get, post } from "../api.js";
 import {
-  agency, ago, due, empty, errorBox, fmtWhen, greeting, html, labelBadge, mount, num, plural,
+  agency, ago, due, empty, errorBox, fmtWhen, greeting, html, labelBadge, mount, noteBody, noteLabel, num, plural,
   scoreRing, skeleton, todayLong, untilText,
 } from "../ui.js";
 import { bindQuickActions, pickCard, timeline, timelineEvents } from "./common.js";
@@ -111,10 +111,13 @@ export async function render(el, { ctx, isCurrent }) {
         <div class="section-head section"><h2>Bots said</h2><a class="small" href="#/bots">Bots →</a></div>
         <div class="card stack">
           ${pending ? html`<a class="btn" href="#/bots">${plural(pending, "proposal")} waiting for your review</a>` : html`<div class="muted small">No rule proposals waiting.</div>`}
-          ${notes.length ? notes.map((n) => html`
-            <div><div class="label">${n.author} · ${n.kind.replace(/_/g, " ")}${n.fit_score != null ? ` · fit ${Math.round(n.fit_score)}` : ""}</div>
+          ${notes.length ? notes.map((n) => {
+            const text = noteBody(n);
+            return html`
+            <div><div class="label">${noteLabel(n, { author: true })}</div>
               <a href="#/opp/${encodeURIComponent(n.notice_id)}" class="small">${n.title}</a>
-              <div class="small muted">${n.body.length > 200 ? n.body.slice(0, 200) + "…" : n.body}</div></div>`)
+              <div class="small muted">${text.length > 200 ? text.slice(0, 200) + "…" : text}</div></div>`;
+          })
             : html`<div class="muted small">No new bot notes ${act.since_source === "last_visit" ? "since your last visit" : "in the last 24 hours"}.</div>`}
         </div>
       </div>
