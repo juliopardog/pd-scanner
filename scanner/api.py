@@ -32,8 +32,8 @@ from sqlalchemy import and_, func, insert, or_, select, update
 from . import auth as authlib
 from .config import load_profiles, settings
 from .db import (
-    annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_documents,
-    notification_failures, notifications,
+    annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_aliases,
+    notice_documents, notification_failures, notifications,
     opportunities, opportunity_versions, proposal_reviews, proposals, runs, score_history,
     scores, user_visits, utcnow,
 )
@@ -578,7 +578,7 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
             "new_maybe": sum(1 for r in new_items if r["bucket"] == "maybe"),
             "amended": len(amended), "dropped": len(dropped), "due_7_days": due_soon,
             "emails_sent": sum(1 for r in sent if r.channel in ("email", "digest")),
-            "webhooks_sent": sum(1 for r in sent if r.channel == "webhook"),
+            "webhooks_sent": sum(1 for r in sent if r.channel == "webhook" and r.status == "sent"),
             "alerts_failed": len(failed), "feedback": len(fb), "annotations": len(an),
             "proposals": len(props),
         },
@@ -687,9 +687,11 @@ def list_opportunities(
         conds.append(scores.c.resolved_state == state.upper())
     if q:
         like = f"%{q}%"
+        alias_of = select(notice_aliases.c.notice_id).where(notice_aliases.c.sam_notice_id == q.strip())
         conds.append(or_(opportunities.c.title.ilike(like), opportunities.c.description.ilike(like),
                          opportunities.c.solicitation_number.ilike(like),
-                         opportunities.c.notice_id == q.strip()))
+                         opportunities.c.notice_id == q.strip(),
+                         opportunities.c.notice_id.in_(alias_of)))
     if updated_since:
         conds.append(opportunities.c.updated_at >= _utc_param(updated_since))
     if open_only:
@@ -722,10 +724,21 @@ def list_opportunities(
             "items": [_row(r) for r in rows]}
 
 
+def canonical_notice_id(conn, notice_id: str) -> Optional[str]:
+    """Our permanent id for a SAM notice id, including an amendment's new id."""
+    hit = conn.execute(select(opportunities.c.notice_id)
+                       .where(opportunities.c.notice_id == notice_id)).scalar()
+    if hit:
+        return hit
+    return conn.execute(select(notice_aliases.c.notice_id)
+                        .where(notice_aliases.c.sam_notice_id == notice_id)).scalar()
+
+
 @app.get("/opportunities/{notice_id}")
 def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = Depends(caller)) -> dict:
     pid = _profile_id(profile)
     with engine.connect() as conn:
+        notice_id = canonical_notice_id(conn, notice_id) or notice_id
         opp = conn.execute(select(opportunities).where(opportunities.c.notice_id == notice_id)).first()
         if not opp:
             raise HTTPException(404, "notice not found")
@@ -827,7 +840,7 @@ def get_documents(notice_id: str, include_text: bool = True,
                   who: str = Depends(caller)) -> dict:
     """The notice's attachments and their extracted text (statement of work etc.).
     `check` is null until the scanner has read this notice's files."""
-    _require_notice(notice_id)
+    notice_id = _require_notice(notice_id)
     return {"notice_id": notice_id, **_documents(notice_id, include_text, max_chars)}
 
 
@@ -840,7 +853,7 @@ class FeedbackIn(BaseModel):
 @app.post("/opportunities/{notice_id}/feedback", status_code=201)
 def add_feedback(notice_id: str, body: FeedbackIn, who: str = Depends(caller)) -> dict:
     pid = _profile_id(body.profile_id)
-    _require_notice(notice_id)
+    notice_id = _require_notice(notice_id)
     with engine.begin() as conn:
         conn.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid,
                                              label=body.label, note=body.note, author=who))
@@ -858,7 +871,7 @@ class AnnotationIn(BaseModel):
 @app.post("/opportunities/{notice_id}/annotations", status_code=201)
 def add_annotation(notice_id: str, body: AnnotationIn, who: str = Depends(caller)) -> dict:
     pid = _profile_id(body.profile_id)
-    _require_notice(notice_id)
+    notice_id = _require_notice(notice_id)
     with engine.begin() as conn:
         conn.execute(insert(annotations).values(notice_id=notice_id, profile_id=pid, author=who,
                                                 kind=body.kind, fit_score=body.fit_score,
@@ -1087,10 +1100,13 @@ def settings_view(who: str = Depends(caller)) -> dict:
     }
 
 
-def _require_notice(notice_id: str) -> None:
+def _require_notice(notice_id: str) -> str:
+    """Return the permanent notice id, accepting an amendment's SAM notice id."""
     with engine.connect() as conn:
-        if not conn.execute(select(opportunities.c.notice_id).where(opportunities.c.notice_id == notice_id)).first():
-            raise HTTPException(404, "notice not found")
+        canon = canonical_notice_id(conn, notice_id)
+    if not canon:
+        raise HTTPException(404, "notice not found")
+    return canon
 
 
 # The dashboard (installable web app). Mounted last so API routes win.

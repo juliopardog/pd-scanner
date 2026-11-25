@@ -27,6 +27,7 @@ from sqlalchemy import insert, select, update
 
 from .config import BULK_CSV_URL, SAM_API_URL, ingest_set_asides, load_profiles, settings
 from .db import engine, opportunities, opportunity_versions, runs, utcnow
+from .identity import is_older_posting, key_for_row, material_changed, origin_key, parse_award
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 
@@ -111,8 +112,16 @@ def normalize_csv_row(r: dict) -> dict:
         "contact_phone": _clean(r.get("PrimaryContactPhone")),
         "link": _clean(r.get("Link")) or f"https://sam.gov/opp/{r.get('NoticeId')}/view",
         "description": _clean(r.get("Description")),
+        "award_amount": parse_award(r.get("Award$") or r.get("AwardAmount")),
         "source": "bulk_csv",
     }
+
+
+def _api_award(raw: dict):
+    award = raw.get("award")
+    if isinstance(award, dict) and award.get("amount") not in (None, ""):
+        return award.get("amount")
+    return raw.get("awardAmount")
 
 
 def normalize_api_row(r: dict) -> dict:
@@ -147,6 +156,7 @@ def normalize_api_row(r: dict) -> dict:
         # The API returns a URL here, not text. We keep whatever the CSV gave us
         # if we already have it (see upsert) and fetch text only for shortlisted notices.
         "description": None,
+        "award_amount": parse_award(_api_award(r)),
         "source": "api",
     }
 
@@ -185,48 +195,114 @@ def _snapshot(conn, notice_id: str, now: datetime) -> None:
         snapshot={k: _jsonable(v) for k, v in d.items()}))
 
 
+def _assignable(row: dict) -> dict:
+    from .merge import UPDATABLE
+    return {k: row[k] for k in UPDATABLE if k in row}
+
+
 def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
-    """Insert new notices, bump version on changed ones. Returns stats."""
+    """Insert new solicitations. A new SAM notice id for one we already have
+    (same solicitation number and agency) updates that row instead of inserting
+    another. Description-only edits bump `version` but not `alert_version`."""
+    from .merge import merge_duplicate_solicitations, remember_alias
+
     rows = (_fit(r) for r in rows)
-    stats = {"seen": 0, "kept": 0, "new": 0, "updated": 0, "unchanged": 0}
+    stats = {"seen": 0, "kept": 0, "new": 0, "updated": 0, "unchanged": 0, "linked": 0}
     with engine.begin() as conn:
-        existing = {
-            r.notice_id: (r.content_hash, r.version, r.description)
-            for r in conn.execute(select(
-                opportunities.c.notice_id, opportunities.c.content_hash,
-                opportunities.c.version, opportunities.c.description))
-        }
+        stored = {r.notice_id: dict(r._mapping) for r in conn.execute(select(opportunities))}
+        sol_index: dict[tuple, str] = {}
+        for rec in stored.values():
+            key = key_for_row(rec)
+            if key is None:
+                continue
+            current = sol_index.get(key)
+            if current is None or origin_key(rec) < origin_key(stored[current]):
+                sol_index[key] = rec["notice_id"]
         to_insert: list[dict] = []
         now = utcnow()
+
+        def flush() -> None:
+            if to_insert:
+                conn.execute(insert(opportunities), to_insert)
+                to_insert.clear()
+
         for row in rows:
             stats["seen"] += 1
             if not row.get("notice_id") or row.get("set_aside_code") not in allowed_set_asides:
                 continue
             stats["kept"] += 1
-            prev = existing.get(row["notice_id"])
-            if prev and row["description"] is None:
-                row["description"] = prev[2]          # API rows don't carry text
-            row["content_hash"] = content_hash(row)
-            if prev is None:
-                row.update(version=1, first_seen_at=now, updated_at=now)
-                to_insert.append(row)
-                existing[row["notice_id"]] = (row["content_hash"], 1, row["description"])
+            for carry in ("version", "alert_version", "first_seen_at", "updated_at"):
+                row.pop(carry, None)
+            key = key_for_row(row)
+            canonical_id = row["notice_id"] if row["notice_id"] in stored else None
+            if canonical_id is None and key is not None:
+                canonical_id = sol_index.get(key)
+
+            if canonical_id is None:
+                row["content_hash"] = content_hash(row)
+                row["sam_notice_id"] = row["notice_id"]
+                values = _assignable(row)
+                values.update(notice_id=row["notice_id"], version=1, alert_version=1,
+                              sam_notice_id=row["notice_id"], first_seen_at=now, updated_at=now)
+                to_insert.append(values)
+                stored[row["notice_id"]] = dict(values)
+                if key is not None:
+                    sol_index[key] = row["notice_id"]
                 stats["new"] += 1
                 if len(to_insert) >= 500:
-                    conn.execute(insert(opportunities), to_insert)
-                    to_insert.clear()
-            elif prev[0] != row["content_hash"]:
-                _snapshot(conn, row["notice_id"], now)
-                row.update(version=prev[1] + 1, updated_at=now)
-                conn.execute(update(opportunities)
-                             .where(opportunities.c.notice_id == row["notice_id"])
-                             .values(**row))
-                existing[row["notice_id"]] = (row["content_hash"], prev[1] + 1, row["description"])
-                stats["updated"] += 1
-            else:
+                    flush()
+                continue
+
+            prev = stored[canonical_id]
+            same_notice = canonical_id == row["notice_id"]
+            if not same_notice and is_older_posting(row.get("posted_at"), prev.get("posted_at")):
+                remember_alias(conn, row["notice_id"], canonical_id)
+                stats["linked"] += 1
                 stats["unchanged"] += 1
-        if to_insert:
-            conn.execute(insert(opportunities), to_insert)
+                continue
+            # The original notice id stays in later CSV extracts. Once a newer
+            # posting is the record, don't let that older row overwrite it.
+            if (same_notice and prev.get("sam_notice_id") not in (None, "", row["notice_id"])
+                    and is_older_posting(row.get("posted_at"), prev.get("posted_at"))):
+                stats["unchanged"] += 1
+                continue
+            if row.get("description") is None:
+                row["description"] = prev.get("description")
+            # The search API omits award dollars. An empty value there is "not
+            # in this payload", not "the award was withdrawn". The bulk CSV is
+            # the full record, so an empty Award$ there is real.
+            if row.get("award_amount") is None and (row.get("source") == "api" or "award_amount" not in row):
+                row["award_amount"] = prev.get("award_amount")
+            row["content_hash"] = content_hash(row)
+            row["sam_notice_id"] = row["notice_id"]
+            hash_changed = prev.get("content_hash") != row["content_hash"]
+            material = material_changed(prev, row)
+            # The daily CSV repeats an amendment we already folded in. Same
+            # notice id, same text: nothing to do. A different notice id with
+            # the same text still counts (its files may be new).
+            already = (not same_notice and prev.get("sam_notice_id") == row["notice_id"]
+                       and not hash_changed and not material)
+            if not hash_changed and not material and (same_notice or already):
+                stats["unchanged"] += 1
+                continue
+            flush()
+            _snapshot(conn, canonical_id, now)
+            version = (prev.get("version") or 1) + 1
+            alert = (prev.get("alert_version") or prev.get("version") or 1) + (1 if material else 0)
+            values = _assignable(row)
+            values.update(version=version, alert_version=alert, updated_at=now,
+                          sam_notice_id=row["sam_notice_id"])
+            conn.execute(update(opportunities).where(opportunities.c.notice_id == canonical_id).values(**values))
+            if not same_notice:
+                remember_alias(conn, row["notice_id"], canonical_id)
+                stats["linked"] += 1
+            stored[canonical_id] = {**prev, **values, "notice_id": canonical_id}
+            if key is not None:
+                sol_index[key] = canonical_id
+            stats["updated"] += 1
+        flush()
+    merged = merge_duplicate_solicitations()
+    stats["duplicates_merged"] = merged["removed"]
     return stats
 
 
