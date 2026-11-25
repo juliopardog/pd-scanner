@@ -1,12 +1,16 @@
 // Pieces shared by several screens.
 import { post } from "../api.js";
 import {
-  agency, CHANNEL, describeCycle, due, fmtWhen, html, LABELS, labelBadge, place, plural, reasonList,
+  agency, bidCallTag, CHANNEL, describeCycle, due, fmtWhen, html, LABELS, labelBadge, place, plural, reasonList,
   scoreRing, setAsideBadge, toast, topReasons, trackName,
 } from "../ui.js";
 
 export function pickCard(o, { actions = true } = {}) {
-  const fit = o.fit_body ? html`<div class="fit"><div class="label">${o.fit_author || "bot"} · fit ${o.fit_score != null ? Math.round(o.fit_score) : "—"}</div>${o.fit_body.length > 240 ? o.fit_body.slice(0, 240) + "…" : o.fit_body}</div>` : "";
+  const tag = bidCallTag(o.fit_bid_emoji, o.fit_bid_label);
+  const score = `fit ${o.fit_score != null ? Math.round(o.fit_score) : "—"}`;
+  const head = tag ? `${tag} · ${score} · ${o.fit_author || "bot"}` : `${o.fit_author || "bot"} · ${score}`;
+  const fitText = o.fit_body && o.fit_body.length > 240 ? o.fit_body.slice(0, 240) + "…" : (o.fit_body || "");
+  const fit = o.fit_body ? html`<div class="fit"><div class="label">${head}</div>${fitText}</div>` : "";
   return html`
   <article class="card pick" data-notice="${o.notice_id}">
     ${scoreRing(o.score, { bucket: o.bucket })}
@@ -93,7 +97,9 @@ export function timelineEvents(a, { includeIngest } = {}) {
     ev.push({ at: f.created_at, kind: "amber", what: `${f.author} marked ${LABELS[f.label] ? LABELS[f.label].toLowerCase() : f.label}`, detail: f.title, href: `#/opp/${encodeURIComponent(f.notice_id)}` });
   }
   for (const n of a.annotations) {
-    ev.push({ at: n.created_at, kind: "amber", what: `${n.author} added ${n.kind.replace(/_/g, " ")}${n.fit_score != null ? ` (fit ${Math.round(n.fit_score)})` : ""}`, detail: n.title, href: `#/opp/${encodeURIComponent(n.notice_id)}` });
+    const tag = n.kind === "fit_assessment" ? bidCallTag(n.bid_emoji, n.bid_label) : "";
+    const whatKind = tag || String(n.kind || "note").replace(/_/g, " ");
+    ev.push({ at: n.created_at, kind: "amber", what: `${n.author} added ${whatKind}${n.fit_score != null ? ` (fit ${Math.round(n.fit_score)})` : ""}`, detail: n.title, href: `#/opp/${encodeURIComponent(n.notice_id)}` });
   }
   for (const p of a.proposals) {
     ev.push({ at: p.created_at, kind: "amber", what: `${p.author} proposed a rule change`, detail: p.summary, href: "#/bots" });

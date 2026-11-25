@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import auth as authlib
+from .bidcall import apply_annotation, apply_opportunity
 from .config import load_profiles, settings
 from .db import (
     annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_aliases,
@@ -253,7 +254,11 @@ def _annotation_cols():
     return [count.label("annotation_count"),
             latest_fit(annotations.c.fit_score).label("fit_score"),
             latest_fit(annotations.c.author).label("fit_author"),
-            latest_fit(func.substr(annotations.c.body, 1, 400)).label("fit_body")]
+            latest_fit(func.substr(annotations.c.body, 1, 400)).label("fit_body"),
+            # Full text is only used to read the bid call (often past the 400-char
+            # preview). apply_opportunity drops these before the response.
+            latest_fit(annotations.c.body).label("_fit_body_full"),
+            latest_fit(annotations.c.data).label("_fit_data")]
 
 
 # --------------------------------------------------------------- health ---
@@ -588,7 +593,7 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
         "dropped_matches": dropped,
         "notifications": {"sent": [_row(r) for r in sent], "failed": [_row(r) for r in failed]},
         "feedback": [_row(r) for r in fb],
-        "annotations": [_row(r) for r in an],
+        "annotations": [apply_annotation(_row(r)) for r in an],
         "proposals": [_row(r) for r in props],
         "proposal_reviews": [_row(r) for r in reviews],
     }
@@ -721,7 +726,7 @@ def list_opportunities(
         rows = conn.execute(select(*cols).select_from(joined).where(and_(*conds))
                             .order_by(*order).limit(limit).offset(offset)).all()
     return {"profile": pid, "total": total, "limit": limit, "offset": offset,
-            "items": [_row(r) for r in rows]}
+            "items": [apply_opportunity(_row(r)) for r in rows]}
 
 
 def canonical_notice_id(conn, notice_id: str) -> Optional[str]:
@@ -757,7 +762,8 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
     with engine.connect() as conn:
         jv = conn.execute(select(jev_assessments).where(jev_assessments.c.notice_id == notice_id)).first()
     return {"opportunity": _row(opp), "score": _row(sc) if sc else None,
-            "feedback": [_row(r) for r in fb], "annotations": [_row(r) for r in an],
+            "feedback": [_row(r) for r in fb],
+            "annotations": [apply_annotation(_row(r)) for r in an],
             # added for the dashboard (bots can ignore these)
             "versions": versions, "score_history": [_row(r) for r in hist], "alerts": alerts,
             "documents": docs["documents"], "document_check": docs["check"],
