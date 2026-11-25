@@ -749,7 +749,37 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "versions": versions, "score_history": [_row(r) for r in hist], "alerts": alerts,
             "documents": docs["documents"], "document_check": docs["check"],
             "jev": ({**_row(jv), "mode": ((load_profiles().get(pid) or {}).get("jev") or {}).get("mode", "shadow")}
-                    if jv else None)}
+                    if jv else None),
+            "summary": _summary(notice_id)}
+
+
+def _summary(notice_id: str) -> dict:
+    from . import summaries
+    return {"enabled": summaries.enabled(), "item": summaries.get(notice_id)}
+
+
+@app.get("/opportunities/{notice_id}/summary")
+def get_summary(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Plain-English "What this job is" summary (Claude), if one has been written."""
+    with engine.connect() as conn:
+        if not conn.execute(select(opportunities.c.notice_id).where(opportunities.c.notice_id == notice_id)).first():
+            raise HTTPException(404, "notice not found")
+    return _summary(notice_id)
+
+
+@app.post("/opportunities/{notice_id}/summary")
+def make_summary(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Write (or rewrite) the plain-English summary now. Costs one Claude call."""
+    from . import summaries
+    if not summaries.enabled():
+        raise HTTPException(503, "summaries are off: no ANTHROPIC_API_KEY on the server")
+    try:
+        row = summaries.summarize(notice_id)
+    except KeyError:
+        raise HTTPException(404, "notice not found")
+    if row["error"]:
+        raise HTTPException(502, f"summary failed: {row['error']}")
+    return _summary(notice_id)
 
 
 @app.get("/jev")

@@ -246,6 +246,15 @@ textarea.input { min-height: 72px; resize: vertical; }
 .badge.bucket-not_useful { color: var(--muted-foreground); }
 .badge.fail { color: oklch(80% .14 25); border-color: oklch(62% .24 25 / .5); background: var(--destructive-soft); }
 .badge.okb { color: var(--primary); border-color: oklch(86% .24 152 / .4); background: var(--primary-soft); }
+.summary-card .lede { font-size: 1.15rem; line-height: 1.5; margin: 0 0 16px; }
+.summary-card .srow { display: grid; grid-template-columns: 130px 1fr; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line, rgba(255,255,255,.08)); }
+.summary-card ul.plain { margin: 0; padding-left: 18px; }
+.summary-card ul.plain li { margin: 2px 0; }
+.summary-card dl.jargon { margin: 0; }
+.summary-card dl.jargon dt { font-weight: 600; display: inline; }
+.summary-card dl.jargon dt::after { content: " — "; font-weight: 400; }
+.summary-card dl.jargon dd { display: inline; margin: 0; }
+@media (max-width: 640px) { .summary-card .srow { grid-template-columns: 1fr; gap: 4px; } }
 .jev-chip { margin-left: 6px; font-size: 11px; vertical-align: 1px; }
 .badge.warnb { color: var(--amber); border-color: oklch(82.8% .189 84.429 / .4); background: var(--amber-soft); }
 .badge.muted { color: var(--muted-foreground); }

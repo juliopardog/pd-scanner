@@ -84,6 +84,34 @@ function documentsCard(docs, check) {
   </section>`;
 }
 
+function summaryCard(sm, noticeId) {
+  const head = (extra = "") => html`<div class="section-head"><h2>What this job is</h2>${extra}</div>`;
+  if (!sm || !sm.enabled) return "";
+  const it = sm.item;
+  const btn = (label) => html`<button class="btn ghost sm" data-summarize="${noticeId}">${label}</button>`;
+  if (!it || (it.error && !it.summary)) {
+    return html`<section class="card summary-card">${head()}
+      <p class="muted" style="margin:0 0 12px">${it && it.error ? `Couldn't write it last time (${it.error}).` : "No plain-English summary yet. Matches get one automatically after their documents are read."}</p>
+      ${btn("Explain this job in plain English")}</section>`;
+  }
+  const s = it.summary;
+  const list = (xs) => (xs && xs.length ? html`<ul class="plain">${xs.map((x) => html`<li>${x}</li>`)}</ul>` : html`<p class="muted" style="margin:0">None mentioned.</p>`);
+  const row = (label, body) => html`<div class="srow"><div class="label">${label}</div><div>${body}</div></div>`;
+  return html`<section class="card summary-card">${head(btn("Rewrite"))}
+    <p class="lede">${s.one_sentence}</p>
+    ${row("The job", list(s.the_job))}
+    ${row("Where", s.where)}
+    ${row("When", s.when)}
+    ${row("How big", s.how_big)}
+    ${row("Who can bid", s.who_can_bid)}
+    ${row("What to send", list(s.what_to_send))}
+    ${row("Watch out", list(s.watch_out))}
+    ${row("Fit for Pardo", s.fit_for_pardo)}
+    ${s.jargon && s.jargon.length ? row("Words to know", html`<dl class="jargon">${s.jargon.map((t) => html`<div><dt>${t.term}</dt><dd>${t.meaning}</dd></div>`)}</dl>`) : ""}
+    <p class="small muted" style="margin:12px 0 0">Written by ${it.model} from the notice${it.doc_chars ? ` and ${it.doc_chars.toLocaleString()} characters of attachments` : ""} · ${fmtWhen(it.created_at)}. Check the real documents before you bid.</p>
+  </section>`;
+}
+
 function jevCard(j) {
   const active = j && j.mode === "active";
   const head = html`<div class="section-head"><h2>Jev second opinion</h2><span class="label">${active ? "active" : "test mode"}</span></div>`;
@@ -155,6 +183,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
     <div class="grid-2 section detail-grid">
       <div class="stack" style="gap:24px">
+        ${summaryCard(d.summary, o.notice_id)}
+
         <section class="card"><div class="section-head"><h2>Why it scored ${Math.round(s.score)}</h2><span class="label">${s.reasons.length} rules applied</span></div>${breakdown(s)}</section>
 
         <section class="card"><div class="section-head"><h2>Description</h2>
@@ -237,6 +267,18 @@ export async function render(el, { arg, ctx, isCurrent }) {
   });
   const exp = el.querySelector("[data-expand]");
   if (exp) exp.addEventListener("click", () => { el.querySelector("#desc").classList.toggle("open"); exp.textContent = exp.textContent === "Show all" ? "Show less" : "Show all"; });
+
+  const sb = el.querySelector("[data-summarize]");
+  if (sb) sb.addEventListener("click", async () => {
+    sb.disabled = true; sb.textContent = "Reading the notice… (about 20–60 seconds)";
+    try {
+      await post(`/opportunities/${encodeURIComponent(o.notice_id)}/summary`);
+      if (isCurrent()) render(el, { arg, ctx, isCurrent });
+    } catch (err) {
+      toast(err.message, { error: true });
+      sb.disabled = false; sb.textContent = "Try again";
+    }
+  });
 
   const dt = el.querySelector("[data-doctext]");
   if (dt) dt.addEventListener("click", async () => {

@@ -19,7 +19,7 @@ os.environ.update({
     "SCANNER_WEBHOOK_URL": "", "SCANNER_WEBHOOK_TOKEN": "", "SCANNER_WEBHOOK_SECRET": "",
     "SMTP_HOST": "", "SMTP_USER": "", "SMTP_PASSWORD": "", "SAM_API_KEY": "",
     "SCANNER_SESSION_SECRET": "test-session-secret",
-    "SCANNER_PUBLIC_DOCS": "", "JEV_API_KEY": "",
+    "SCANNER_PUBLIC_DOCS": "", "JEV_API_KEY": "", "ANTHROPIC_API_KEY": "",
     "SCANNER_INTERVAL_HOURS": "3", "SCANNER_DIGEST_HOUR": "7", "SCANNER_TZ": "America/New_York",
 })
 

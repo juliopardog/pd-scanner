@@ -242,6 +242,22 @@ jev_assessments = Table(
     Column("assessed_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
+# Plain-English "What this job is" summaries written by Claude.
+notice_summaries = Table(
+    "notice_summaries", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("notice_version", Integer),
+    Column("doc_chars", Integer, default=0),      # attachment text it was based on
+    Column("model", String(40)),
+    Column("summary", JSON),                      # one_sentence, the_job, where, when, ...
+    Column("input_tokens", Integer),
+    Column("output_tokens", Integer),
+    Column("cost_usd", Float),
+    Column("latency_ms", Integer),
+    Column("error", Text),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
 # Dashboard visits, for "since your last visit".
 user_visits = Table(
     "user_visits", metadata,

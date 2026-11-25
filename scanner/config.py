@@ -67,6 +67,9 @@ class Settings:
     jev_api_key: str = os.getenv("JEV_API_KEY", "").strip()
     jev_model: str = os.getenv("JEV_MODEL", "jev-latest").strip() or "jev-latest"
     jev_url: str = os.getenv("JEV_URL", "https://api.typesafe.ai/v1/systemone").strip()
+    # Plain-English summaries (Claude). No key = summaries are skipped.
+    anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    summary_model: str = os.getenv("SUMMARY_MODEL", "claude-opus-5-5").strip() or "claude-opus-5-5"
 
     def __post_init__(self) -> None:
         raw = os.getenv("SCANNER_API_TOKENS", "")

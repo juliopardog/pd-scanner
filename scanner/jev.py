@@ -109,24 +109,25 @@ def _settings(profile: dict) -> Optional[dict]:
 
 # ---------------------------------------------------------------- state ---
 
-def _doc_excerpts(conn, notice_id: str) -> str:
+def _doc_excerpts(conn, notice_id: str, total: int = DOC_CHARS_TOTAL,
+                  per_file: int = DOC_CHARS_PER_FILE) -> str:
     rows = conn.execute(select(notice_documents.c.name, notice_documents.c.text)
                         .where(notice_documents.c.notice_id == notice_id,
                                notice_documents.c.status == "ok")
                         .order_by(notice_documents.c.posted_at.desc(), notice_documents.c.id)).all()
     # statement of work / spec files first, then the rest (newest first)
     rows = sorted(rows, key=lambda r: 0 if SCOPE_NAME.search(r.name or "") else 1)
-    parts, budget = [], DOC_CHARS_TOTAL
+    parts, budget = [], total
     for r in rows:
         if budget <= 500:
             break
-        text = re.sub(r"\s+\n", "\n", (r.text or ""))[: min(DOC_CHARS_PER_FILE, budget)]
+        text = re.sub(r"\s+\n", "\n", (r.text or ""))[: min(per_file, budget)]
         parts.append(f"=== {r.name} ===\n{text}")
         budget -= len(text)
     return "\n\n".join(parts)
 
 
-def build_state(opp: dict, docs: str) -> str:
+def build_state(opp: dict, docs: str, description_chars: int = DESCRIPTION_CHARS) -> str:
     place = ", ".join(x for x in (opp.get("pop_city"), opp.get("pop_state")) if x) or "not stated"
     dl = as_utc(opp.get("response_deadline"))
     lines = [
@@ -139,7 +140,7 @@ def build_state(opp: dict, docs: str) -> str:
         f"RESPONSE DEADLINE: {dl:%Y-%m-%d}" if dl else "RESPONSE DEADLINE: not stated",
         "",
         "DESCRIPTION:",
-        (opp.get("description") or "(none)")[:DESCRIPTION_CHARS],
+        (opp.get("description") or "(none)")[:description_chars],
     ]
     if docs:
         lines += ["", "ATTACHMENTS (excerpts):", docs]

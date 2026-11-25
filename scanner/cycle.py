@@ -13,7 +13,7 @@ from typing import Callable
 
 from sqlalchemy import insert
 
-from . import documents, ingest, jev, notify, scoring
+from . import documents, ingest, jev, notify, scoring, summaries
 from .config import load_profiles
 from .db import engine, runs, utcnow
 
@@ -58,8 +58,12 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                 step("jev", js)
                 if isinstance(js, dict) and js.get("rescore"):
                     step("rescore_jev", scoring.score_all(profiles))
-            except Exception as e:  # second opinion only (shadow mode); never block alerts
+            except Exception as e:  # second opinion; never block alerts
                 step("jev", f"error: {type(e).__name__}: {e}"[:500])
+            try:   # before notify, so alerts and bots can include the plain summary
+                step("summaries", summaries.run(profiles))
+            except Exception as e:
+                step("summaries", f"error: {type(e).__name__}: {e}"[:500])
         step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))
         return out
     except Exception as e:
