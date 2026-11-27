@@ -281,6 +281,21 @@ user_visits = Table(
     Column("prev_seen_at", DateTime(timezone=True), nullable=True),
 )
 
+# Problems the worker noticed while scans still "succeed" (alerts failing,
+# SAM file stale, backups stale, disk filling ...). One row per occurrence:
+# opened when a check starts failing, resolved when it passes again. You are
+# emailed once on each change, never every scan (scanner.health).
+health_events = Table(
+    "health_events", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("check", String(48), index=True),
+    Column("detail", Text),
+    Column("opened_at", DateTime(timezone=True), default=utcnow),
+    Column("resolved_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("notified_open_at", DateTime(timezone=True), nullable=True),
+    Column("notified_resolved_at", DateTime(timezone=True), nullable=True),
+)
+
 
 def as_utc(dt: datetime | None) -> datetime | None:
     """SQLite hands datetimes back without tzinfo; everything stored is UTC."""

@@ -1,6 +1,6 @@
 # Design: reliability — CI, dead-man's switch, backups
 
-Status: proposed · Scope: small (≈1–2 days total) · Order: ship before anything else
+Status: **implemented** (see README → "Monitoring & backups") · Scope: small · Order: ship before anything else
 
 ## Why
 

@@ -20,7 +20,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 
-from . import ingest
+from . import health, ingest
 from .config import settings
 from .cycle import run_cycle
 from .db import engine, init_db, runs, utcnow
@@ -56,6 +56,14 @@ def cycle(digest: bool) -> None:
         ingest._log_run("digest", started, "ok" if ok else "failed", {"result": str(result)[:2000]})
 
 
+def check_health() -> None:
+    """After every scan, ok or not: open/resolve problems and email changes once."""
+    try:
+        print("  health:", health.sync(), flush=True)
+    except Exception:
+        traceback.print_exc()
+
+
 def main() -> None:
     init_db()
     last_scan = 0.0
@@ -64,8 +72,11 @@ def main() -> None:
             now = datetime.now(TZ)
             digest_due = now.hour >= DIGEST_HOUR and not digest_sent_today(now)
             if digest_due or time.monotonic() - last_scan >= INTERVAL or last_scan == 0.0:
-                cycle(digest=digest_due)
-                last_scan = time.monotonic()
+                try:
+                    cycle(digest=digest_due)
+                finally:
+                    last_scan = time.monotonic()
+                    check_health()
         except Exception:
             traceback.print_exc()
         time.sleep(TICK)

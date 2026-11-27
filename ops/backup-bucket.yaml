@@ -1,0 +1,115 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Off-site backups for the Pardo Digital opportunity scanner. One private,
+  encrypted, versioned S3 bucket with a 30-day Object Lock, plus an IAM user
+  that can ONLY add backups (no list, read or delete). Expected cost: well
+  under $1/month. Deploy once; see "Backups" in the README.
+
+Parameters:
+  LockDays:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    Description: Days each backup is locked against deletion or overwrite (governance mode).
+  ArchiveAfterDays:
+    Type: Number
+    Default: 30
+    Description: Move backups to Glacier Instant Retrieval (about 80% cheaper) after this many days.
+  ExpireAfterDays:
+    Type: Number
+    Default: 400
+    Description: Delete backups after this many days (must be longer than LockDays and ArchiveAfterDays).
+
+Resources:
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain           # deleting the stack never deletes your backups
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "pd-scanner-backups-${AWS::AccountId}-${AWS::Region}"
+      ObjectLockEnabled: true
+      ObjectLockConfiguration:
+        ObjectLockEnabled: Enabled
+        Rule:
+          DefaultRetention:
+            Mode: GOVERNANCE
+            Days: !Ref LockDays
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          - Id: archive-then-expire
+            Status: Enabled
+            Prefix: scanner/
+            Transitions:
+              - StorageClass: GLACIER_IR
+                TransitionInDays: !Ref ArchiveAfterDays
+            ExpirationInDays: !Ref ExpireAfterDays
+            NoncurrentVersionExpiration:
+              NoncurrentDays: !Ref LockDays
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  BackupBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BackupBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt BackupBucket.Arn
+              - !Sub "${BackupBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # The laptop's credentials. Add-only: a stolen laptop or a bad script can
+  # upload junk at worst, never read or remove your existing backups.
+  BackupUploader:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub "pd-scanner-backup-uploader-${AWS::Region}"
+      Policies:
+        - PolicyName: put-backups-only
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: AddBackupsOnly
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                Resource: !Sub "${BackupBucket.Arn}/scanner/*"
+
+Outputs:
+  BucketName:
+    Description: Put this in .env as BACKUP_S3_BUCKET
+    Value: !Ref BackupBucket
+  UploaderUser:
+    Description: >-
+      Create an access key for this user (IAM console -> Users -> this user ->
+      Security credentials -> Create access key -> "Application running outside AWS"),
+      then save it on the laptop with set-secret.sh as BACKUP_AWS_ACCESS_KEY_ID and
+      BACKUP_AWS_SECRET_ACCESS_KEY.
+    Value: !Ref BackupUploader
+  Region:
+    Description: Put this in .env as BACKUP_AWS_REGION
+    Value: !Ref AWS::Region

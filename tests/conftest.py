@@ -11,15 +11,17 @@ _tmp = Path(tempfile.mkdtemp(prefix="scanner-tests-"))
 TEST_PASSWORD = "correct horse battery staple"
 BOT_TOKEN = "test-bot-token-123"
 
+# CI also runs the suite on Postgres (production's database) by setting
+# SCANNER_TEST_DATABASE_URL to an empty, throwaway database.
 os.environ.update({
-    "SCANNER_DATABASE_URL": f"sqlite:///{_tmp / 'test.db'}",
+    "SCANNER_DATABASE_URL": os.environ.get("SCANNER_TEST_DATABASE_URL") or f"sqlite:///{_tmp / 'test.db'}",
     "SCANNER_DATA_DIR": str(_tmp),
     "SCANNER_API_TOKENS": f"grok-test:{BOT_TOKEN}",
     "SCANNER_PUBLIC_URL": "https://scanner.example.test:8443",
     "SCANNER_WEBHOOK_URL": "", "SCANNER_WEBHOOK_TOKEN": "", "SCANNER_WEBHOOK_SECRET": "",
     "SMTP_HOST": "", "SMTP_USER": "", "SMTP_PASSWORD": "", "SAM_API_KEY": "",
     "SCANNER_SESSION_SECRET": "test-session-secret",
-    "SCANNER_PUBLIC_DOCS": "", "JEV_API_KEY": "", "ANTHROPIC_API_KEY": "",
+    "SCANNER_PUBLIC_DOCS": "", "JEV_API_KEY": "", "ANTHROPIC_API_KEY": "", "SCANNER_HEARTBEAT_URL": "",
     "SCANNER_INTERVAL_HOURS": "3", "SCANNER_DIGEST_HOUR": "7", "SCANNER_TZ": "America/New_York",
 })
 
