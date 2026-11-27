@@ -95,8 +95,15 @@ reinstall it as pure Python:
 
 Commands: `init`, `ingest [--force] [--file PATH] [--api]`, `score [--rescore]`,
 `notify [--digest] [--dry-run]`, `run [--api] [--digest]`, `top`, `explain`,
-`serve [--docs]`, `dashboard-password [--write-env FILE]`.
-Run the tests with `.\.venv\Scripts\python.exe -m pytest tests`.
+`serve [--docs]`, `dashboard-password [--write-env FILE]`, `check-profile [FILE ...]`.
+Run the tests with `.\.venv\Scripts\python.exe -m pytest tests`. After editing a profile,
+run `python -m scanner check-profile`: it catches typos (`treshold:`), words where numbers go,
+`maybe` above `interested`, and settings so strict a textbook notice can't match.
+
+**CI.** Every pull request runs `.github/workflows/ci.yml`: the tests on SQLite *and* on
+Postgres 16 (production's database), the profile check, shellcheck plus the AWS template
+linter for `ops/`, and a build of both Docker images. Turn on *Settings → Branches → Require
+status checks* on GitHub so a red build can't be merged.
 
 ## Scoring (what "useful" means)
 
@@ -203,6 +210,88 @@ assert hmac.compare_digest(expected, request.headers["X-Scanner-Signature"])
 
 A suggested loop for the bots: on each webhook, read `/opportunities/{id}`, post a
 `fit_assessment` annotation, and once a week read `/tuning` and post proposals.
+
+## Monitoring & backups
+
+Three layers, all optional and all shown in the app under **Settings → Monitoring & backups**.
+
+**1. Outside watchdog (the laptop is off / the worker is dead).** The laptop can't email you
+that the laptop is off, so after every scan the worker pings `SCANNER_HEARTBEAT_URL`, and an
+outside service emails you when the pings stop. A failed scan pings `<url>/fail` with the
+error, so you hear about it right away.
+
+1. Make a free account at [healthchecks.io](https://healthchecks.io) and add a check named
+   *scanner scans*: period **3 hours** (= `SCANNER_INTERVAL_HOURS`), grace **2 hours**.
+2. Add a second check, *scanner backups*: period **1 day**, grace **6 hours**.
+3. On the laptop: `./set-secret.sh SCANNER_HEARTBEAT_URL` (paste the first check's ping URL) and
+   `./set-secret.sh SCANNER_BACKUP_HEARTBEAT_URL` (the second), then
+   `docker compose -p sam-scanner up -d`.
+
+Only the error message is sent, never notice text or secrets. Any service that works by
+"ping this URL" (Better Stack, Cronitor, Uptime Kuma) works the same way.
+
+**2. Health checks (running but sick).** After every scan the worker checks for quieter
+problems and emails the alert recipients (`notify.email.to`) **once when a problem starts and
+once when it's fixed**. It also shows them in the app's status banner and on the first line of the
+daily digest:
+
+| Check | Fires when |
+|---|---|
+| Scans are failing | the last 3 scans failed |
+| Alerts are failing to send | 3+ failures on one channel in 24 hours |
+| SAM.gov file is stale | no new daily file for 36 hours (usually SAM's side) |
+| Attachments / Jev / summaries / SAM API keeps failing | the same step errored 3 scans in a row |
+| No new notices | nothing new stored for 3 days (likely a SAM format change) |
+| Disk almost full | data disk 85%+ |
+| Backups are not running | no good backup for 36 hours (once backups have run) |
+| Backups are not reaching S3 | the latest backup is only on the laptop |
+| Backup restore test failed | the monthly test restore failed |
+
+**3. Backups.** The `backup` service in `docker-compose.yml` dumps the database every night at
+`BACKUP_HOUR` (default 3 AM Eastern, or as soon as the laptop wakes). It checks the dump is
+readable, keeps **7 daily, 4 weekly and 6 monthly** copies in `~/sam-scanner/backups/`, copies
+each one to S3, and on the 1st of every month restores it into a scratch database and compares
+row counts with the live one. Labels, notes, Jev answers, summaries, amendment history and the
+alert log can't be re-downloaded from SAM.gov. Back them up.
+
+One-time S3 setup (about 10 minutes, well under $1/month):
+
+1. AWS console → **CloudFormation → Create stack → Upload a template file** →
+   `ops/backup-bucket.yaml` → name it `pd-scanner-backups` → create. It makes a private,
+   encrypted, versioned bucket where each backup is locked for 30 days, moves to cheaper
+   storage after 30 days and is deleted after 400 days. It also makes an IAM user that can
+   **only add** backups: it can't list, read or delete them, so a stolen laptop or a bad
+   script can't wipe your history.
+2. **IAM → Users →** `pd-scanner-backup-uploader-…` **→ Security credentials → Create access
+   key** ("Application running outside AWS").
+3. On the laptop:
+   ```bash
+   cd ~/sam-scanner
+   ./set-secret.sh BACKUP_S3_BUCKET              # the stack's BucketName output
+   ./set-secret.sh BACKUP_AWS_ACCESS_KEY_ID
+   ./set-secret.sh BACKUP_AWS_SECRET_ACCESS_KEY
+   docker compose -p sam-scanner up -d --build backup
+   docker compose -p sam-scanner exec backup backup.sh     # first backup now
+   ```
+   Settings should show *Last backup: just now · copied to S3*.
+
+Keep a copy of `.env` in your password manager. It is deliberately **not** in the backups:
+secrets shouldn't sit next to data.
+
+### Disaster recovery
+
+```bash
+cd ~/sam-scanner
+ops/restore.sh backups/daily/scanner-YYYYmmdd-HHMM.dump
+```
+
+It asks you to type `RESTORE`, stops the app and worker, saves the current database to
+`backups/pre-restore-*.dump` (so a wrong pick can be undone), restores, restarts and prints row
+counts. From S3 (with your own AWS login, since the laptop's key can't read):
+`aws s3 ls s3://<bucket>/scanner/daily/`, then `aws s3 cp s3://<bucket>/scanner/daily/<file> backups/`.
+
+On a **new machine**: clone the repo, restore `.env` from your password manager,
+`docker compose -p sam-scanner up -d db`, then run `ops/restore.sh` with the latest dump.
 
 ## Deploy and scale path
 

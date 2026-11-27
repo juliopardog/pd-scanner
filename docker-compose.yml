@@ -35,6 +35,28 @@ services:
     depends_on: { db: { condition: service_healthy } }
     restart: unless-stopped
 
+  # Nightly database backup (ops/backup.sh): 7 daily / 4 weekly / 6 monthly
+  # copies in ./backups, a write-only copy to S3 when BACKUP_S3_BUCKET is set,
+  # and a monthly test restore. Results show in Settings -> Monitoring & backups.
+  # Only the variables below reach this container (no env_file on purpose).
+  backup:
+    build: { context: ./ops, dockerfile: backup.Dockerfile }
+    environment:
+      PGHOST: db
+      PGUSER: scanner
+      PGDATABASE: scanner
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      TZ: ${SCANNER_TZ:-America/New_York}
+      BACKUP_HOUR: ${BACKUP_HOUR:-3}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      AWS_ACCESS_KEY_ID: ${BACKUP_AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${BACKUP_AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${BACKUP_AWS_REGION:-us-east-1}
+      BACKUP_HEARTBEAT_URL: ${SCANNER_BACKUP_HEARTBEAT_URL:-}
+    volumes: ["./backups:/backups"]
+    depends_on: { db: { condition: service_healthy } }
+    restart: unless-stopped
+
 volumes:
   pgdata:
   csvcache:

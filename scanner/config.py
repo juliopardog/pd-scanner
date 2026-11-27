@@ -70,6 +70,10 @@ class Settings:
     # Plain-English summaries (Claude). No key = summaries are skipped.
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "").strip()
     summary_model: str = os.getenv("SUMMARY_MODEL", "claude-haiku-5-5").strip() or "claude-haiku-5-5"
+    # Dead-man's switch: pinged after every scan (healthchecks.io or any "ping a
+    # URL" monitor). When pings stop, that service emails you, even if this
+    # laptop is off. Blank = off.
+    heartbeat_url: str = os.getenv("SCANNER_HEARTBEAT_URL", "").strip()
 
     def __post_init__(self) -> None:
         raw = os.getenv("SCANNER_API_TOKENS", "")

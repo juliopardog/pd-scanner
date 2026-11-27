@@ -11,6 +11,7 @@
   jev [--notice ID] [--report]   ask Jev about candidates (needs JEV_API_KEY), or show the comparison
   serve [--port 8000] [--docs]   start the API + dashboard (/docs only with --docs)
   dashboard-password [--write-env FILE]   make the dashboard login hash for .env
+  check-profile [FILE ...]  validate config/profiles/*.yaml (exit 1 on errors)
 """
 from __future__ import annotations
 
@@ -93,8 +94,13 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("dashboard-password", help="make the dashboard password hash line for .env")
     p.add_argument("--write-env", type=Path, metavar="FILE",
                    help="write the line into this .env file instead of printing it")
+    p = sub.add_parser("check-profile", help="validate scoring profiles (used by CI)")
+    p.add_argument("files", nargs="*", type=Path)
     a = ap.parse_args(argv)
 
+    if a.cmd == "check-profile":   # no database needed
+        from .profile_check import main as check_main
+        raise SystemExit(check_main(a.files or None))
     if a.cmd == "dashboard-password":   # no database needed
         from .auth import password_cli
         password_cli(a.write_env)
