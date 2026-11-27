@@ -160,7 +160,18 @@ the restore runbook lists every variable that must exist.
 
 Steps 1, 4 and 5 give ~80% of the protection in about half a day.
 
-## Open questions
-1. S3 (recommended) or Google Drive for off-site backups?
-2. Where should health alerts go — the same email as opportunity alerts, or somewhere louder (SMS via healthchecks.io, phone push)?
-3. Is the repo private? (Only affects whether CI minutes are free-tier-limited; either way it fits.)
+## Decisions
+1. Off-site backups go to **S3**. Expected cost: well under $1/month (see the cost table below).
+2. Health alerts go to the **same email** as opportunity alerts (`notify.email.to`).
+
+### S3 cost estimate (us-east-1 list prices)
+| Item | Price | At ~100 MB/day dump | At ~300 MB/day |
+|---|---|---|---|
+| Last 30 days in S3 Standard | $0.023 / GB-month | 3 GB → $0.07 | 9 GB → $0.21 |
+| Days 31–400 in Glacier Instant Retrieval | $0.004 / GB-month | 37 GB → $0.15 | 111 GB → $0.44 |
+| Uploads (PUT, ~30/month) | $0.005 / 1,000 | ~$0.00 | ~$0.00 |
+| Data in | free | $0 | $0 |
+| **Monthly total (steady state)** | | **≈ $0.22** | **≈ $0.65** |
+
+The only time it costs more is a restore: downloading a 300 MB dump costs about 3¢. To cut cost further,
+keep only the last 30 daily dumps plus one per month off-site (≈ $0.10/month).

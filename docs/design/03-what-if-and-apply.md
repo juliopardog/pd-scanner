@@ -158,12 +158,10 @@ proposing it, and `docs/BOT_INSTRUCTIONS.md` should say "only propose changes wh
 ### After apply: rescore without an alert storm
 - The API sets a `rescore_requested` flag (row in `runs`, `job='rescore_request'`); the worker picks it up
   within 15 s and runs `score_all` (it would happen anyway at the next cycle; this just makes the result visible now).
-- **Alert policy for notices that newly qualify because of a profile change** (default: *quiet*):
-  they appear in the app and in tomorrow's digest under "New because of your rule change on Nov 27",
-  but don't send instant email/webhook. Implemented by recording a `notifications` row with
-  `status='skipped', detail='profile change r12'` for each notice that crossed `instant_alert` in that rescore
-  (the unique key already prevents a later duplicate). Notices that are **genuinely new or amended** still alert normally.
-  Option on the Apply button: "Also alert on these N now" for when you *want* them pushed.
+- **Alert policy for notices that newly qualify because of a profile change** (decided: *alert normally*):
+  they go out by email/webhook like any new match, labelled "New because of your rule change on Nov 27 (r12)"
+  so it's clear why an older notice suddenly arrived. The impact panel shows the alert count **before** you
+  apply ("this will send 6 alerts now"), so a large batch is never a surprise.
 
 ### API
 | Endpoint | Who | Purpose |
@@ -206,8 +204,8 @@ Bots can propose and backtest; **only you can apply.** That boundary stays exact
 
 Steps 1–3 alone (backtest visible on proposals, apply still manual) is a useful first release: ≈2.5 days.
 
-## Open questions
-1. Default backtest window — 90 days, or all history?
-2. Should `no_bid` count as negative, neutral (proposed), or depend on the note?
-3. Rule-change matches: quiet by default (proposed), or alert?
-4. Do you want the host-side git auto-commit, or is the in-app revision history enough?
+## Decisions
+1. Default backtest window: 90 days (adjustable per run, up to 365).
+2. `no_bid` is **neutral**: excluded from agreement scoring.
+3. Matches created by a rule change **alert normally**, with a "because of rule change" label.
+4. Host-side git auto-commit: optional, not in the first release; in-app revision history covers rollback.
