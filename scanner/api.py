@@ -353,6 +353,19 @@ def _system(now: Optional[datetime] = None) -> dict:
         problems.append(f"{failed_alerts} alert{'s' if failed_alerts != 1 else ''} failed to send in the "
                         "last 24 hours. Failed alerts are retried at the next scan.")
 
+    # Problems the worker's health checks found (scanner.health). Scan and
+    # alert failures are already described above in more detail.
+    from . import health
+    health_open = health.open_problems()
+    for ev in health_open:
+        if ev["check"] in ("cycle_failing", "alerts_failing"):
+            continue
+        status = "degraded" if status == "ok" else status
+        problems.append(f"{ev['title']}: {ev['detail']}")
+    last_backup = health.last_run("backup")
+    last_backup_ok = health.last_run("backup", "ok")
+    last_restore_test = health.last_run("restore_test")
+
     next_cycle = (last_cycle_end + interval) if last_cycle_end else None
     local_now = now.astimezone(TZ)
     today_digest = local_now.replace(hour=settings.digest_hour, minute=0, second=0, microsecond=0)
@@ -392,6 +405,9 @@ def _system(now: Optional[datetime] = None) -> dict:
         "buckets": {b: buckets.get(b, 0) for b in ("interested", "maybe", "not_useful")},
         "total_notices": total,
         "best_this_week": _row(best_week) if best_week else None,
+        "health_events": health_open,
+        "backup": {"last": last_backup, "last_ok": last_backup_ok, "last_restore_test": last_restore_test},
+        "heartbeat_configured": bool(settings.heartbeat_url),
         "alerts_24h": {"sent": sum(sent_24h.values()), "failed": failed_alerts,
                        "sent_by_channel": sent_24h, "failed_by_channel": failed_24h},
     }

@@ -14,7 +14,7 @@ from typing import Callable
 
 from sqlalchemy import insert
 
-from . import awards, documents, ingest, jev, notify, scoring, summaries
+from . import awards, documents, heartbeat, ingest, jev, notify, scoring, summaries
 from .config import load_profiles
 from .db import engine, runs, utcnow
 
@@ -83,6 +83,15 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
             stats["dry_run"] = True
         if error:
             stats.update(error)
-        with engine.begin() as conn:
-            conn.execute(insert(runs).values(job="cycle", started_at=started, finished_at=utcnow(),
-                                             status=status, stats=stats))
+        logged = False
+        try:
+            with engine.begin() as conn:
+                conn.execute(insert(runs).values(job="cycle", started_at=started, finished_at=utcnow(),
+                                                 status=status, stats=stats))
+            logged = True
+        finally:
+            # Outside dead-man's switch (no-op without SCANNER_HEARTBEAT_URL). A
+            # scan that couldn't even be logged counts as failed.
+            if not dry_run:
+                ok = status == "ok" and logged
+                heartbeat.ping(ok, "" if ok else (error or {}).get("error", "could not record the scan in the database"))

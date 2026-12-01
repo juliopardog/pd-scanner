@@ -156,13 +156,15 @@ def _html_item(r: dict) -> str:
             f"<br><small>{e('; '.join(r['reasons'] or []))}</small></li>")
 
 
-def send_email(to: list[str], subject: str, rows: list[dict]) -> tuple[bool, str]:
+def send_email(to: list[str], subject: str, rows: list[dict], intro: str = "") -> tuple[bool, str]:
     msg = EmailMessage()
     msg["Subject"] = subject
     msg["From"] = settings.smtp_from or settings.smtp_user
     msg["To"] = ", ".join(to)
-    msg.set_content("\n\n".join(_line(r) for r in rows))
-    msg.add_alternative(f"<ul>{''.join(_html_item(r) for r in rows)}</ul>", subtype="html")
+    text = "\n\n".join(_line(r) for r in rows)
+    msg.set_content(f"{intro}\n\n{text}" if intro else text)
+    intro_html = f"<p>{html.escape(intro)}</p>" if intro else ""
+    msg.add_alternative(f"{intro_html}<ul>{''.join(_html_item(r) for r in rows)}</ul>", subtype="html")
     try:
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=30) as s:
             s.starttls()
@@ -172,6 +174,14 @@ def send_email(to: list[str], subject: str, rows: list[dict]) -> tuple[bool, str
         return True, "sent"
     except (smtplib.SMTPException, OSError) as e:
         return False, str(e)
+
+
+def _health_line() -> str:
+    try:
+        from .health import digest_line
+        return digest_line()
+    except Exception as e:  # the digest matters more than its status line
+        return f"System status unavailable ({type(e).__name__})."
 
 
 def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) -> dict:
@@ -230,7 +240,8 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) 
                 rows = _pending(conn, pid, "digest", ("interested", "maybe"))
                 if rows and (smtp_ready or dry_run):
                     subject = f"[{pid}] Daily digest: {len(rows)} opportunities"
-                    ok, detail = (True, "dry run") if dry_run else send_email(to, subject, rows)
+                    ok, detail = (True, "dry run") if dry_run else send_email(to, subject, rows,
+                                                                               intro=_health_line())
                     if ok and not dry_run:
                         for row in rows:
                             _record(conn, row, pid, "digest", "sent", detail)

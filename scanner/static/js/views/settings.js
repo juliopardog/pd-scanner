@@ -1,10 +1,27 @@
-import { empty, errorBox, html, mount, skeleton, untilText } from "../ui.js";
+import { ago, empty, errorBox, html, mount, skeleton, untilText } from "../ui.js";
 
 const SA_NAME = { SDVOSBC: "SDVOSB set-aside", SDVOSBS: "SDVOSB sole source", VSA: "VA veteran-owned set-aside",
   VSS: "VA veteran-owned sole source", SBA: "Total small business", SBP: "Partial small business" };
 
 const tags = (obj, neg = false) => html`<div class="tagcloud">${Object.entries(obj || {}).map(([k, v]) =>
   html`<span class="tag ${neg ? "neg" : ""}">${k}<b>${neg ? "−" : "+"}${v}</b></span>`)}</div>`;
+
+const mb = (n) => (n ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : "");
+const OFFSITE = { s3: "copied to S3", none: "this laptop only (S3 not set up)", failed: "S3 upload FAILED" };
+
+function backupLine(b) {
+  if (!b || !b.last) return html`<span class="warn">Not set up</span> · see “Backups” in the README`;
+  const ok = b.last_ok, last = b.last;
+  if (last.status !== "ok") return html`<span class="warn">Last backup failed ${ago(last.started_at)}</span>${last.stats.error ? ` · ${last.stats.error}` : ""}${ok ? ` · last good one ${ago(ok.started_at)}` : ""}`;
+  const off = last.stats.offsite || "none";
+  return html`<span class="${off === "s3" ? "ok" : "warn"}">${ago(last.started_at)}</span> · ${mb(last.stats.size_bytes)} · ${OFFSITE[off] || off}`;
+}
+
+function restoreLine(b) {
+  const r = b && b.last_restore_test;
+  if (!r) return "Not run yet (runs on the 1st of each month)";
+  return r.status === "ok" ? html`<span class="ok">Passed</span> ${ago(r.started_at)}` : html`<span class="warn">Failed</span> ${ago(r.started_at)} · ${r.stats.error || ""}`;
+}
 
 const yes = (b) => (b ? html`<span class="ok">Yes</span>` : html`<span class="warn">No</span>`);
 
@@ -73,6 +90,14 @@ export async function render(el, { ctx, isCurrent }) {
           <dl class="kv" style="margin-top:12px">
             <dt>Daily file</dt><dd>Every notice, refreshed by SAM.gov around 11:30 PM Eastern. Downloaded only when it changes.</dd>
             <dt>Same-day API</dt><dd>${sys.sam_api.key_configured ? html`${sys.sam_api.daily_calls} calls/day, spaced out · used today: ${sys.sam_api.budget.used}/${sys.sam_api.budget.limit}` : "off (no API key)"}</dd>
+          </dl></section>
+
+        <section class="card"><h2>Monitoring &amp; backups</h2>
+          <dl class="kv" style="margin-top:12px">
+            <dt>Outside watchdog</dt><dd>${sysNow.heartbeat_configured ? html`<span class="ok">On</span> · emails you if scans stop, even if the laptop is off` : html`<span class="warn">Off</span> · set <code>SCANNER_HEARTBEAT_URL</code>`}</dd>
+            <dt>Health checks</dt><dd>${(sysNow.health_events || []).length ? html`<span class="warn">${sysNow.health_events.length} open</span> · ${sysNow.health_events.map((e) => e.title).join(", ")}` : html`<span class="ok">All passing</span>`}</dd>
+            <dt>Last backup</dt><dd>${backupLine(sysNow.backup)}</dd>
+            <dt>Restore test</dt><dd>${restoreLine(sysNow.backup)}</dd>
           </dl></section>
 
         <section class="card"><h2>How to change things</h2>
