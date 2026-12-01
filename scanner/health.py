@@ -25,6 +25,7 @@ import shutil
 import smtplib
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
+from typing import Optional
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, insert, select, update
@@ -268,12 +269,12 @@ def last_run(job: str, status: str | None = None) -> dict | None:
             "stats": r.stats or {}}
 
 
-def digest_line() -> str:
+def digest_line(now: Optional[datetime] = None) -> str:
     """One line for the top of the daily digest."""
     problems = open_problems()
     backup = last_run("backup", "ok")
     if backup:
-        age = datetime.now(timezone.utc) - datetime.fromisoformat(backup["started_at"])
+        age = (now or datetime.now(timezone.utc)) - datetime.fromisoformat(backup["started_at"])
         b = f" Last backup {_hours(age)} ago." if age >= timedelta(hours=1) else " Last backup under an hour ago."
     else:
         b = ""

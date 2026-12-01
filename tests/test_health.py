@@ -255,7 +255,8 @@ def test_recipients_are_the_alert_recipients():
 def test_digest_line(mails):
     assert health.digest_line() == "System: healthy."
     run("backup", "ok", 0.2)
-    assert health.digest_line() == "System: healthy. Last backup under an hour ago."
+    assert health.digest_line(NOW) == "System: healthy. Last backup under an hour ago."
+    assert health.digest_line(NOW + timedelta(days=4)) == "System: healthy. Last backup 4 days ago."
     fail_three()
     health.sync(NOW)
     assert health.digest_line().startswith("System: 1 problem: Scans are failing.")
