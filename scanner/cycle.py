@@ -1,5 +1,6 @@
 """One scan cycle: ingest (bulk CSV + API delta) -> score -> read attachments of
-promising notices -> rescore those -> Jev second opinion (shadow) -> notify.
+promising notices -> rescore those -> Jev second opinion (shadow) -> notify ->
+award history of matches (USAspending).
 
 Every cycle is logged as one `runs` row (job "cycle") with the same stats the
 worker prints, so the dashboard can answer "did every scheduled scan run?".
@@ -13,7 +14,7 @@ from typing import Callable
 
 from sqlalchemy import insert
 
-from . import documents, ingest, jev, notify, scoring, summaries
+from . import awards, documents, ingest, jev, notify, scoring, summaries
 from .config import load_profiles
 from .db import engine, runs, utcnow
 
@@ -65,6 +66,11 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
             except Exception as e:
                 step("summaries", f"error: {type(e).__name__}: {e}"[:500])
         step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))
+        if read_documents:
+            try:   # after notify: award history never delays an alert
+                step("awards", awards.run(profiles))
+            except Exception as e:
+                step("awards", f"error: {type(e).__name__}: {e}"[:500])
         return out
     except Exception as e:
         status = "failed"

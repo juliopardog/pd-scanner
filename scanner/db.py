@@ -273,6 +273,19 @@ notice_summaries = Table(
     Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
+# Past awards for similar work ("Who won this before"), from USAspending.gov
+# (scanner.awards). One row per notice, refreshed on amendment or after a week.
+award_lookups = Table(
+    "award_lookups", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("notice_version", Integer),
+    Column("result", JSON),                       # office, similar, likely_current, ...
+    Column("requests", Integer, default=0),
+    Column("latency_ms", Integer),
+    Column("error", Text),
+    Column("fetched_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
 # Dashboard visits, for "since your last visit".
 user_visits = Table(
     "user_visits", metadata,

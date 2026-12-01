@@ -34,6 +34,14 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
   (statement of work, Q&A, amendments), newest first. Many descriptions are one line;
   the real scope is here. `documents: []` with `check: null` means the scanner hasn't
   read them yet: say so, don't guess. `max_chars` limits the size (default 100000).
+- `GET /opportunities/{notice_id}/awards`: who won this kind of work before
+  (USAspending.gov, last 5 years, same NAICS). `item.result.office`: past awards from
+  the same buying office; `likely_current`: the award that probably is the contract
+  this notice replaces (the incumbent), or null; `similar`: same NAICS in the same state
+  (or at the same agency for remote work) with `count`, `sdvosb_count`, `amounts`
+  (median and middle half) and `top_winners`. `item: null` means not looked up yet;
+  `POST` the same path to look it up now. Use it for price ranges and incumbents; it
+  is history, not a guarantee the notice is a recompete.
 - `GET /tuning/pardo-digital`: where labels disagree with the rules
   (`missed_good_opportunities`, `false_positives`).
 - `GET /proposals?status=pending|accepted|rejected|all`: rule proposals and Julio's

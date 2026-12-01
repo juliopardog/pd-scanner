@@ -254,6 +254,17 @@ textarea.input { min-height: 72px; resize: vertical; }
 .summary-card dl.jargon dt { font-weight: 600; display: inline; }
 .summary-card dl.jargon dt::after { content: " — "; font-weight: 400; }
 .summary-card dl.jargon dd { display: inline; margin: 0; }
+.awards-card .srow { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px; padding: 12px 0; border-top: 1px solid var(--line, rgba(255,255,255,.08)); }
+.awards-card .incumbent { margin-bottom: 12px; }
+.awards-card ul.awards li .pts { min-width: 56px; }
+.awards-card .award-desc { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.awards-card ol.winners { margin: 0; padding-left: 20px; }
+.awards-card ol.winners li { margin: 2px 0; overflow-wrap: anywhere; }
+.awards-card details summary { cursor: pointer; color: var(--muted-foreground); margin-top: 4px; list-style: none; }
+.awards-card details summary::-webkit-details-marker { display: none; }
+.awards-card details summary::before { content: "▸ "; }
+.awards-card details[open] > summary::before { content: "▾ "; }
+@media (max-width: 640px) { .awards-card .srow { grid-template-columns: 1fr; gap: 4px; } }
 @media (max-width: 640px) { .summary-card .srow { grid-template-columns: 1fr; gap: 4px; } }
 .jev-chip { margin-left: 6px; font-size: 11px; vertical-align: 1px; }
 .badge.warnb { color: var(--amber); border-color: oklch(82.8% .189 84.429 / .4); background: var(--amber-soft); }

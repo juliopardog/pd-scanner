@@ -772,7 +772,35 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "documents": docs["documents"], "document_check": docs["check"],
             "jev": ({**_row(jv), "mode": ((load_profiles().get(pid) or {}).get("jev") or {}).get("mode", "shadow")}
                     if jv else None),
-            "summary": _summary(notice_id)}
+            "summary": _summary(notice_id),
+            "awards": _awards_item(notice_id)}
+
+
+def _awards_item(notice_id: str) -> Optional[dict]:
+    from . import awards
+    return awards.get(notice_id)
+
+
+@app.get("/opportunities/{notice_id}/awards")
+def get_awards(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Who won this kind of work before (USAspending.gov): past awards at this
+    buying office with the same NAICS, the likely current contract (incumbent),
+    and price range / SDVOSB share / top winners for the same NAICS in the same
+    state (or at the same agency when the work is remote). `item` is null until
+    looked up; each scan looks up open matches."""
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": _awards_item(notice_id)}
+
+
+@app.post("/opportunities/{notice_id}/awards")
+def refresh_awards(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Look up the award history now (about five USAspending requests, free)."""
+    from . import awards
+    notice_id = _require_notice(notice_id)
+    row = awards.refresh(notice_id)
+    if row["error"]:
+        raise HTTPException(502, f"award lookup failed: {row['error']}")
+    return {"notice_id": notice_id, "item": _awards_item(notice_id)}
 
 
 def _summary(notice_id: str) -> dict:

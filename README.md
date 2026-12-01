@@ -65,6 +65,17 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
   `jev.mode: shadow` (the default) shows the answers on each notice and on the Bots →
   Jev tab ("rules said no, Jev says yes" and the reverse) without changing scores or
   alerts. `GET /jev` returns the same comparison; `python -m scanner jev [--report]`.
+- **Who won this before (USAspending.gov, free, no key):** after alerts go out, each
+  cycle looks up past contract awards for up to 20 open matches (plus anything labeled
+  Interested/Bid). For each notice it shows (1) what this buying office bought under the
+  same NAICS in the last 5 years, from whom and for how much (contract numbers start
+  with the office code that also starts the solicitation number); (2) the award that is
+  **possibly the current contract**: one ending within ~6 months before / 18 months after
+  today whose description shares words with the notice title, i.e. the likely
+  incumbent; (3) the same NAICS in the same state (or at the same agency for remote
+  work): number of contracts, typical price and middle half, how many went to SDVOSBs,
+  and who wins most. About 5 requests per notice; refreshed when the notice is amended
+  or after 7 days. `GET/POST /opportunities/{id}/awards`.
 - **Versions:** an amended notice gets a new version and is re-scored. A material
   change (due date, set-aside, award value, location, …) re-alerts as
   `opportunity.updated` with `alert_label` set to `Amendment to <solicitation number>`.

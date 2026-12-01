@@ -1,7 +1,7 @@
 import { get, post } from "../api.js";
 import {
   agency, BASIS, bucketBadge, CHANNEL, due, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
-  labelBadge, mount, noteBody, noteLabel, parseReason, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName,
+  labelBadge, mount, noteBody, noteLabel, num, parseReason, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName,
 } from "../ui.js";
 
 const CATS = [
@@ -112,6 +112,65 @@ function summaryCard(sm, noticeId) {
   </section>`;
 }
 
+function money(v) {
+  if (v == null || isNaN(v)) return "—";
+  const a = Math.abs(v);
+  if (a >= 1e9) return `$${(v / 1e9).toFixed(1)}B`;
+  if (a >= 1e6) return `$${(v / 1e6).toFixed(a >= 1e7 ? 0 : 1)}M`;
+  if (a >= 1e3) return `$${Math.round(v / 1e3)}K`;
+  return `$${Math.round(v)}`;
+}
+
+function awardYears(a) {
+  const y = (d) => (d ? d.slice(0, 4) : "?");
+  return a.start || a.end ? `${y(a.start)}–${y(a.end)}` : "";
+}
+
+function awardRow(a) {
+  return html`<li><span class="pts">${money(a.amount)}</span><span>
+    ${a.recipient_url ? html`<a href="${a.recipient_url}" target="_blank" rel="noopener noreferrer">${a.recipient || "Unknown"}</a>` : a.recipient || "Unknown"}
+    <span class="small muted"> · ${awardYears(a)}${a.state ? ` · ${a.state}` : ""}${a.url ? html` · <a href="${a.url}" target="_blank" rel="noopener noreferrer">${a.award_id}</a>` : ` · ${a.award_id || ""}`}</span>
+    ${a.description ? html`<div class="small muted award-desc">${a.description}</div>` : ""}</span></li>`;
+}
+
+function awardsCard(aw, noticeId) {
+  const btn = (label) => html`<button class="btn ghost sm" data-awards="${noticeId}">${label}</button>`;
+  const head = (extra = "") => html`<div class="section-head"><h2>Who won this before</h2>${extra}</div>`;
+  if (!aw || (aw.error && !aw.result)) {
+    return html`<section class="card awards-card">${head()}
+      <p class="muted" style="margin:0 0 12px">${aw && aw.error ? `Couldn't look it up last time (${aw.error}).` : "Not looked up yet. Each scan looks up past awards for open matches."}</p>
+      ${btn("Look up past awards")}</section>`;
+  }
+  const r = aw.result, off = r.office, sim = r.similar, cur = r.likely_current;
+  const range = (st) => (st ? html`typical <strong>${money(st.median)}</strong>${st.n >= 4 ? html` <span class="muted">(middle half ${money(st.p25)}–${money(st.p75)})</span>` : ""}` : "");
+  const pct = sim && sim.count ? Math.round((100 * sim.sdvosb_count) / sim.count) : 0;
+  return html`<section class="card awards-card">${head(btn("Refresh"))}
+    ${cur ? html`<div class="note incumbent"><div class="label primary">Possibly the current contract</div>
+      <div style="margin-top:6px"><strong>${cur.recipient}</strong> · ${money(cur.amount)} · ${awardYears(cur)}
+        ${cur.url ? html` · <a href="${cur.url}" target="_blank" rel="noopener noreferrer">${cur.award_id}</a>` : ""}</div>
+      <div class="small muted" style="margin-top:4px">It ${cur.why}. If this notice is the recompete, they're the incumbent.</div></div>` : ""}
+
+    <div class="srow"><div class="label">This buying office</div><div>
+      ${!off ? html`<span class="muted">The solicitation number doesn't show an office code, so this part is skipped.</span>`
+        : off.count ? html`<p style="margin:0 0 8px">${off.more ? "100+" : off.count} contract${off.count === 1 ? "" : "s"} for NAICS ${r.naics} from office <span class="tabular">${off.code}</span>${off.name ? ` (${off.name})` : ""} in ${r.years} years${off.amounts ? html`, ${range(off.amounts)}` : ""}.</p>
+          <ul class="reasons awards">${off.awards.slice(0, 6).map(awardRow)}</ul>
+          ${off.awards.length > 6 ? html`<details><summary class="small">${off.awards.length - 6} more</summary><ul class="reasons awards">${off.awards.slice(6).map(awardRow)}</ul></details>` : ""}`
+        : html`<span class="muted">No NAICS ${r.naics} contracts from office <span class="tabular">${off.code}</span> in ${r.years} years. They may be new to this work, or they bought it under another code.</span>`}
+    </div></div>
+
+    ${sim ? html`<div class="srow"><div class="label">Same kind of work</div><div>
+      ${sim.count ? html`<p style="margin:0 0 8px">${num(sim.count)} contracts for ${sim.label.replace(/^NAICS \d+ work/, "this work")} in ${r.years} years.
+          ${sim.amounts ? html`Recent ones: ${range(sim.amounts)}.` : ""}
+          <strong>${num(sim.sdvosb_count)}</strong> (${pct}%) went to service-disabled veteran-owned businesses.</p>
+        ${sim.top_winners.length ? html`<div class="label" style="margin:10px 0 4px">Who wins most</div>
+          <ol class="winners">${sim.top_winners.map((w) => html`<li>${w.url ? html`<a href="${w.url}" target="_blank" rel="noopener noreferrer">${w.name}</a>` : w.name} <span class="small muted">${money(w.amount)}</span></li>`)}</ol>` : ""}
+        <details style="margin-top:8px"><summary class="small">Most recent awards</summary><ul class="reasons awards">${sim.awards.map(awardRow)}</ul></details>`
+        : html`<span class="muted">No contracts found for ${sim.label} in ${r.years} years.</span>`}
+    </div></div>` : ""}
+    <p class="small muted" style="margin:12px 0 0">From <a href="https://www.usaspending.gov" target="_blank" rel="noopener noreferrer">USAspending.gov</a> (federal contract awards, NAICS ${r.naics}, ${r.period.start_date} to ${r.period.end_date}) · looked up ${fmtWhen(aw.fetched_at)}. Amounts are what was obligated, including options used so far.</p>
+  </section>`;
+}
+
 function jevCard(j) {
   const active = j && j.mode === "active";
   const head = html`<div class="section-head"><h2>Jev second opinion</h2><span class="label">${active ? "active" : "test mode"}</span></div>`;
@@ -184,6 +243,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
     <div class="grid-2 section detail-grid">
       <div class="stack" style="gap:24px">
         ${summaryCard(d.summary, o.notice_id)}
+
+        ${awardsCard(d.awards, o.notice_id)}
 
         <section class="card"><div class="section-head"><h2>Why it scored ${Math.round(s.score)}</h2><span class="label">${s.reasons.length} rules applied</span></div>${breakdown(s)}</section>
 
@@ -277,6 +338,18 @@ export async function render(el, { arg, ctx, isCurrent }) {
     } catch (err) {
       toast(err.message, { error: true });
       sb.disabled = false; sb.textContent = "Try again";
+    }
+  });
+
+  const ab = el.querySelector("[data-awards]");
+  if (ab) ab.addEventListener("click", async () => {
+    ab.disabled = true; ab.textContent = "Looking up past awards… (a few seconds)";
+    try {
+      await post(`/opportunities/${encodeURIComponent(o.notice_id)}/awards`);
+      if (isCurrent()) render(el, { arg, ctx, isCurrent });
+    } catch (err) {
+      toast(err.message, { error: true });
+      ab.disabled = false; ab.textContent = "Try again";
     }
   });
 

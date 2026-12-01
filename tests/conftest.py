@@ -40,3 +40,6 @@ def _no_sam_downloads(monkeypatch):
     monkeypatch.setattr(documents, "list_resources", blocked)
     monkeypatch.setattr(documents, "_download", blocked)
     monkeypatch.setattr(documents, "PAUSE_SECONDS", 0)
+    from scanner import awards     # nor USAspending.gov
+    monkeypatch.setattr(awards.Usa, "post", blocked)
+    monkeypatch.setattr(awards.Usa, "get", blocked)
