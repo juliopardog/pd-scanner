@@ -408,6 +408,7 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     never_no_bid = bool(lane_cfg.get("never_no_bid"))
     reasons.extend(best["why"])
     if best["rel"] < min_relevance and not promoted_track:
+        result["lane"] = None           # no lane for work that is not in any track
         return reject("not_relevant", f"relevance {best['rel']:g} < {min_relevance} for best track '{best['track']}'")
     if best["block"]:
         return reject(*best["block"])

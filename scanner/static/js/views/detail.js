@@ -14,8 +14,8 @@ function category(text, pts) {
   if (/^PSC/.test(text)) return "psc";
   if (pts < 0) return "neg";
   if (/in (title|description)$|in documents \(\d+x\)$/.test(text)) return "kw";
-  if (/^set-aside/.test(text)) return "sa";
-  if (/remote|location|place of performance|named in text|contracting office/.test(text)) return "geo";
+  if (/^(set-aside|No set-aside)/.test(text)) return "sa";
+  if (/remote|location|place of performance|named in text|contracting office|delivery-only|lane's states|ZIP/.test(text)) return "geo";
   return "type";
 }
 
