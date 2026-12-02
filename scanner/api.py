@@ -37,7 +37,7 @@ from .db import (
     annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_aliases,
     notice_documents, notification_failures, notifications,
     opportunities, opportunity_versions, proposal_reviews, proposals, runs, score_history,
-    scores, user_visits, utcnow,
+    scores, user_visits, utcnow, notice_watch, watch_events,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -406,6 +406,7 @@ def _system(now: Optional[datetime] = None) -> dict:
         "csv_ingested_at": scan["csv_ingested_at"],
         "tallies": scan["tallies"],
         "scan_warnings": scan["warnings"],
+        "watch": scan["watch"],
         "digest_sent_today": digest_today is not None,
         "digest_sent_at": _iso(digest_today.finished_at) if digest_today else None,
         "next_cycle_at": _iso(next_cycle),
@@ -807,7 +808,71 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "jev": ({**_row(jv), "mode": ((load_profiles().get(pid) or {}).get("jev") or {}).get("mode", "shadow")}
                     if jv else None),
             "summary": _summary(notice_id),
-            "awards": _awards_item(notice_id)}
+            "awards": _awards_item(notice_id),
+            "watch": _watch_item(notice_id)}
+
+
+def _watch_item(notice_id: str) -> Optional[dict]:
+    """The SAM amendment watcher's state for one notice (Gap 2), or None if never checked."""
+    with engine.connect() as conn:
+        w = conn.execute(select(notice_watch).where(notice_watch.c.notice_id == notice_id)).first()
+        events = conn.execute(select(watch_events).where(watch_events.c.notice_id == notice_id)
+                              .order_by(watch_events.c.id.desc()).limit(20)).all()
+    if w is None and not events:
+        return None
+    d = _row(w) if w else {"notice_id": notice_id}
+    snap = d.pop("snapshot", None) or {}
+    manual_n = d.get("manual_amendment_number")
+    d["amendment"] = {"number": manual_n if manual_n is not None else d.get("amendment_number"),
+                      "source": "manual" if manual_n is not None else d.get("amendment_basis"),
+                      "verify": bool(d.get("amendment_verify")) and manual_n is None,
+                      "sam_number": d.get("amendment_number")}
+    d["sam_deadline"] = snap.get("response_deadline")
+    d["sam_deadline_tz"] = snap.get("response_tz")
+    d["cancelled"] = bool(snap.get("cancelled"))
+    d["attachments"] = len(snap.get("attachments") or {})
+    d["versions"] = len(snap.get("version_ids") or [])
+    d["events"] = [_row(e) for e in events]
+    return d
+
+
+@app.get("/opportunities/{notice_id}/watch")
+def get_watch(notice_id: str, who: str = Depends(caller)) -> dict:
+    """SAM amendment/cancellation watch: status (OK | CHANGED | CANCELLED | UNKNOWN),
+    amendment number (manual value wins; `verify` when only versions were counted),
+    SAM's deadline, and the change log."""
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": _watch_item(notice_id)}
+
+
+class ManualIn(BaseModel):
+    response_deadline: Optional[datetime] = None
+    amendment_number: Optional[int] = Field(default=None, ge=0, le=999)
+    clear: list[Literal["response_deadline", "amendment_number"]] = []
+
+
+@app.put("/opportunities/{notice_id}/manual")
+def set_manual(notice_id: str, body: ManualIn, who: Who = Depends(human)) -> dict:
+    """Your own due date / amendment number. The watcher reports SAM's changes next
+    to these and never overwrites them. Only a signed-in person can set them."""
+    notice_id = _require_notice(notice_id)
+    values: dict = {"manual_by": who.name, "manual_at": datetime.now(timezone.utc)}
+    if body.response_deadline is not None:
+        dt = body.response_deadline
+        values["manual_deadline"] = (dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None
+                                     else dt.astimezone(timezone.utc))
+    if body.amendment_number is not None:
+        values["manual_amendment_number"] = body.amendment_number
+    if "response_deadline" in body.clear:
+        values["manual_deadline"] = None
+    if "amendment_number" in body.clear:
+        values["manual_amendment_number"] = None
+    with engine.begin() as conn:
+        if conn.execute(select(notice_watch.c.notice_id).where(notice_watch.c.notice_id == notice_id)).first():
+            conn.execute(update(notice_watch).where(notice_watch.c.notice_id == notice_id).values(**values))
+        else:
+            conn.execute(insert(notice_watch).values(notice_id=notice_id, **values))
+    return {"ok": True, "item": _watch_item(notice_id)}
 
 
 def _awards_item(notice_id: str) -> Optional[dict]:

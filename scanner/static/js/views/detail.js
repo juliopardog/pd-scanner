@@ -1,8 +1,48 @@
-import { get, post } from "../api.js";
+import { get, post, put } from "../api.js";
 import {
   agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
   labelBadge, mount, noteBody, noteLabel, num, parseReason, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName,
 } from "../ui.js";
+
+const WATCH_STATUS = {
+  OK: "no change since the last check", CHANGED: "changed on SAM.gov: re-validate", CANCELLED: "CANCELLED on SAM.gov",
+  UNKNOWN: "could not check: state UNKNOWN, not 'no change'",
+};
+
+function localInput(iso) {      // ISO (UTC) -> "YYYY-MM-DDTHH:MM" in this browser's time zone
+  const d = new Date(iso), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** SAM amendment / cancellation watch (Gap 2) + your hand-entered due date / amendment number. */
+function watchCard(w, noticeId) {
+  const head = html`<div class="section-head"><h2>SAM.gov changes</h2>${w && w.last_checked_at ? html`<span class="label">checked ${fmtWhen(w.last_checked_at)}</span>` : ""}</div>`;
+  const form = (w) => html`
+    <details style="margin-top:10px"><summary class="small">Your own values (the watcher never overwrites these)</summary>
+      <form class="stack small" data-manual="${noticeId}" style="margin-top:8px;gap:8px">
+        <label>Due date (yours) <input type="datetime-local" name="deadline" value="${w && w.manual_deadline ? localInput(w.manual_deadline) : ""}"></label>
+        <label>Amendment number (yours) <input type="number" min="0" max="999" name="amendment" value="${w && w.manual_amendment_number != null ? w.manual_amendment_number : ""}"></label>
+        <div><button class="btn sm" type="submit">Save</button> <button class="btn ghost sm" type="button" data-manual-clear>Clear mine</button></div>
+      </form></details>`;
+  if (!w || !w.status) {
+    return html`<section class="card">${head}<p class="muted small" style="margin:0">Not checked yet. Notices you label Interested or Bid, and ones scoring Interested, are checked once a day.</p>${form(w)}</section>`;
+  }
+  const a = w.amendment || {};
+  const cls = w.status === "UNKNOWN" || w.status === "CANCELLED" ? "danger" : w.status === "CHANGED" ? "warn" : "muted";
+  const ev = (w.events || []).slice(0, 5);
+  return html`<section class="card">${head}
+    <div class="stack small" style="gap:6px">
+      <div class="${cls}"><strong>${w.status}</strong> · ${WATCH_STATUS[w.status] || ""}</div>
+      ${w.status === "UNKNOWN" ? html`<div class="danger">${w.status_detail}</div>` : ""}
+      <div><span class="label">Amendment</span> ${a.number != null ? num(a.number) : "—"}
+        ${a.source === "manual" ? `(yours; SAM shows ${a.sam_number ?? "—"})` : a.verify ? `(${num(a.number)} SAM modify versions counted, no numbered amendment seen: verify)` : a.source ? `(from ${a.source === "attachment" ? "attachment names" : "the title"})` : ""}</div>
+      <div><span class="label">SAM due date</span> ${w.sam_deadline ? fmtFull(w.sam_deadline) : "—"}${w.deadline_confidence === "LOW" ? html` <span class="warn">(${w.deadline_note})</span>` : ""}
+        ${w.manual_deadline ? html` · <strong>yours: ${fmtFull(w.manual_deadline)}</strong>` : ""}</div>
+      <div class="muted">${num(w.versions)} SAM versions · ${num(w.attachments)} attachments</div>
+      ${ev.length ? html`<ul class="reasons">${ev.map((e) => html`<li><span class="label">${fmtWhen(e.created_at)}${e.revalidate ? " · RE-VALIDATION REQUIRED" : " · logged"}</span>
+        ${(e.diffs || []).map((d) => html`<div>${d.text}</div>`)}</li>`)}</ul>` : ""}
+    </div>${form(w)}</section>`;
+}
 
 const CATS = [
   ["naics", "NAICS code"], ["psc", "Product/service code"], ["kw", "Keywords"], ["sa", "Set-aside"],
@@ -248,6 +288,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         ${awardsCard(d.awards, o.notice_id)}
 
+        ${watchCard(d.watch, o.notice_id)}
+
         <section class="card"><div class="section-head"><h2>Why it scored ${Math.round(s.score)}</h2><span class="label">${s.reasons.length} rules applied</span></div>${breakdown(s)}</section>
 
         <section class="card"><div class="section-head"><h2>Description</h2>
@@ -342,6 +384,27 @@ export async function render(el, { arg, ctx, isCurrent }) {
       sb.disabled = false; sb.textContent = "Try again";
     }
   });
+
+  const mf = el.querySelector("[data-manual]");
+  if (mf) {
+    const save = async (body) => {
+      try {
+        await put(`/opportunities/${encodeURIComponent(o.notice_id)}/manual`, body);
+        toast("Saved");
+        if (isCurrent()) render(el, { arg, ctx, isCurrent });
+      } catch (err) { toast(err.message, { error: true }); }
+    };
+    mf.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const f = new FormData(mf);
+      const body = { clear: [] };
+      const dl = f.get("deadline"), am = f.get("amendment");
+      if (dl) body.response_deadline = new Date(dl).toISOString(); else body.clear.push("response_deadline");
+      if (am !== "") body.amendment_number = Number(am); else body.clear.push("amendment_number");
+      save(body);
+    });
+    mf.querySelector("[data-manual-clear]").addEventListener("click", () => save({ clear: ["response_deadline", "amendment_number"] }));
+  }
 
   const ab = el.querySelector("[data-awards]");
   if (ab) ab.addEventListener("click", async () => {

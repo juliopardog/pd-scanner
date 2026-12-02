@@ -38,10 +38,13 @@ from sqlalchemy import func, insert, select, update
 
 from .config import load_profiles, settings
 from . import samcalls
-from .db import as_utc, engine, health_events, notification_failures, opportunities, runs, scores
+from .db import (
+    as_utc, engine, health_events, notice_watch, notification_failures, opportunities, runs, scores,
+)
 
 STEPS = {"documents": "Reading attachments", "jev": "Jev second opinion",
-         "summaries": "Plain-English summaries", "ingest_api": "Same-day SAM.gov API check"}
+         "summaries": "Plain-English summaries", "ingest_api": "Same-day SAM.gov API check",
+         "watch": "SAM amendment watcher"}
 STREAK = 3
 SAM_STALE_HOURS = 36
 NO_NEW_DAYS = 3
@@ -308,6 +311,12 @@ def digest_line(now: Optional[datetime] = None) -> str:
     if key["key_set"]:
         k = f" SAM key: {key['status']}, {key['calls_used_today']}/{key['allowance']} calls today."
     w = f" {key['warning']}." if key.get("warning") else ""
+    with engine.connect() as conn:
+        unknown = conn.execute(select(func.count()).select_from(opportunities)
+                               .where(opportunities.c.amendment_status == "UNKNOWN")).scalar() or 0
+    if unknown:
+        w += (f" {unknown} tracked notice{'s' if unknown != 1 else ''} UNKNOWN on SAM.gov "
+              "(history unavailable; not 'no change').")
     if not problems:
         return f"System: healthy.{b}{k}{w}"
     names = "; ".join(p["title"] for p in problems)
@@ -359,7 +368,12 @@ def scan_health(profile_id: Optional[str] = None, now: Optional[datetime] = None
         unknown = conn.execute(select(func.count()).select_from(opportunities)
                                .where(opportunities.c.amendment_status == "UNKNOWN")).scalar() or 0
     warnings = [key["warning"]] if key.get("warning") else []
+    watch = watch_summary()
+    if unknown:
+        warnings.append(f"{unknown} tracked notice{'s' if unknown != 1 else ''}: SAM history unavailable, "
+                        "amendment state UNKNOWN, not 'no change' (re-tried every scan)")
     return {
+        "watch": watch,
         "sam_key": key,
         "keyed_calls": usage.get(samcalls.KEYED, {}),
         "keyless_calls": {"today": usage.get(samcalls.KEYLESS, {}), "last_documents_run": docs},
@@ -368,4 +382,26 @@ def scan_health(profile_id: Optional[str] = None, now: Optional[datetime] = None
         "csv_ingested_at": bulk["started_at"] if bulk else None,
         "tallies": tallies(profile_id),
         "warnings": warnings,
+    }
+
+
+def watch_summary() -> dict:
+    """The SAM amendment watcher (Gap 2): last daily run, notices by status, UNKNOWN ones."""
+    daily = last_run("watch", "ok")
+    with engine.connect() as conn:
+        by_status = dict(conn.execute(select(notice_watch.c.status, func.count())
+                                      .group_by(notice_watch.c.status)).all())
+        unknown = conn.execute(select(notice_watch.c.notice_id, notice_watch.c.status_detail,
+                                      notice_watch.c.failures, notice_watch.c.last_ok_at)
+                               .where(notice_watch.c.status == "UNKNOWN")
+                               .order_by(notice_watch.c.failures.desc()).limit(20)).all()
+    keep = ("tracked", "checked", "ok", "changed", "cancelled", "unknown", "baseline",
+            "revalidation_alerts", "logged_only", "alerts_failed", "stopped_early", "keyless")
+    return {
+        "last_daily_run_at": daily["started_at"] if daily else None,
+        "last_daily": {k: daily["stats"].get(k) for k in keep} if daily else None,
+        "by_status": {str(k): v for k, v in by_status.items() if k},
+        "unknown": [{"notice_id": r.notice_id, "detail": r.status_detail, "failures": r.failures,
+                     "last_ok_at": as_utc(r.last_ok_at).isoformat() if r.last_ok_at else None}
+                    for r in unknown],
     }

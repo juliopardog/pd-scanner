@@ -14,7 +14,7 @@ from typing import Callable
 
 from sqlalchemy import insert
 
-from . import awards, documents, heartbeat, ingest, jev, notify, scoring, summaries
+from . import awards, documents, heartbeat, ingest, jev, notify, scoring, summaries, watcher
 from .config import load_profiles
 from .db import engine, runs, utcnow
 
@@ -65,6 +65,18 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                 step("summaries", summaries.run(profiles))
             except Exception as e:
                 step("summaries", f"error: {type(e).__name__}: {e}"[:500])
+            try:   # SAM amendment watcher: all tracked notices once a day, UNKNOWN ones every scan
+                w = None
+                if watcher.due():
+                    w = watcher.run(profiles)
+                elif watcher.unknown_count():
+                    w = watcher.run(profiles, only_unknown=True)
+                if w is not None:
+                    step("watch", w)
+                    if w.get("rescore"):
+                        step("rescore_watch", scoring.score_all(profiles))
+            except Exception as e:  # never block alerts
+                step("watch", f"error: {type(e).__name__}: {e}"[:500])
         step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))
         if read_documents:
             try:   # after notify: award history never delays an alert
