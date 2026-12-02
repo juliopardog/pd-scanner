@@ -22,7 +22,7 @@ const SV_TEXT = {
 };
 const LABOR = { NONE: "not mentioned", REFERENCED: "clause / wage determination referenced", APPLIES: "applies",
   NOT_APPLICABLE: "stated not applicable", AMBIGUOUS: "AMBIGUOUS: says both" };
-const money = (v) => (v >= 1e6 ? `$${(v / 1e6).toFixed(v % 1e6 ? 2 : 0)}M` : `$${Math.round(v).toLocaleString()}`);
+const gateMoney = (v) => (v >= 1e6 ? `$${(v / 1e6).toFixed(v % 1e6 ? 2 : 0)}M` : `$${Math.round(v).toLocaleString()}`);
 
 /** Solicitation-document gate (Gap 4): PASS / REVIEW / FAIL from the description + attachment text. */
 function gateCard(g) {
@@ -39,7 +39,7 @@ function gateCard(g) {
       <div><span class="label">Site visit / pre-bid</span> ${SV_TEXT[sv.status] || sv.status || "—"}${sv.date ? ` · ${sv.date}${sv.time ? " " + sv.time : ""}` : ""}${!sv.date && (sv.dates || []).length ? ` · ${sv.dates.join(", ")}` : ""}</div>
       ${(sv.hits || []).slice(0, 3).map((h) => html`<div class="muted">“${h.snippet}” <span class="label">${h.kind}${h.borrowed ? " (from next sentence)" : ""}</span></div>`)}
       ${g.questions_deadline ? html`<div><span class="label">Questions due</span> ${g.questions_deadline.slice(0, 10)}</div>` : ""}
-      <div><span class="label">Stated magnitude</span> ${m ? `${money(m.low)}${m.high !== m.low ? " to " + money(m.high) : ""}${m.flag ? " · " + m.flag : ""}` : "—"}</div>
+      <div><span class="label">Stated magnitude</span> ${m ? `${gateMoney(m.low)}${m.high !== m.low ? " to " + gateMoney(m.high) : ""}${m.flag ? " · " + m.flag : ""}` : "—"}</div>
       <div><span class="label">Davis-Bacon</span> ${LABOR[g.davis_bacon] || "—"} · <span class="label">Service Contract Act</span> ${LABOR[g.sca] || "—"}</div>
       ${Object.keys(g.flags || {}).length ? html`<div><span class="label">Flags</span> ${Object.keys(g.flags).join(", ")}</div>` : ""}
       ${tr ? html`<div><span class="label">Core trades</span> ${num(tr.count)}${tr.counted.length ? ` (${tr.counted.join(", ")})` : ""}${tr.sf ? ` · ${num(tr.sf)} SF` : ""}</div>` : ""}
