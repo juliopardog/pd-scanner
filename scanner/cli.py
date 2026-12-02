@@ -12,6 +12,7 @@
   serve [--port 8000] [--docs]   start the API + dashboard (/docs only with --docs)
   dashboard-password [--write-env FILE]   make the dashboard login hash for .env
   check-profile [FILE ...]  validate config/profiles/*.yaml (exit 1 on errors)
+  gpr [--dry-run] [--force] [--prebids]   Georgia Procurement Registry check now (or list pre-bids)
 """
 from __future__ import annotations
 
@@ -96,6 +97,12 @@ def main(argv: list[str] | None = None) -> None:
                    help="write the line into this .env file instead of printing it")
     p = sub.add_parser("check-profile", help="validate scoring profiles (used by CI)")
     p.add_argument("files", nargs="*", type=Path)
+    # ---- GPR source ----
+    p = sub.add_parser("gpr", help="run the Georgia Procurement Registry check once")
+    p.add_argument("--dry-run", action="store_true", help="read GPR and update the database, send nothing")
+    p.add_argument("--force", action="store_true", help="run even if gpr.enabled is false")
+    p.add_argument("--prebids", action="store_true", help="only list conferences in the pre-bid window")
+    # ---- end GPR ----
     a = ap.parse_args(argv)
 
     if a.cmd == "check-profile":   # no database needed
@@ -133,6 +140,12 @@ def main(argv: list[str] | None = None) -> None:
             _print(jev.report(next(iter(profiles))))
         else:
             _print(jev.run(profiles, echo=print, notice_ids=a.notice))
+    elif a.cmd == "gpr":   # ---- GPR source ----
+        from . import gpr_run
+        if a.prebids:
+            _print(gpr_run.cli_prebids())
+        else:
+            _print(gpr_run.run(dry_run=a.dry_run, force=a.force, echo=print, trigger="cli"))
     elif a.cmd == "serve":
         import os
         import uvicorn

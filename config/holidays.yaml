@@ -1,0 +1,65 @@
+# Days that do NOT count as business days for deadline windows (the GPR
+# mandatory pre-bid alert, and later SAM site visits). Weekends never count.
+#
+# Both lists are used together (union): a day off for the State of Georgia OR
+# the federal government is skipped. Skipping an extra day only makes the
+# "next 3 business days" window reach further, so an alert comes a bit EARLIER,
+# never later.
+#
+# Dates are the OBSERVED days off. Re-check each December against the
+# Governor's state holiday proclamation (doas.ga.gov / gov.georgia.gov) and
+# OPM's federal holiday list (opm.gov), then add the next year here.
+# `python -m scanner check-profile` validates this file.
+
+georgia_state:
+  - {date: 2026-01-01, name: New Year's Day}
+  - {date: 2026-01-19, name: Martin Luther King Jr. Birthday}
+  - {date: 2026-04-27, name: State Holiday}
+  - {date: 2026-05-25, name: Memorial Day}
+  - {date: 2026-06-19, name: Juneteenth}
+  - {date: 2026-07-03, name: Independence Day (observed)}
+  - {date: 2026-09-07, name: Labor Day}
+  - {date: 2026-10-12, name: Columbus Day}
+  - {date: 2026-11-11, name: Veterans Day}
+  - {date: 2026-11-26, name: Thanksgiving Day}
+  - {date: 2026-11-27, name: State Holiday (day after Thanksgiving)}
+  - {date: 2026-12-24, name: Washington's Birthday (observed by Georgia)}
+  - {date: 2026-12-25, name: Christmas Day}
+  - {date: 2027-01-01, name: New Year's Day}
+  - {date: 2027-01-18, name: Martin Luther King Jr. Birthday}
+  - {date: 2027-04-26, name: State Holiday}
+  - {date: 2027-05-31, name: Memorial Day}
+  - {date: 2027-06-18, name: Juneteenth (observed)}
+  - {date: 2027-07-05, name: Independence Day (observed)}
+  - {date: 2027-09-06, name: Labor Day}
+  - {date: 2027-10-11, name: Columbus Day}
+  - {date: 2027-11-11, name: Veterans Day}
+  - {date: 2027-11-25, name: Thanksgiving Day}
+  - {date: 2027-11-26, name: State Holiday (day after Thanksgiving)}
+  - {date: 2027-12-23, name: Washington's Birthday (observed by Georgia)}
+  - {date: 2027-12-24, name: Christmas Day (observed)}
+
+federal:
+  - {date: 2026-01-01, name: New Year's Day}
+  - {date: 2026-01-19, name: Martin Luther King Jr. Birthday}
+  - {date: 2026-02-16, name: Washington's Birthday}
+  - {date: 2026-05-25, name: Memorial Day}
+  - {date: 2026-06-19, name: Juneteenth}
+  - {date: 2026-07-03, name: Independence Day (observed)}
+  - {date: 2026-09-07, name: Labor Day}
+  - {date: 2026-10-12, name: Columbus Day}
+  - {date: 2026-11-11, name: Veterans Day}
+  - {date: 2026-11-26, name: Thanksgiving Day}
+  - {date: 2026-12-25, name: Christmas Day}
+  - {date: 2027-01-01, name: New Year's Day}
+  - {date: 2027-01-18, name: Martin Luther King Jr. Birthday}
+  - {date: 2027-02-15, name: Washington's Birthday}
+  - {date: 2027-05-31, name: Memorial Day}
+  - {date: 2027-06-18, name: Juneteenth (observed)}
+  - {date: 2027-07-05, name: Independence Day (observed)}
+  - {date: 2027-09-06, name: Labor Day}
+  - {date: 2027-10-11, name: Columbus Day}
+  - {date: 2027-11-11, name: Veterans Day}
+  - {date: 2027-11-25, name: Thanksgiving Day}
+  - {date: 2027-12-24, name: Christmas Day (observed)}
+  - {date: 2027-12-31, name: New Year's Day 2028 (observed)}

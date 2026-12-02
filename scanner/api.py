@@ -376,6 +376,17 @@ def _system(now: Optional[datetime] = None) -> dict:
     else:
         next_digest = local_now          # due now: runs at the worker's next check
 
+    # ---- GPR source ----
+    try:
+        from .gpr_run import system_status as _gpr_status
+        gpr_status = _gpr_status(now)
+    except Exception as e:  # GPR must never break /system
+        gpr_status = {"enabled": None, "problem": f"GPR status unavailable ({type(e).__name__})"}
+    if gpr_status.get("problem"):
+        status = "degraded" if status == "ok" else status
+        problems.append(gpr_status["problem"])
+    # ---- end GPR ----
+
     budget = api_budget()
     budget["last_call"] = _iso(budget["last_call"])
     bulk_stats = (last_bulk.stats or {}) if last_bulk is not None else {}
@@ -410,6 +421,7 @@ def _system(now: Optional[datetime] = None) -> dict:
         "heartbeat_configured": bool(settings.heartbeat_url),
         "alerts_24h": {"sent": sum(sent_24h.values()), "failed": failed_alerts,
                        "sent_by_channel": sent_24h, "failed_by_channel": failed_24h},
+        "gpr": gpr_status,
     }
 
 
@@ -1161,6 +1173,11 @@ def _require_notice(notice_id: str) -> str:
         raise HTTPException(404, "notice not found")
     return canon
 
+
+# ---- GPR source: /gpr/* (scanner/gpr_api.py) ----
+from .gpr_api import make_router as _gpr_router  # noqa: E402
+app.include_router(_gpr_router(caller))
+# ---- end GPR ----
 
 # The dashboard (installable web app). Mounted last so API routes win.
 if STATIC_DIR.is_dir():

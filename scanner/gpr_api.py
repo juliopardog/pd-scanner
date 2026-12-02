@@ -1,0 +1,44 @@
+"""API for the Georgia Procurement Registry source (scanner/gpr_run.py).
+
+  GET  /gpr/events              open events (filters: status, fit, prebid, q)
+  GET  /gpr/events/{id}         one event with description, NIGP, conference, files
+  GET  /gpr/prebids             conferences today .. +3 business days (mandatory first)
+  GET  /gpr/status              last run, next run, counts (also inside /system)
+
+Same sign-in as every other endpoint (dashboard session or bot token).
+"""
+from __future__ import annotations
+
+from typing import Callable, Literal, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from . import gpr_run
+
+
+def make_router(caller: Callable) -> APIRouter:
+    router = APIRouter(prefix="/gpr", tags=["gpr"])
+
+    @router.get("/events")
+    def gpr_events(status: Literal["open", "closed", "all"] = "open", fit: Optional[bool] = None,
+                   prebid: Optional[Literal["mandatory", "any"]] = None, q: Optional[str] = None,
+                   limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
+                   who: str = Depends(caller)) -> dict:
+        return gpr_run.list_events(status=status, fit=fit, prebid=prebid, q=q, limit=limit, offset=offset)
+
+    @router.get("/events/{esource_number}")
+    def gpr_event(esource_number: str, who: str = Depends(caller)) -> dict:
+        e = gpr_run.get_event(esource_number)
+        if e is None:
+            raise HTTPException(404, "GPR event not found")
+        return e
+
+    @router.get("/prebids")
+    def gpr_prebids(fit: Optional[bool] = None, who: str = Depends(caller)) -> dict:
+        return gpr_run.list_events(prebid="any", fit=fit, limit=500)
+
+    @router.get("/status")
+    def gpr_status(who: str = Depends(caller)) -> dict:
+        return gpr_run.system_status()
+
+    return router

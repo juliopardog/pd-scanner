@@ -241,7 +241,7 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) 
                 if rows and (smtp_ready or dry_run):
                     subject = f"[{pid}] Daily digest: {len(rows)} opportunities"
                     ok, detail = (True, "dry run") if dry_run else send_email(to, subject, rows,
-                                                                               intro=_health_line())
+                                                                               intro=_digest_intro())
                     if ok and not dry_run:
                         for row in rows:
                             _record(conn, row, pid, "digest", "sent", detail)
@@ -253,3 +253,36 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) 
                     s["digest"] = f"{len(rows)} pending; SMTP or notify.email.to not configured"
         conn.commit()
     return stats
+
+
+# ---- GPR source (scanner/gpr_run.py) -----------------------------------------
+def _digest_intro() -> str:
+    """System status line, plus the GPR pre-bid line when the GPR source is on."""
+    line = _health_line()
+    try:
+        from .gpr_run import digest_line
+        gpr_line = digest_line()
+    except Exception as e:  # never let GPR break the digest
+        gpr_line = f"GPR status unavailable ({type(e).__name__})."
+    return f"{line}\n{gpr_line}" if gpr_line else line
+
+
+def send_message(to: list[str], subject: str, text: str, html_body: str = "") -> tuple[bool, str]:
+    """Send a ready-made email (text + optional HTML) with the same SMTP settings."""
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = settings.smtp_from or settings.smtp_user
+    msg["To"] = ", ".join(to)
+    msg.set_content(text)
+    if html_body:
+        msg.add_alternative(html_body, subtype="html")
+    try:
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=30) as s:
+            s.starttls()
+            if settings.smtp_user:
+                s.login(settings.smtp_user, settings.smtp_password)
+            s.send_message(msg)
+        return True, "sent"
+    except (smtplib.SMTPException, OSError) as e:
+        return False, str(e)
+# ---- end GPR -----------------------------------------------------------------

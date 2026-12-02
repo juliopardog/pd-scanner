@@ -64,6 +64,21 @@ def check_health() -> None:
         traceback.print_exc()
 
 
+# ---- GPR source (scanner/gpr_run.py): weekdays ~7:40 AM ET ----
+def gpr_tick() -> None:
+    """Run the Georgia Procurement Registry check when it is due (once a weekday)."""
+    try:
+        from . import gpr_run
+        if gpr_run.due():
+            print(f"[{datetime.now(TZ):%Y-%m-%d %H:%M %Z}] GPR check", flush=True)
+            res = gpr_run.run(trigger="worker", echo=lambda m: print("  " + m, flush=True))
+            print("  gpr:", {k: res.get(k) for k in ("open_events", "new", "dropped", "open_fit", "report")},
+                  flush=True)
+    except Exception:
+        traceback.print_exc()
+# ---- end GPR ----
+
+
 def main() -> None:
     init_db()
     last_scan = 0.0
@@ -77,6 +92,7 @@ def main() -> None:
                 finally:
                     last_scan = time.monotonic()
                     check_health()
+            gpr_tick()
         except Exception:
             traceback.print_exc()
         time.sleep(TICK)

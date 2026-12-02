@@ -134,6 +134,33 @@ and all document points together max out at 15. Negative keywords found only in 
 files are shown as a flag (`⚑ 'top secret' mentioned in documents (29x)`) and subtract
 nothing; set `negative_weight` above 0 to change that.
 
+## Georgia Procurement Registry (GPR)
+
+A second source: state, Team Georgia (GA@Works), city, county and school-district
+bids from the public [GPR](https://ssl.doas.state.ga.us/gpr/) (no login, no key).
+The worker checks it weekdays at 7:40 AM ET (`gpr.schedule` in the YAML; `gpr.enabled:
+false` turns it off). `python -m scanner gpr` runs it now (`--dry-run` sends nothing,
+`--prebids` lists the conferences in the window).
+
+Each check reads every open event (~520), reads the event page of new and changed
+events, of events you were already shown, and of events with an upcoming conference,
+saves the raw pages under `data/gpr/html/<date>/` for audit, and keeps one row per
+event (`gpr_events`: first/last seen, dropped, shown). Fit = category + NIGP codes +
+keywords minus an exclusion list (`gpr.fit`), plus an optional Jev opinion. When GPR
+hosts the ITB/RFP file, its close time is compared with GPR's and a difference is
+flagged. Packages on Bonfire/BidNet/GA@Works are linked, never logged into.
+
+**Mandatory pre-bid alert:** every open event (except the exclusion list) whose
+mandatory conference is today or within the next 3 business days is flagged each
+day while it is in the window, with venue, the buyer's comments verbatim, due date and
+link. Business days skip weekends and the GA state + federal holidays in
+`config/holidays.yaml` (add next year's dates each December). Optional conferences
+are listed at a lower tier but never send an email on their own. Nothing new and no
+mandatory pre-bid in the window = no email. Alerts go out as one email, one webhook per
+item (`gpr.prebid`, `gpr.match`, `gpr.updated`, `gpr.closed`, `notice_id: gpr:<id>`),
+and a line in the morning digest. API: `GET /gpr/events`, `/gpr/events/{id}`,
+`/gpr/prebids`, `/gpr/status`; `/system` includes the last GPR check.
+
 ## Dashboard (Opportunity Command)
 
 A web app served by the same API at **`/app/`** (`/` redirects there). Live:
