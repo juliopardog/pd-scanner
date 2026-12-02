@@ -30,6 +30,7 @@ from typing import Callable, Optional
 import httpx
 from sqlalchemy import delete, insert, select, update
 
+from .samcalls import KEYLESS, CallCounter
 from .db import (
     as_utc, document_checks, engine, notice_documents, opportunities, scores, utcnow,
 )
@@ -174,8 +175,16 @@ def _parse_dt(s: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def _counted(counter: Optional[CallCounter], kind: str, fn, *args):
+    if counter is None:
+        return fn(*args)
+    with counter.call(kind):
+        return fn(*args)
+
+
 def fetch_notice(client: httpx.Client, notice_id: str, existing: dict[str, dict],
-                 sam_notice_id: str | None = None) -> tuple[list[dict], list[str]]:
+                 sam_notice_id: str | None = None,
+                 counter: Optional[CallCounter] = None) -> tuple[list[dict], list[str]]:
     """Return (rows to store, resource ids to keep as they are).
 
     `notice_id` is our permanent id. `sam_notice_id` is the posting SAM.gov
@@ -183,7 +192,7 @@ def fetch_notice(client: httpx.Client, notice_id: str, existing: dict[str, dict]
     the permanent id.
     """
     rows, keep = [], []
-    attachments = list_resources(client, sam_notice_id or notice_id)
+    attachments = _counted(counter, "resources", list_resources, client, sam_notice_id or notice_id)
     # newest first; SAM lists amendments' files alongside the originals
     attachments.sort(key=lambda a: a.get("postedDate") or "", reverse=True)
     files = 0
@@ -220,7 +229,7 @@ def fetch_notice(client: httpx.Client, notice_id: str, existing: dict[str, dict]
         files += 1
         try:
             time.sleep(PAUSE_SECONDS)
-            text = extract_text(_download(client, rid), ftype)
+            text = extract_text(_counted(counter, "download", _download, client, rid), ftype)
             rows.append({**base, "text": text, "chars": len(text),
                          "status": "ok" if len(text) >= 200 else "no_text",
                          "detail": None if len(text) >= 200 else "no readable text (scanned image?)"})
@@ -303,6 +312,8 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
              "stopped_early": False, "purged": purge_old() if notice_ids is None else 0}
     if not todo:
         return stats
+    counter = CallCounter(KEYLESS)
+    stats["keyless"] = counter.stats()
     own = client is None
     client = client or httpx.Client(timeout=60, follow_redirects=True,
                                     headers={"User-Agent": USER_AGENT})
@@ -322,7 +333,8 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
                     .where(notice_documents.c.notice_id == notice_id))}
             try:
                 time.sleep(PAUSE_SECONDS)
-                rows, keep = fetch_notice(client, notice_id, existing, sam_notice_id=sam_id)
+                rows, keep = fetch_notice(client, notice_id, existing, sam_notice_id=sam_id,
+                                          counter=counter)
                 status, detail = ("ok" if rows or keep else "none"), None
             except Exception as e:
                 rows, keep, status = [], list(existing), "error"
@@ -362,6 +374,7 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
             if echo:
                 echo(f"{notice_id}: {status}, {len(new_ok)} new file(s)")
     finally:
+        stats["keyless"] = counter.stats()
         if own:
             client.close()
     return stats

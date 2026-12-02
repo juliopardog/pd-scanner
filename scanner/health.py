@@ -13,6 +13,12 @@ records in `runs`, `notification_failures` and `opportunities`:
   backup_stale       no successful backup for 36+ hours (once backups have run)
   backup_offsite     the latest backup was saved on the laptop but not copied to S3
   restore_test       the last monthly restore test failed
+  sam_key            SAM.gov rejected the API key (401/403): same-day search is off
+
+`scan_health()` is what /system, the Brief and the digest show about scan
+coverage (Gap 6): the key's status and calls used, keyless calls, the SAM file's
+date/size/newest posting, notices whose amendment status is UNKNOWN, rows kept by
+lane and screened out by reason, and the "SCAN INCOMPLETE" warning.
 
 `sync()` runs after every scan. When a check starts failing it opens a
 `health_events` row and emails you once; when it passes again the row is
@@ -31,7 +37,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, insert, select, update
 
 from .config import load_profiles, settings
-from .db import as_utc, engine, health_events, notification_failures, opportunities, runs
+from . import samcalls
+from .db import as_utc, engine, health_events, notification_failures, opportunities, runs, scores
 
 STEPS = {"documents": "Reading attachments", "jev": "Jev second opinion",
          "summaries": "Plain-English summaries", "ingest_api": "Same-day SAM.gov API check"}
@@ -51,6 +58,17 @@ TITLES = {
     "backup_stale": "Backups are not running",
     "backup_offsite": "Backups are not reaching S3",
     "restore_test": "Backup restore test failed",
+    "sam_key": "SAM.gov API key rejected",
+}
+
+# rejected_by -> the screened-out reasons the spec names (Gap 6); anything
+# else keeps its own upper-case name
+SCREEN_REASONS = {
+    "deadline_passed": "EXPIRED",
+    "notice_type": "TYPE", "inactive": "TYPE", "cancelled": "TYPE", "awarded": "TYPE",
+    "deadline_too_close": "OLD_OR_SHORT",
+    "not_flooring": "NOT_FLOORING",
+    "geography": "GEOGRAPHY",
 }
 
 
@@ -146,6 +164,13 @@ def evaluate(now: datetime | None = None) -> dict[str, str]:
             out["restore_test"] = (f"The monthly test restore on {_local(as_utc(drill.started_at))} failed: "
                                    f"{(drill.stats or {}).get('error', 'unknown error')}. The backups may not be "
                                    "usable; see 'Disaster recovery' in the README.")
+
+    key = samcalls.key_state()
+    if settings.sam_api_key and key and key["status"] == "invalid" and key["blocked_until"]             and now < key["blocked_until"]:
+        out["sam_key"] = (f"SAM.gov rejected the API key (HTTP {key['http_status']}) at "
+                          f"{_local(key['updated_at'])}. Same-day search is off until 00:00 UTC; new "
+                          "postings arrive with the next daily file. Renew the key on SAM.gov "
+                          "(it expires every 90 days) and update SAM_API_KEY.")
 
     try:
         du = shutil.disk_usage(settings.data_dir)
@@ -278,7 +303,69 @@ def digest_line(now: Optional[datetime] = None) -> str:
         b = f" Last backup {_hours(age)} ago." if age >= timedelta(hours=1) else " Last backup under an hour ago."
     else:
         b = ""
+    key = samcalls.key_status(now)
+    k = ""
+    if key["key_set"]:
+        k = f" SAM key: {key['status']}, {key['calls_used_today']}/{key['allowance']} calls today."
+    w = f" {key['warning']}." if key.get("warning") else ""
     if not problems:
-        return f"System: healthy.{b}"
+        return f"System: healthy.{b}{k}{w}"
     names = "; ".join(p["title"] for p in problems)
-    return f"System: {len(problems)} problem{'s' if len(problems) != 1 else ''}: {names}. Details in the app.{b}"
+    return (f"System: {len(problems)} problem{'s' if len(problems) != 1 else ''}: {names}. "
+            f"Details in the app.{b}{k}{w}")
+
+
+def tallies(profile_id: str) -> dict:
+    """Rows kept by lane and screened out by reason, from the current scores.
+
+    NO_DEADLINE is informational: kept bid notices with no response date (the
+    CSV leaves it blank on ~3k rows; they are scored, never auto-rejected)."""
+    with engine.connect() as conn:
+        kept = dict(conn.execute(
+            select(scores.c.lane, func.count()).where(scores.c.profile_id == profile_id,
+                                                      scores.c.rejected_by.is_(None))
+            .group_by(scores.c.lane)).all())
+        rejected = conn.execute(
+            select(scores.c.rejected_by, func.count()).where(scores.c.profile_id == profile_id,
+                                                             scores.c.rejected_by.is_not(None))
+            .group_by(scores.c.rejected_by)).all()
+        no_deadline = conn.execute(
+            select(func.count()).select_from(scores.join(
+                opportunities, opportunities.c.notice_id == scores.c.notice_id))
+            .where(scores.c.profile_id == profile_id, scores.c.rejected_by.is_(None),
+                   scores.c.pursuit == "bid", opportunities.c.response_deadline.is_(None))).scalar() or 0
+    screened: dict[str, int] = {k: 0 for k in ("EXPIRED", "TYPE", "OLD_OR_SHORT", "NOT_FLOORING",
+                                               "GEOGRAPHY")}
+    for reason, n in rejected:
+        name = SCREEN_REASONS.get(reason, reason.upper())
+        screened[name] = screened.get(name, 0) + n
+    return {"kept_by_lane": {(k or "none"): v for k, v in sorted(kept.items(), key=lambda kv: str(kv[0]))},
+            "kept": sum(kept.values()), "screened_out": screened,
+            "screened_total": sum(screened.values()), "no_deadline": no_deadline}
+
+
+def scan_health(profile_id: Optional[str] = None, now: Optional[datetime] = None) -> dict:
+    """Scan coverage for /system, the Brief and the digest. Never includes the key."""
+    now = now or datetime.now(timezone.utc)
+    profile_id = profile_id or next(iter(load_profiles()))
+    key = samcalls.key_status(now)
+    usage = samcalls.usage(samcalls.utc_day(now))
+    bulk = last_run("ingest_bulk", "ok")
+    docs = None
+    cycle = last_run("cycle")
+    if cycle and isinstance(cycle["stats"].get("documents"), dict):
+        docs = cycle["stats"]["documents"].get("keyless")
+    with engine.connect() as conn:
+        unknown = conn.execute(select(func.count()).select_from(opportunities)
+                               .where(opportunities.c.amendment_status == "UNKNOWN")).scalar() or 0
+    warnings = [key["warning"]] if key.get("warning") else []
+    return {
+        "sam_key": key,
+        "keyed_calls": usage.get(samcalls.KEYED, {}),
+        "keyless_calls": {"today": usage.get(samcalls.KEYLESS, {}), "last_documents_run": docs},
+        "amendment_unknown": unknown,
+        "csv": ((bulk or {}).get("stats") or {}).get("csv"),
+        "csv_ingested_at": bulk["started_at"] if bulk else None,
+        "tallies": tallies(profile_id),
+        "warnings": warnings,
+    }

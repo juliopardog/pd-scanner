@@ -56,6 +56,12 @@ opportunities = Table(
     Column("source", String(16)),           # bulk_csv | api
     Column("content_hash", String(64)),
     Column("award_amount", String(32)),    # SAM Award$; empty until an award is posted
+    # SAM AwardDate. Awarded notices keep their original Type in the CSV, so a
+    # date here means "awarded" whatever the type says (scan health, Gap 6).
+    Column("award_date", DateTime(timezone=True)),
+    # Keyless amendment watcher (Gap 2): OK | CHANGED | UNKNOWN (SAM history
+    # could not be read: never report "no change"). Null = not watched yet.
+    Column("amendment_status", String(16), index=True),
     Column("version", Integer, default=1),
     Column("alert_version", Integer, default=1),
     Column("first_seen_at", DateTime(timezone=True), default=utcnow),
@@ -320,6 +326,34 @@ health_events = Table(
 )
 
 
+# SAM.gov calls per UTC day, counted locally (scanner.samcalls). source:
+# sam_keyed (uses the API key: search, description) | sam_keyless (public
+# endpoints: detail, history, resources, download). failures = non-2xx/errors.
+api_call_counts = Table(
+    "api_call_counts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("day", String(10), index=True),          # YYYY-MM-DD (UTC)
+    Column("source", String(16)),
+    Column("kind", String(16)),
+    Column("calls", Integer, default=0),
+    Column("failures", Integer, default=0),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("day", "source", "kind", name="uq_api_call_counts"),
+)
+
+# The SAM API key's last known state (one row, name "sam_api"). Persisted so a
+# 429 or a revoked key stops keyed calls across restarts (scanner.samcalls).
+api_key_state = Table(
+    "api_key_state", metadata,
+    Column("name", String(32), primary_key=True),
+    Column("status", String(16)),                   # ok | invalid | throttled
+    Column("blocked_until", DateTime(timezone=True), nullable=True),
+    Column("http_status", Integer, nullable=True),
+    Column("detail", Text, nullable=True),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+
 def as_utc(dt: datetime | None) -> datetime | None:
     """SQLite hands datetimes back without tzinfo; everything stored is UTC."""
     if dt is None:
@@ -357,6 +391,12 @@ def ensure_schema() -> None:
                 conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
         if "pop_country" not in cols:   # intake widening (Gap 1): overseas filter
             conn.execute(text("ALTER TABLE opportunities ADD COLUMN pop_country VARCHAR(32)"))
+        ts = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
+        for name, ddl in (("award_date", ts), ("amendment_status", "VARCHAR(16)")):   # Gap 6 / Gap 2
+            if name not in cols:
+                conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_opportunities_amendment_status "
+                          "ON opportunities (amendment_status)"))
         score_cols = {c["name"] for c in inspect(conn).get_columns("scores")}
         for name, ddl in (
             ("lane", "VARCHAR(8)"),

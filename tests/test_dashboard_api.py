@@ -62,7 +62,7 @@ def seed(*rows):
 
 def test_cycle_logged_ok(monkeypatch):
     monkeypatch.setattr(ingest, "ingest_bulk", lambda: {"skipped": "extract unchanged since last run"})
-    monkeypatch.setattr(ingest, "ingest_api", lambda: {"requests": 1, "new": 3})
+    monkeypatch.setattr(ingest, "ingest_api", lambda **kw: {"requests": 1, "new": 3})
     monkeypatch.setattr(scoring, "score_all", lambda p: {"pardo-digital": {"interested": 1}})
     monkeypatch.setattr(notify, "run", lambda p, digest, dry_run: {"pardo-digital": {"webhook": {"sent": 1, "failed": 0}}})
     out = cycle.run_cycle(digest=False, trigger="test")

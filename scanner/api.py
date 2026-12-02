@@ -31,6 +31,7 @@ from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import auth as authlib
 from .bidcall import apply_annotation, apply_opportunity
+from . import samcalls
 from .config import load_profiles, settings
 from .db import (
     annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_aliases,
@@ -380,6 +381,7 @@ def _system(now: Optional[datetime] = None) -> dict:
     budget = api_budget()
     budget["last_call"] = _iso(budget["last_call"])
     bulk_stats = (last_bulk.stats or {}) if last_bulk is not None else {}
+    scan = health.scan_health(pid, now)
     return {
         "status": status,
         "problems": problems,
@@ -396,6 +398,14 @@ def _system(now: Optional[datetime] = None) -> dict:
         "sam_file_skip_reason": bulk_stats.get("reason"),
         "last_ingest_api": _run_dict(last_api),
         "api_budget": budget,
+        "sam_key": scan["sam_key"],
+        "keyed_calls": scan["keyed_calls"],
+        "keyless_calls": scan["keyless_calls"],
+        "amendment_unknown": scan["amendment_unknown"],
+        "csv": scan["csv"],
+        "csv_ingested_at": scan["csv_ingested_at"],
+        "tallies": scan["tallies"],
+        "scan_warnings": scan["warnings"],
         "digest_sent_today": digest_today is not None,
         "digest_sent_at": _iso(digest_today.finished_at) if digest_today else None,
         "next_cycle_at": _iso(next_cycle),
@@ -1154,7 +1164,10 @@ def settings_view(who: str = Depends(caller)) -> dict:
             "webhook": {"enabled": bool(webhook.get("enabled")), "configured": bool(settings.webhook_url),
                         "signed": bool(settings.webhook_secret), "min_score": webhook.get("min_score")},
             "sam_api": {"key_configured": bool(settings.sam_api_key),
-                        "daily_calls": settings.sam_api_daily_calls, "budget": budget},
+                        "daily_calls": settings.sam_api_daily_calls, "budget": budget,
+                        "key_daily_cap": settings.sam_api_key_daily_cap,
+                        "max_per_run": settings.sam_api_max_per_run,
+                        "status": samcalls.key_status()["status"]},
             "bots": sorted(set(settings.api_tokens.values())),
             "docs_public": settings.public_docs,
             "session_secret_set": bool(settings.session_secret),

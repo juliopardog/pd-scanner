@@ -76,12 +76,15 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("init")
     p = sub.add_parser("ingest"); p.add_argument("--force", action="store_true")
     p.add_argument("--file", type=Path); p.add_argument("--api", action="store_true")
-    p.add_argument("--api-days", type=int, default=1)
+    p.add_argument("--api-days", type=int, default=0, help="days back for --api (0 = today)")
+    p.add_argument("--retry-key", action="store_true",
+                   help="try the SAM API key again after SAM rejected it today (401/403)")
     p = sub.add_parser("score"); p.add_argument("--rescore", action="store_true")
     p = sub.add_parser("notify"); p.add_argument("--digest", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("run"); p.add_argument("--digest", action="store_true")
     p.add_argument("--api", action="store_true"); p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--retry-key", action="store_true", help="retry a SAM API key rejected today")
     p = sub.add_parser("top"); p.add_argument("--profile"); p.add_argument("-n", type=int, default=20)
     p.add_argument("--bucket", default="interested", choices=["interested", "maybe", "not_useful"])
     p = sub.add_parser("explain"); p.add_argument("notice_id")
@@ -109,14 +112,15 @@ def main(argv: list[str] | None = None) -> None:
     if a.cmd == "init":
         print("database ready")
     elif a.cmd == "ingest":
-        _print(ingest.ingest_api(a.api_days) if a.api else ingest.ingest_bulk(a.force, a.file))
+        _print(ingest.ingest_api(a.api_days, retry_key=a.retry_key) if a.api else ingest.ingest_bulk(a.force, a.file))
     elif a.cmd == "score":
         _print(scoring.score_all(load_profiles(), rescore=a.rescore))
     elif a.cmd == "notify":
         _print(notify.run(load_profiles(), digest=a.digest, dry_run=a.dry_run))
     elif a.cmd == "run":
         from .cycle import run_cycle
-        _print(run_cycle(digest=a.digest, use_api=a.api, dry_run=a.dry_run, trigger="cli"))
+        _print(run_cycle(digest=a.digest, use_api=a.api, dry_run=a.dry_run, trigger="cli",
+                        retry_key=a.retry_key))
     elif a.cmd == "top":
         cmd_top(a.profile, a.n, a.bucket)
     elif a.cmd == "explain":

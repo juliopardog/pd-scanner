@@ -26,7 +26,7 @@ def _plain(obj):
 
 def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
               trigger: str = "worker", echo: Callable[[str, object], None] | None = None,
-              read_documents: bool = True) -> dict:
+              read_documents: bool = True, retry_key: bool = False) -> dict:
     """Run one cycle and log it. Re-raises after logging if a step fails."""
     started = utcnow()
     out: dict = {}
@@ -41,7 +41,7 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
         step("ingest_bulk", ingest.ingest_bulk())
         if use_api:
             try:
-                step("ingest_api", ingest.ingest_api())
+                step("ingest_api", ingest.ingest_api(retry_key=retry_key))
             except Exception as e:  # API limits must never block the bulk path
                 step("ingest_api", f"error: {e}")
         profiles = load_profiles()

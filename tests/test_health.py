@@ -252,14 +252,36 @@ def test_recipients_are_the_alert_recipients():
 
 # -------------------------------------------------- digest and /system ---
 
+NO_KEY = (" SCAN INCOMPLETE: same-day keyed search skipped — key not set; "
+          "postings arrive with next CSV.")
+
+
 def test_digest_line(mails):
-    assert health.digest_line() == "System: healthy."
+    # tests run without a SAM key, so the digest says the same-day search is off
+    assert health.digest_line() == "System: healthy." + NO_KEY
     run("backup", "ok", 0.2)
-    assert health.digest_line(NOW) == "System: healthy. Last backup under an hour ago."
-    assert health.digest_line(NOW + timedelta(days=4)) == "System: healthy. Last backup 4 days ago."
+    assert health.digest_line(NOW) == "System: healthy. Last backup under an hour ago." + NO_KEY
+    assert health.digest_line(NOW + timedelta(days=4)) == "System: healthy. Last backup 4 days ago." + NO_KEY
     fail_three()
     health.sync(NOW)
     assert health.digest_line().startswith("System: 1 problem: Scans are failing.")
+
+
+def test_digest_line_shows_key_usage(mails, monkeypatch):
+    from scanner import samcalls
+    from scanner.config import settings
+    monkeypatch.setattr(settings, "sam_api_key", "test-not-a-real-key")
+    monkeypatch.setattr(settings, "sam_api_daily_calls", 8)
+    now = datetime.now(timezone.utc)
+    samcalls.CallCounter(samcalls.KEYED).record("search", now=now)
+    samcalls.record_key_response(200, now=now)
+    line = health.digest_line(now)
+    assert line.endswith("SAM key: ok, 1/8 calls today.")
+    assert "test-not-a-real-key" not in line
+    samcalls.record_key_response(401, now=now)
+    line = health.digest_line(now)
+    assert "SAM key: invalid" in line
+    assert "SCAN INCOMPLETE: same-day keyed search skipped — key invalid (HTTP 401)" in line
 
 
 def test_system_shows_health_and_backup(mails):
