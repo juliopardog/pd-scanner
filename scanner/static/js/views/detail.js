@@ -1,4 +1,4 @@
-import { get, post, put } from "../api.js";
+import { api, get, post, put } from "../api.js";
 import {
   agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
   labelBadge, mount, noteBody, noteLabel, num, parseReason, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName,
@@ -68,6 +68,43 @@ function valueCard(v) {
       ${v.note ? html`<div><span class="label">Cash to front</span> ${v.note.replace(/^Cash to front:\s*/i, "")}</div>` : ""}
       ${v.evidence && v.evidence.snippet ? html`<div class="muted">“${v.evidence.snippet}”</div>` : ""}
     </div></section>`;
+}
+
+const DL_KINDS = ["DUE", "QUESTIONS", "SITE_VISIT", "AMENDMENT_ACK", "ORAL", "OTHER"];
+const DL_SOURCE = { sam: "SAM.gov", watch: "SAM.gov (watcher)", gate: "document text", text: "document text", manual: "yours" };
+
+function leftText(iso) {
+  const ms = new Date(iso) - Date.now();
+  if (ms <= 0) return "passed";
+  const h = ms / 36e5;
+  return h >= 48 ? `in ${Math.floor(h / 24)} days` : h >= 1 ? `in ${Math.floor(h)} h` : `in ${Math.max(1, Math.floor(ms / 6e4))} min`;
+}
+
+/** Deadline ladder (Gap 7): every dated obligation, alerts at 7d / 72h / 24h / 4h on Bid notices. */
+function deadlinesCard(dl, noticeId) {
+  const head = html`<div class="section-head"><h2>Deadlines</h2><span class="label">alerts 7d · 72h · 24h · 4h when labelled Bid</span></div>`;
+  const act = (dl && dl.active) || [];
+  const hist = (dl && dl.history) || [];
+  const row = (d) => {
+    const soon = new Date(d.at) - Date.now() < 864e5 && new Date(d.at) > Date.now();
+    return html`<li style="margin:0 0 10px"><span class="label">${d.kind}</span> <strong class="${soon ? "danger" : ""}">${fmtFull(d.at)}</strong> · ${leftText(d.at)}
+      <div class="small">${d.label || ""}${d.version > 1 ? html` <span class="warn">(changed · v${d.version})</span>` : ""}
+        <span class="muted"> · ${DL_SOURCE[d.source] || d.source}${d.confidence === "LOW" ? "" : ` · ${d.confidence}`}</span>
+        ${d.confidence === "LOW" && d.note ? html` <span class="warn">${d.note}</span>` : ""}
+        ${(d.alerts || []).length ? html`<span class="muted"> · alerted ${d.alerts.map((a) => a.threshold).join(", ")}</span>` : ""}
+        ${d.source === "manual" ? html` <button class="btn ghost sm" type="button" data-dl-clear="${d.kind}" data-dl-slot="${d.slot || ""}">Clear mine</button>` : ""}</div></li>`;
+  };
+  const form = html`<details style="margin-top:10px"><summary class="small">Add or change a deadline by hand (scans never overwrite it)</summary>
+    <form class="stack small" data-dl-form="${noticeId}" style="margin-top:8px;gap:8px">
+      <label>Kind <select name="kind">${DL_KINDS.map((k) => html`<option value="${k}">${k}</option>`)}</select></label>
+      <label>When <input type="datetime-local" name="at" required></label>
+      <label>Label <input type="text" name="label" maxlength="200" placeholder="optional, e.g. Bid bond to surety"></label>
+      <div><button class="btn sm" type="submit">Save</button></div>
+    </form></details>`;
+  return html`<section class="card">${head}
+    ${act.length ? html`<ul class="small" style="list-style:none;padding:0;margin:0">${act.map(row)}</ul>` : html`<p class="muted small" style="margin:0">No deadlines found yet.</p>`}
+    ${hist.length ? html`<details style="margin-top:8px"><summary class="small">${hist.length} earlier / superseded</summary><ul class="small" style="list-style:none;padding:0;margin:6px 0 0">${hist.map((d) => html`<li class="muted"><span class="label">${d.kind} · ${d.status}</span> ${fmtFull(d.at)} · v${d.version} · ${DL_SOURCE[d.source] || d.source}${d.note ? ` · ${d.note}` : ""}</li>`)}</ul></details>` : ""}
+    ${form}</section>`;
 }
 
 /** SAM amendment / cancellation watch (Gap 2) + your hand-entered due date / amendment number. */
@@ -348,6 +385,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         ${gateCard(d.gate)}
 
+        ${deadlinesCard(d.deadlines, o.notice_id)}
+
         ${watchCard(d.watch, o.notice_id)}
 
         <section class="card"><div class="section-head"><h2>Why it scored ${Math.round(s.score)}</h2><span class="label">${s.reasons.length} rules applied</span></div>${breakdown(s)}</section>
@@ -444,6 +483,26 @@ export async function render(el, { arg, ctx, isCurrent }) {
       sb.disabled = false; sb.textContent = "Try again";
     }
   });
+
+  const dlf = el.querySelector("[data-dl-form]");
+  const dlBase = `/opportunities/${encodeURIComponent(o.notice_id)}/deadlines`;
+  const dlDone = () => { toast("Saved"); if (isCurrent()) render(el, { arg, ctx, isCurrent }); };
+  if (dlf) {
+    dlf.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const f = new FormData(dlf);
+      try {
+        await post(dlBase, { kind: f.get("kind"), at: new Date(f.get("at")).toISOString(), label: f.get("label") || null });
+        dlDone();
+      } catch (err) { toast(err.message, { error: true }); }
+    });
+  }
+  el.querySelectorAll("[data-dl-clear]").forEach((b) => b.addEventListener("click", async () => {
+    try {
+      await api(`${dlBase}/${b.dataset.dlClear}?slot=${encodeURIComponent(b.dataset.dlSlot)}`, { method: "DELETE" });
+      dlDone();
+    } catch (err) { toast(err.message, { error: true }); }
+  }));
 
   const mf = el.querySelector("[data-manual]");
   if (mf) {

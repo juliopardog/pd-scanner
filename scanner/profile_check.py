@@ -21,6 +21,7 @@ TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
     "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts", "value_ladder",
+    "deadlines",
 }
 # reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these
 GATE_CODES = {
@@ -44,6 +45,8 @@ WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "grace_days", "max_noti
 VALUE_KEYS = {"enabled", "max_spread_ratio", "office_min_awards", "office_medium_awards", "agency_min_awards",
               "predecessor_from_likely_current", "resell_lanes", "resell_tracks", "resell_note", "needed"}
 VALUE_NEEDED = {"capture", "bid", "resell"}
+DEADLINE_KEYS = {"enabled", "alert_labels", "thresholds", "date_only_time", "extract_chars", "extract"}
+DEADLINE_EXTRACT = {"ORAL", "AMENDMENT_ACK"}
 WATCH_LABELS = {"interested", "not_interested", "bid", "no_bid", "won", "lost"}
 REQUIRED = ("id", "tracks", "thresholds")
 TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
@@ -181,6 +184,8 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
         errors += _check_watch(watch)
     if profile.get("document_gate") is not None:
         errors += _check_document_gate(profile["document_gate"])
+    if profile.get("deadlines") is not None:
+        errors += _check_deadlines(profile["deadlines"])
     if profile.get("value_ladder") is not None:
         errors += _check_value_ladder(profile, profile["value_ladder"])
     if profile.get("site_visit_alerts") is not None:
@@ -554,6 +559,57 @@ def _check_site_visit_alerts(c: Any) -> tuple[list[str], list[str]]:
         errors += [f"holidays: {x}" for x in e]
         warnings += [f"holidays: {x}" for x in w]
     return errors, warnings
+
+
+def _check_deadlines(d: Any) -> list[str]:
+    """The deadline ladder block (Gap 7)."""
+    import re as _re
+    if not isinstance(d, dict):
+        return ["'deadlines' must be a mapping (enabled, alert_labels, thresholds, ...)"]
+    errors = [f"deadlines: unknown key '{k}' (known: {', '.join(sorted(DEADLINE_KEYS))})"
+              for k in d if k not in DEADLINE_KEYS]
+    if "enabled" in d and not isinstance(d["enabled"], bool):
+        errors.append("deadlines.enabled must be true or false")
+    al = d.get("alert_labels")
+    if al is not None:
+        if not isinstance(al, list) or not al or not all(isinstance(x, str) for x in al):
+            errors.append("deadlines.alert_labels must be a non-empty list of labels, e.g. [bid]")
+        elif [x for x in al if x not in WATCH_LABELS]:
+            errors.append(f"deadlines.alert_labels: unknown label(s) {[x for x in al if x not in WATCH_LABELS]} "
+                          f"(labels: {', '.join(sorted(WATCH_LABELS))})")
+    th = d.get("thresholds")
+    if th is not None:
+        from .deadlines import parse_threshold
+        if not isinstance(th, list) or not th:
+            errors.append("deadlines.thresholds must be a non-empty list, e.g. [7d, 72h, 24h, 4h]")
+        else:
+            seen = set()
+            for t in th:
+                try:
+                    td = parse_threshold(t)
+                except ValueError as e:
+                    errors.append(f"deadlines.thresholds: {e}")
+                    continue
+                if td in seen:
+                    errors.append(f"deadlines.thresholds: {t!r} repeats another threshold")
+                seen.add(td)
+    t = d.get("date_only_time")
+    if t is not None and not (isinstance(t, str) and _re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t)):
+        errors.append(f"deadlines.date_only_time must be \"HH:MM\" (24-hour, quoted), got {t!r}")
+    n = d.get("extract_chars")
+    if n is not None and (not isinstance(n, int) or isinstance(n, bool) or not 20 <= n <= 2000):
+        errors.append("deadlines.extract_chars must be a whole number 20-2000")
+    ex = d.get("extract")
+    if ex is not None:
+        if not isinstance(ex, dict):
+            errors.append("deadlines.extract must be a mapping of ORAL / AMENDMENT_ACK -> regex")
+        else:
+            for k, rx in ex.items():
+                if k not in DEADLINE_EXTRACT:
+                    errors.append(f"deadlines.extract: unknown kind '{k}' (known: ORAL, AMENDMENT_ACK)")
+                else:
+                    errors += _rx(f"deadlines.extract.{k}", rx)
+    return errors
 
 
 def _check_value_ladder(profile: dict, v: Any) -> list[str]:
