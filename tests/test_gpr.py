@@ -401,6 +401,14 @@ def test_silent_when_nothing_new_and_no_mandatory_prebid(outbox):
     assert len(outbox["email"]) == n
 
 
+def test_new_match_with_missed_mandatory_prebid_says_so(outbox):
+    rows = [r for r in listing_rows() if r["esourceNumber"] == FIELD_HOUSE]
+    run(FakeSite(rows=rows), at(2026, 11, 18))         # conference was Nov 17
+    text = outbox["email"][0]["text"]
+    assert "!! MANDATORY pre-bid was already held Tue Nov 17, 2026 10:00 AM ET" in text
+    assert outbox["webhook"][0]["conference"]["passed"] is True
+
+
 def test_optional_conference_is_lower_tier_and_never_alone(outbox):
     rows = [r for r in listing_rows() if r["esourceNumber"] == MILK]
     site = FakeSite(rows=rows)

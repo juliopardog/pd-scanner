@@ -146,7 +146,8 @@ def detail_targets(conn, sync: dict, cfg: dict, now: datetime) -> list[dict]:
             reason = "new" if e["esource_number"] in sync["new"] else "changed"
         elif e["detail_fetched_at"] is None or e["detail_error"]:
             reason = "missing"
-        elif cfg.get("refetch_tracked", True) and e["surfaced_at"] is not None:
+        elif (cfg.get("refetch_tracked", True) and e["surfaced_at"] is not None
+              and (e["closing_at"] is None or e["closing_at"] >= now - timedelta(days=1))):
             reason = "tracked"
         elif (cfg.get("refetch_tracked", True) and e["conference_at"] is not None
               and e["conference_at"] >= now - timedelta(days=1) and not e["excluded_by"]):
@@ -370,7 +371,7 @@ def prebids(conn, cfg: dict, now: datetime) -> dict[str, list[dict]]:
         e["window_end"] = end.isoformat()
         (out["mandatory"] if e.get("conference_mandatory") else out["optional"]).append(e)
     for k in out:
-        out[k].sort(key=lambda e: (e["conference_at"], -int(e.get("fit") or 0)))
+        out[k].sort(key=lambda e: (-int(e.get("fit") or 0), e["conference_at"]))   # fit first, then soonest
     return out
 
 
@@ -401,6 +402,8 @@ def build_report(conn, cfg: dict, now: datetime) -> dict:
     optional = [("prebid_optional", e) for e in pb["optional"] if e["esource_number"] not in listed]
     if not (cfg.get("prebid_alert") or {}).get("optional_conferences", True):
         optional = []
+    for _, e in items + optional:
+        e["conference_passed"] = bool(e.get("conference_at") and e["conference_at"] < now)
     return {"items": items, "optional": optional, "day": _day(now),
             "window_end": (pb["mandatory"] or pb["optional"] or [{}])[0].get("window_end")
             or business_days.window_end(now.astimezone(_tz()).date(),
@@ -447,7 +450,8 @@ def item_payload(kind: str, e: dict, profile_id: str) -> dict:
         "closing_at": e["closing_at"].isoformat() if e.get("closing_at") else None,
         "closing_gpr": e.get("closing_str"),
         "close_discrepancy": e.get("close_discrepancy"),
-        "conference": {**conf, "business_days_until": e.get("business_days_until")} if conf else None,
+        "conference": {**conf, "business_days_until": e.get("business_days_until"),
+                       "passed": e.get("conference_passed")} if conf else None,
         "fit": bool(e.get("fit")),
         "fit_reasons": e.get("fit_reasons") or [],
         "excluded_by": e.get("excluded_by"),
@@ -466,7 +470,10 @@ def _item_text(kind: str, e: dict) -> str:
              f"    {e.get('agency_name') or '?'} ({e.get('government_type') or '?'}) · "
              f"{e.get('category_type') or 'category ?'} · {'FIT' if e.get('fit') else 'not a fit match'}"]
     if kind in ("prebid", "prebid_optional") or (conf and kind == "new"):
-        if conf:
+        if conf and kind == "new" and e.get("conference_passed") and conf.get("mandatory"):
+            lines.append(f"    !! MANDATORY pre-bid was already held {gpr.fmt_et(e.get('conference_at'))}: "
+                         "you likely cannot bid unless the buyer schedules another one")
+        elif conf:
             lines.append(f"    Conference: {conf.get('attendance') or '?'} · {gpr.fmt_et(e.get('conference_at'))}"
                          + (f" ({_bd_text(e)})" if e.get("business_days_until") is not None else ""))
             venue = ", ".join(x for x in (conf.get("location"), conf.get("address")) if x)

@@ -304,6 +304,15 @@ gpr:
       - '\broof(ing)?\b'
       - '\bfood\b|\bmeat\b|uniforms?|\bfuel\b|janitorial supplies'
       - '\bdredg'
+      - '\bdining\b|catering|sushi|concession'
+      - pine straw
+      - '\bconcrete\b'
+      - 'water distribution|lift station|pump station|water pollution|water treatment'
+      - 'air conditioning|\bboilers?\b'
+      - 'electric(al)? (system|service|distribution|substation)'
+      - '\btraffic signal|\bsidewalk|streetscape|\bbridge\b|culvert|\bgreenway|street trail|river trail|multi-?use trail|trails? (plan|project|construction|extension)|street reconstruction|\bbus loop'
+      - 'automotive|body repair|\bcollision\b'
+      - 'transportation plan'
     jev:                     # optional second opinion (needs JEV_API_KEY)
       enabled: true
       promote_at: 75         # Jev fit >= this makes an event fit even without keywords
