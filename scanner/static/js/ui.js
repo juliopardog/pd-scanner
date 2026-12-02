@@ -87,7 +87,9 @@ export function due(deadline, { long = false } = {}) {
 }
 
 // ---------------------------------------------------------- vocabulary ---
-export const TRACKS = { cloud_it: "Cloud & IT", flooring: "Commercial Flooring" };
+export const TRACKS = {
+  cloud_it: "Cloud & IT", flooring: "Commercial Flooring", resell_supply: "Supply & Resell", drone: "Drone / UAS",
+};
 export const trackName = (t) => TRACKS[t] || (t ? t.replace(/_/g, " ") : "—");
 export const LABELS = {
   interested: "Interested", bid: "Bid", won: "Won", lost: "Lost", no_bid: "No-bid", not_interested: "Not interested",
@@ -97,11 +99,13 @@ export const REJECT = {
   cancelled: "cancelled", deadline_passed: "deadline passed", deadline_too_close: "deadline too close to bid",
   not_relevant: "not relevant to your tracks", geography: "outside your target states",
   duplicate: "older duplicate of the same solicitation", no_tracks: "no tracks configured",
-  jev: "Jev: not Pardo's work",
+  jev: "Jev: not Pardo's work", overseas: "work is outside the US",
+  out_of_capability: "outside your capability (title)", not_flooring: "flooring is not the main work",
 };
 export const BASIS = {
   pop: "from the notice's place of performance",
   text: "named in the notice text (place of performance left blank)",
+  zip: "from a ZIP code (place of performance or description)",
   office: "guessed from the contracting office's state, not confirmed",
   remote: "remote / nationwide work",
   unknown: "not stated in the notice",
@@ -139,6 +143,21 @@ export function setAsideBadge(code) {
   return html`<span class="badge">${code}</span>`;
 }
 export const labelBadge = (l) => (l ? html`<span class="badge label-${l}">${LABELS[l] || l}</span>` : "");
+// Intake widening (Gap 1): lane, capture lead ("not a bid yet") and review flags.
+export const LANES = {
+  A: "Flooring & finishes", "A*": "Construction NAICS, flooring dominant", "A+": "Construction notice, flooring title",
+  B: "IT / software / cloud", C: "Supply / resell", D: "Drone / UAS",
+};
+export const FLAGS = {
+  NO_SET_ASIDE: "No set-aside: competing with large businesses", CERTIFICATION: "Set-aside you are not certified for",
+  LARGE_VEHICLE: "Large vehicle (GWAC/IDIQ/enterprise)", INCUMBENT_FOLLOW_ON: "Follow-on (II, III…): incumbent likely",
+  SPECIAL_PROGRAM: "Special program (CSO/OTA/prototype), not a FAR quote", SIZE: "May be large",
+  OUT_OF_CAPABILITY: "Title suggests work outside your capability", CLEARANCE: "Security clearance",
+  DEADLINE: "Very short deadline", JEV_LOW_FIT: "Jev doubts the fit",
+};
+export const laneBadge = (l) => (l ? html`<span class="badge lane" title="Lane ${l}: ${LANES[l] || ""}">Lane ${l}</span>` : "");
+export const captureBadge = (p) => (p === "capture" ? html`<span class="badge warnb" title="Sources Sought / Presolicitation: a capture lead, not a bid yet">Capture lead</span>` : "");
+export const flagBadges = (flags) => (flags || []).map((f) => html`<span class="badge muted" title="${FLAGS[f] || f}">⚑ ${f.replace(/_/g, " ").toLowerCase()}</span>`).join(" ");
 export const bucketBadge = (b) => html`<span class="badge bucket-${b}">${b === "not_useful" ? "not useful" : b}</span>`;
 
 export function agency(o) {

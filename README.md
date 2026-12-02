@@ -47,9 +47,17 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
 - **Profiles** (`config/profiles/*.yaml`): one per business or scouting target. Every
   profile is scored independently against the same data. Adding a second business
   line, a teaming partner or a client is a new YAML file, not new code.
-- **Tracks** within a profile: business lines (`cloud_it`, `flooring`) with their
-  own NAICS, PSC, keywords and remote rules. A notice is scored against every track
-  and the best one wins.
+- **Tracks** within a profile: business lines (`cloud_it`, `flooring`, `resell_supply`,
+  `drone`) with their own NAICS, PSC, keywords and remote rules. A notice is scored
+  against every track and the best one wins.
+- **Lanes and capture leads** (`intake:` in the profile): each match is routed to a lane
+  (A flooring, A*/A+ construction notices where flooring must dominate, B IT/software
+  with remote OK, C supply/resell shipped anywhere, D drone/UAS on the East Coast) by a
+  NAICS plan. Unrestricted (no set-aside) notices are kept for tracks with
+  `no_set_aside: true`. Sources Sought / Presolicitation notices are `pursuit: capture`
+  ("not a bid yet"), even under a set-aside you are not certified for (flag
+  `CERTIFICATION`). Review flags (`NO_SET_ASIDE`, `LARGE_VEHICLE`,
+  `INCUMBENT_FOLLOW_ON`, `SPECIAL_PROGRAM`, `SIZE`, `DEADLINE`, ...) never reject.
 - **Attachments:** about a third of notices have a one-line or empty description and
   put the real scope in attached files. Each cycle, after scoring, the scanner reads
   the attachments of up to 60 promising notices (current matches, plus "not relevant"
@@ -119,8 +127,11 @@ status checks* on GitHub so a red build can't be merged.
 ## Scoring (what "useful" means)
 
 Hard filters reject first, and the rule name is recorded in `rejected_by`:
-`set_aside`, `notice_type`, `deadline_passed`, `deadline_too_close`,
-`not_relevant` (track relevance below `min_relevance`), `geography`, `duplicate`.
+`set_aside`, `notice_type`, `overseas`, `deadline_passed`, `deadline_too_close`,
+`not_relevant` (track relevance below `min_relevance`), `not_flooring` (lanes A*/A+),
+`geography`, `out_of_capability` (title patterns, bids only), `duplicate`. Lanes marked
+`never_no_bid` (B, C) only reject on certification, expired deadline, overseas,
+clearance (or geography / relevance); a short deadline or a Jev doubt becomes a flag.
 
 Score = **relevance** (NAICS + PSC + keywords, title counts 2×, minus negatives) +
 **context** (set-aside bonus + notice type + state bonus − tight deadline), clamped

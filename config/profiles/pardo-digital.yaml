@@ -162,6 +162,7 @@ tracks:
       ts/sci: 15
       aircraft: 15
       pyxis: 25            # pharmacy dispensing cabinets, not IT work
+      st. cloud: 20        # St. Cloud, MN (VA medical center), not cloud work
 
   flooring:
     label: Commercial Flooring

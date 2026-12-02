@@ -36,6 +36,7 @@ from .db import (
     as_utc, document_checks, engine, feedback, jev_assessments, notice_documents, opportunities,
     scores, utcnow,
 )
+from .scoring import rescue_worthy
 
 PRICE_PER_M_INPUT = 0.042            # USD, TypeSafe list price; output tokens are free
 MAX_PER_CYCLE = 150
@@ -205,7 +206,8 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
     # keywords miss. Re-asked when the notice changes or its documents are read.
     with engine.connect() as conn:
         rest = conn.execute(
-            select(scores.c.notice_id, scores.c.profile_id, opportunities.c.version)
+            select(scores.c.notice_id, scores.c.profile_id, opportunities.c.version,
+                   scores.c.rejected_by, opportunities.c.set_aside_code)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(active)),
                    or_(scores.c.rejected_by.is_(None),
@@ -216,6 +218,8 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
     for r in rest:
         if r.notice_id in seen:
             continue
+        if r.rejected_by is not None and not rescue_worthy(r.set_aside_code, profiles[r.profile_id]):
+            continue                      # unrestricted/uncertified rejects: only kept ones are asked
         seen.add(r.notice_id)
         prev = done.get(r.notice_id)
         chk = checks.get(r.notice_id)

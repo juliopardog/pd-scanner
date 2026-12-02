@@ -231,6 +231,7 @@ SUMMARY_COLS = [
     opportunities.c.link, opportunities.c.version, opportunities.c.updated_at,
     scores.c.score, scores.c.bucket, scores.c.track, scores.c.resolved_state,
     scores.c.location_basis, scores.c.reasons, scores.c.rejected_by,
+    scores.c.lane, scores.c.pursuit, scores.c.flags, scores.c.location_confidence, scores.c.location_note,
 ]
 EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportunities.c.set_aside]
 
@@ -678,6 +679,9 @@ def list_opportunities(
     profile: Optional[str] = None,
     bucket: Optional[list[Literal["interested", "maybe", "not_useful"]]] = Query(default=None),
     track: Optional[str] = None,
+    lane: Optional[list[str]] = Query(default=None, description="lanes, e.g. B or A* (profile intake.lanes)"),
+    pursuit: Optional[Literal["bid", "capture"]] = Query(
+        default=None, description="capture = Sources Sought/Presolicitation leads (not a bid yet)"),
     state: Optional[str] = None,
     min_score: float = 0,
     q: Optional[str] = Query(default=None, description="text search in title/description"),
@@ -705,6 +709,10 @@ def list_opportunities(
     conds = [scores.c.profile_id == pid, scores.c.bucket.in_(buckets), scores.c.score >= min_score]
     if track:
         conds.append(scores.c.track == track)
+    if lane:
+        conds.append(scores.c.lane.in_(lane))
+    if pursuit:
+        conds.append(scores.c.pursuit == pursuit)
     if state:
         conds.append(scores.c.resolved_state == state.upper())
     if q:
@@ -1061,6 +1069,7 @@ def stats(profile: Optional[str] = None, who: str = Depends(caller)) -> dict:
             return {str(k): v for k, v in conn.execute(
                 select(col, func.count()).where(scores.c.profile_id == pid).group_by(col)).all()}
         return {"profile": pid, "by_bucket": group(scores.c.bucket), "by_track": group(scores.c.track),
+                "by_lane": group(scores.c.lane), "by_pursuit": group(scores.c.pursuit),
                 "by_state": group(scores.c.resolved_state), "rejected_by": group(scores.c.rejected_by),
                 "feedback": {str(k): v for k, v in conn.execute(
                     select(feedback.c.label, func.count()).where(feedback.c.profile_id == pid)

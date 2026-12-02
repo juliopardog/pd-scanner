@@ -164,6 +164,14 @@ def _set_aside_status(code: str | None, profile: dict) -> str:
     return "uncertified" if code.upper() in uncertified else "untargeted"
 
 
+def rescue_worthy(code, profile: dict) -> bool:
+    """A rejected notice is worth reading attachments / asking Jev about only when
+    its set-aside is one you are certified for. Unrestricted and uncertified
+    notices (tens of thousands since the intake widening) count only when the
+    rules already kept them."""
+    return _set_aside_status(normalize_set_aside(code), profile) == "eligible"
+
+
 def _lane_family(intake: dict, track_id: str) -> list[str]:
     return [lid for lid, cfg in (intake.get("lanes") or {}).items()
             if isinstance(cfg, dict) and cfg.get("track") == track_id]
