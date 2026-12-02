@@ -1,7 +1,19 @@
 """Work out where a notice's work happens.
 
 ≈54% of veteran set-aside notices leave place-of-performance blank, so we fall
-back to the title/description text, then (weakly) the contracting office.
+back, in order, to:
+
+1. the place-of-performance ZIP (basis ``zip``, HIGH confidence),
+2. state names / "City, GA 30303" / known bases in the title and description
+   (basis ``text``, MEDIUM: "inferred from description"),
+3. a ZIP written in the description ("Zip Code: 30303") mapped by ZIP3 range
+   (basis ``zip``, MEDIUM),
+4. the contracting office's state (basis ``office``, LOW: "contracting office,
+   verify").
+
+Every answer records its basis, a confidence and a plain-English note so the
+dashboard can say how sure the location is. A place-of-performance country
+other than the US is reported as ``overseas``.
 """
 from __future__ import annotations
 
@@ -58,6 +70,15 @@ REMOTE_RX = re.compile(
     re.I,
 )
 
+# ZIP3 prefix ranges -> state (inclusive). The profile can override this under
+# geography.zip3; these are the target-region defaults.
+DEFAULT_ZIP3 = {
+    "GA": [[300, 319], [398, 399]], "SC": [[290, 299]], "FL": [[320, 349]],
+    "TN": [[370, 385]], "AL": [[350, 369]], "NC": [[270, 289]], "MS": [[386, 397]],
+}
+_TEXT_ZIP_RX = re.compile(r"\bzip(?:\s*code)?\s*[:#]?\s*(\d{5})(?:-\d{4})?\b", re.I)
+US_COUNTRIES = {"US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA"}
+
 # Words that make "Washington"/"Georgia" etc. false positives.
 _FALSE_POSITIVE_RX = re.compile(r"\b(george washington|washington,? d\.?c\.?|georgia tech)\b", re.I)
 
@@ -81,20 +102,50 @@ def states_in_text(text: str) -> list[str]:
     return seen
 
 
-def resolve(opp: dict, targets: set[str]) -> dict:
-    """Return {state, basis, remote, mentioned} for one notice."""
+def state_for_zip(zip_code: str | None, zip3: dict | None = None) -> str | None:
+    """State for a ZIP by its first three digits (None if not in the table)."""
+    digits = re.sub(r"\D", "", str(zip_code or ""))[:5]
+    if len(digits) < 3:
+        return None
+    z = int(digits[:3])
+    for state, ranges in (zip3 if zip3 is not None else DEFAULT_ZIP3).items():
+        for lo, hi in ranges:
+            if int(lo) <= z <= int(hi):
+                return str(state).upper()
+    return None
+
+
+def is_overseas(opp: dict) -> bool:
+    """Place of performance is in another country (blank = not overseas)."""
+    country = (opp.get("pop_country") or "").strip().upper()
+    return bool(country) and country not in US_COUNTRIES
+
+
+def resolve(opp: dict, targets: set[str], zip3: dict | None = None) -> dict:
+    """Return {state, basis, confidence, note, remote, mentioned, overseas} for one notice."""
     text = f"{opp.get('title') or ''}\n{opp.get('description') or ''}"
     remote = bool(REMOTE_RX.search(text))
+    overseas = is_overseas(opp)
+
+    def out(state, basis, confidence, note, mentioned):
+        return {"state": state, "basis": basis, "confidence": confidence, "note": note,
+                "remote": remote, "mentioned": mentioned, "overseas": overseas}
+
     pop = opp.get("pop_state")
     if pop in STATES:
-        return {"state": pop, "basis": "pop", "remote": remote, "mentioned": [pop]}
+        return out(pop, "pop", "HIGH", "place of performance", [pop])
+    z = state_for_zip(opp.get("pop_zip"), zip3)
+    if z:
+        return out(z, "zip", "HIGH", f"place-of-performance ZIP {opp.get('pop_zip')}", [z])
     mentioned = states_in_text(text)
     hit = next((s for s in mentioned if s in targets), None)
-    if hit:
-        return {"state": hit, "basis": "text", "remote": remote, "mentioned": mentioned}
-    if mentioned:
-        return {"state": mentioned[0], "basis": "text", "remote": remote, "mentioned": mentioned}
+    if hit or mentioned:
+        return out(hit or mentioned[0], "text", "MEDIUM", "inferred from description", mentioned)
+    for m in _TEXT_ZIP_RX.finditer(text):
+        z = state_for_zip(m.group(1), zip3)
+        if z:
+            return out(z, "zip", "MEDIUM", f"inferred from ZIP {m.group(1)} in description", [z])
     office = opp.get("office_state")
     if office in STATES:
-        return {"state": office, "basis": "office", "remote": remote, "mentioned": []}
-    return {"state": None, "basis": "unknown", "remote": remote, "mentioned": []}
+        return out(office, "office", "LOW", "contracting office, verify", [])
+    return out(None, "unknown", None, "not stated", [])

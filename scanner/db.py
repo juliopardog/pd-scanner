@@ -45,6 +45,7 @@ opportunities = Table(
     Column("pop_city", String(128)),
     Column("pop_state", String(8), index=True),
     Column("pop_zip", String(16)),
+    Column("pop_country", String(32)),       # PopCountry (USA, JPN ...); blank = not stated
     Column("office_state", String(8)),
     Column("active", String(8)),
     Column("contact_name", String(255)),
@@ -85,6 +86,15 @@ scores = Table(
     Column("notice_version", Integer),
     Column("profile_hash", String(64)),
     Column("scored_at", DateTime(timezone=True), default=utcnow),
+    # Intake widening (Gap 1). lane: A | A* | A+ | B | C | D (profile intake.lanes).
+    # pursuit: bid | capture (Sources Sought / Presolicitation = "not a bid yet").
+    # flags: review flags, e.g. ["NO_SET_ASIDE", "CERTIFICATION", "LARGE_VEHICLE"].
+    # location_confidence: HIGH | MEDIUM | LOW; location_note: how the state was found.
+    Column("lane", String(8), index=True),
+    Column("pursuit", String(16), index=True),
+    Column("flags", JSON),
+    Column("location_confidence", String(8)),
+    Column("location_note", String(128)),
     UniqueConstraint("notice_id", "profile_id", name="uq_score"),
 )
 
@@ -345,6 +355,20 @@ def ensure_schema() -> None:
         ):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
+        if "pop_country" not in cols:   # intake widening (Gap 1): overseas filter
+            conn.execute(text("ALTER TABLE opportunities ADD COLUMN pop_country VARCHAR(32)"))
+        score_cols = {c["name"] for c in inspect(conn).get_columns("scores")}
+        for name, ddl in (
+            ("lane", "VARCHAR(8)"),
+            ("pursuit", "VARCHAR(16)"),
+            ("flags", "JSON"),
+            ("location_confidence", "VARCHAR(8)"),
+            ("location_note", "VARCHAR(128)"),
+        ):
+            if name not in score_cols:
+                conn.execute(text(f"ALTER TABLE scores ADD COLUMN {name} {ddl}"))
+        for name in ("lane", "pursuit"):
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_scores_{name} ON scores ({name})"))
         conn.execute(text(
             "UPDATE opportunities SET sam_notice_id = notice_id "
             "WHERE sam_notice_id IS NULL OR sam_notice_id = ''"))

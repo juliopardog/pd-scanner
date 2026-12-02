@@ -174,9 +174,10 @@ def it_answer(it_remote):
 
 
 def it_notice(nid, state="KS"):
-    return notice(nid, title="Cloud Software as a Service Platform Subscription", naics="541511",
+    # no remote/cloud/software words: lane B's remote rule alone would pass those
+    return notice(nid, title="IT Help Desk and Desktop Support Services", naics="541511",
                   psc="DA01", set_aside_code="SBA", pop_state=state, pop_city="Topeka", office_state=state,
-                  description="Cloud software as a service platform with help desk support. " * 5)
+                  description="Help desk and desktop support for agency staff at the Topeka office. " * 5)
 
 
 def bucket_of(nid):

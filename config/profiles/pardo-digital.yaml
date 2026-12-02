@@ -20,6 +20,11 @@ set_asides:
   VSS: 15       # VA veteran-owned sole source
   SBA: 5        # Total small business set-aside
   SBP: 3        # Partial small business set-aside
+  # No set-aside / unrestricted (SAM code NONE, blank or null). Only tracks with
+  # `no_set_aside: true` accept these; the reasons say "No set-aside:
+  # competing with large businesses". Set-asides you are NOT certified for are
+  # listed under intake.uncertified_set_asides.
+  NONE: 0
 
 notice_types:   # matched against the notice's ORIGINAL (base) type
   Solicitation: 5
@@ -83,6 +88,17 @@ geography:
     NC: 5
     TN: 5
     MS: 5
+  # Place-of-performance fallback when the state is blank: ZIP3 prefix ranges
+  # (inclusive) for the place-of-performance ZIP or a "Zip Code: 30303" in the
+  # description. The contracting office's state is the last resort (LOW).
+  zip3:
+    GA: [[300, 319], [398, 399]]
+    SC: [[290, 299]]
+    FL: [[320, 349]]
+    TN: [[370, 385]]
+    AL: [[350, 369]]
+    NC: [[270, 289]]
+    MS: [[386, 397]]
   # When place of performance is blank (≈54% of SAM.gov notices), the scanner
   # looks for these states/cities/bases in the title and description.
   # Tracks with remote_ok: true are allowed even if the location is elsewhere
@@ -93,6 +109,7 @@ tracks:
   cloud_it:
     label: Cloud & IT
     remote_ok: true
+    no_set_aside: true     # unrestricted IT/software notices are real targets (lane B)
     naics:                 # exact 6-digit match: points; 4-digit prefix: half
       "541511": 25
       "541512": 25
@@ -149,10 +166,14 @@ tracks:
   flooring:
     label: Commercial Flooring
     remote_ok: false
+    no_set_aside: false    # flooring bids only with a set-aside (set true to widen)
     naics:
       "238330": 30         # flooring contractors
+      "238320": 10         # painting & wall covering (lane A; needs a keyword too)
       "236220": 8          # commercial building construction (flooring often inside)
       "238390": 8          # other building finishing
+      "238990": 5          # other specialty trades (lane A*: flooring must dominate)
+      "561210": 5          # facilities support (lane A*: flooring must dominate)
       "561720": 3          # janitorial (floor care sometimes bundled)
     psc_prefixes:
       "Z1": 6              # maintenance/repair of buildings
@@ -183,6 +204,192 @@ tracks:
       pavement: 10
       roofing: 10
       hvac: 8
+
+  # Delivery-only goods: computers, servers, printers, licenses, flooring
+  # materials. Resell with a distributor quote; competes with large businesses
+  # when unrestricted, so it is never auto-no-bid (see intake.lanes.C).
+  resell_supply:
+    label: Supply & Resell
+    remote_ok: true        # delivery: the buyer's state does not pin the work
+    no_set_aside: true
+    naics:
+      "334111": 20         # electronic computer manufacturing
+      "423430": 20         # computer & software merchant wholesalers
+      "423220": 15         # home furnishing wholesalers (carpet, floor coverings)
+    psc_prefixes:
+      "7220": 12           # floor coverings
+      "70": 12             # IT equipment, software, supplies (legacy FSC)
+      "7A": 10             # IT end-user hardware/software (2020 IT PSCs)
+      "7B": 10
+      "7E": 8
+      "7F": 8
+      "7G": 8
+      "7H": 8
+      "7J": 8
+      "7K": 8
+    keywords:
+      laptop: 10
+      laptops: 10
+      computer: 6
+      computers: 6
+      desktop: 8
+      desktops: 8
+      monitors: 4
+      workstation: 6
+      workstations: 6
+      tablet: 5
+      tablets: 5
+      server: 6
+      servers: 6
+      printer: 6
+      printers: 6
+      toner: 4
+      hardware: 5
+      software license: 10
+      software licenses: 10
+      licenses: 6
+      license renewal: 8
+      subscription: 5
+      brand name: 6
+      dell: 8
+      lenovo: 8
+      cisco: 6
+      webex: 10
+      microsoft: 5
+      adobe: 6
+      bitwarden: 10
+      vmware: 6
+      carpet tile: 8
+      floor covering: 8
+    negative_keywords:
+      dental: 25
+      x-ray: 20
+      medical equipment: 20
+      laboratory equipment: 15
+      ammunition: 25
+      aircraft: 15
+      vehicle: 10
+      desktop support: 20  # services, not goods to resell (lane B scores those)
+      help desk: 15
+      technical support: 10
+
+  # Drone / UAS work (lane D: East Coast states). Needs a drone word in the
+  # title (intake.lanes.D.title_regex); any NAICS.
+  drone:
+    label: Drone / UAS
+    remote_ok: false
+    no_set_aside: true
+    keywords:
+      drone: 15
+      drones: 15
+      uas: 15
+      suas: 15
+      uav: 15
+      unmanned aircraft: 15
+      unmanned aerial: 15
+      counter-uas: 15
+      c-uas: 15
+
+# ---- Intake: lanes, capture notices, review flags (Gap 1) -------------------
+# Which notices are kept and how they are routed, on top of the tracks above.
+intake:
+  # Set-asides you are NOT certified for. Bids under them are rejected; a
+  # Sources Sought / Presolicitation under them is kept as a capture lead with
+  # the CERTIFICATION flag (teaming angle?), never above "maybe".
+  uncertified_set_asides: [8A, 8AN, HZC, HZS, WOSB, WOSBSS, EDWOSB, EDWOSBSS, IEE, ISBEE, BICiv, VSBCiv]
+  # Notice types that are capture leads, not bids yet ("pursuit: capture").
+  capture_types: [Sources Sought, Presolicitation]
+
+  # Lanes. Every track maps to a lane family; the NAICS plan below picks the
+  # exact lane. geography: onsite = target states only; remote = IT that can be
+  # remote; delivery = goods shipped anywhere (when the title says so);
+  # states = the lane's own state list (or no stated place).
+  # never_no_bid: only certification, expired deadline, overseas or clearance
+  # reject; other problems become review flags and the notice stays "maybe".
+  lanes:
+    A:
+      label: Flooring & finishes (on-site)
+      track: flooring
+      geography: onsite
+    "A*":
+      label: Construction/facility NAICS, flooring must dominate
+      track: flooring
+      geography: onsite
+      flooring_dominant: true
+    "A+":
+      label: Any construction notice with a flooring title
+      track: flooring
+      geography: onsite
+      flooring_dominant: true
+    B:
+      label: IT / software / cloud (remote OK)
+      track: cloud_it
+      geography: remote
+      never_no_bid: true
+      remote_regex: '\b(remote|remotely|virtual|telework|off-site|offsite|cloud|saas|software|license|subscription)\b'
+    C:
+      label: Supply / resell (delivery only)
+      track: resell_supply
+      geography: delivery
+      never_no_bid: true
+      delivery_regex: '\b(laptops?|computers?|desktops?|monitors?|workstations?|tablets?|servers?|printers?|equipment|hardware|supplies|brand name|carpet|flooring|floor covering|tile|vinyl)\b'
+    D:
+      label: Drone / UAS (East Coast)
+      track: drone
+      geography: states
+      states: [ME, NH, VT, MA, RI, CT, NY, NJ, PA, DE, MD, DC, VA, WV, NC, SC, GA, FL]
+      title_regex: '\b(drones?|uas|suas|uav|unmanned aircraft|unmanned aerial|counter-uas|c-uas)\b'
+
+  # NAICS plan: code -> lane. A* = construction/facility NAICS (kept only when
+  # flooring dominates). Any other NAICS still scores by keywords (an SDVOSB
+  # notice is never dropped on NAICS alone).
+  naics_lanes:
+    "541512": B
+    "541519": B
+    "541513": B
+    "541511": B
+    "518210": B
+    "611420": B
+    "238330": A
+    "238320": A
+    "236220": "A*"
+    "238390": "A*"
+    "238990": "A*"
+    "561210": "A*"
+    "334111": C
+    "423430": C
+    "423220": C
+  # Deliberately outside the plan: never routed to a lane by NAICS, and a
+  # no-set-aside notice with one of these is rejected.
+  excluded_naics: ["238210", "334310", "513210", "611430"]
+
+  # Flooring-dominant rule for lanes A* and A+ (and any construction NAICS
+  # "23..." or PSC Y/Z that lands on the flooring track): the title matches
+  # title_regex, OR the description matches it at least min_description_matches
+  # times AND the title has none of exclude_title_regex. Else: not_flooring.
+  flooring_rule:
+    title_regex: '\b(floor|flooring|carpet|lvp|lvt|vinyl plank|vct|resilient|terrazzo|epoxy floor|tile)\b'
+    exclude_title_regex: '(renovat|construct|expand|matoc|macc|joc|job order|design[- ]build|hvac|roof)'
+    min_description_matches: 3
+    construction_naics_prefixes: ["23"]
+    construction_psc_prefixes: ["Y", "Z"]
+
+  # Title signals flagged for review (never a reject).
+  review_flags:
+    LARGE_VEHICLE: '\b(gwac|on-ramp|enterprise|consolidated|recompete|idiq|indefinite delivery)\b'
+    INCUMBENT_FOLLOW_ON: '\b(ii|iii|iv|vi|vii|viii|ix)\b'
+    SPECIAL_PROGRAM: '\b(call for solutions|commercial solutions opening|cso|other transaction|ota|prototype)\b'
+
+  # Out-of-capability title patterns: reject a bid, flag a capture lead. On
+  # never_no_bid lanes (B, C) only `clearance` rejects; the rest are flags.
+  out_of_capability:
+    hvac_mechanical: '\b(hvac|mechanical|chillers?|boilers?|air handl\w*)\b'
+    major_electrical: '\b(switchgear|transformers?|generators?|high[- ]voltage|medium[- ]voltage)\b'
+    plumbing_fire_sewer: '\b(plumbing|fire sprinklers?|sprinkler systems?|sewer)\b'
+    heavy_civil: '\b(roofing|re-?roof|paving|runways?|bridges?|dredg\w*|earthwork)\b'
+    clearance: '(ts/sci|top secret|secret clearance|security clearance)'
+    multiple_award_vehicle: '\b(matoc|satoc|macc|design[- ]build|joc|job order contract|multiple[- ]award)\b'
+    whole_building: '(whole[- ]building|new construction|renovat\w* (of )?(the )?building|building renovation)'
 
 # ---- Buckets & alerts --------------------------------------------------------
 thresholds:
