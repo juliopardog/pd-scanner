@@ -118,7 +118,17 @@ def payload(row: dict, profile_id: str) -> dict:
         "reasons": row["reasons"],
         "sam_link": row["link"],
         "api_link": f"{settings.public_base_url}/opportunities/{row['notice_id']}?profile={profile_id}",
+        # solicitation-document gate (Gap 4): PASS/REVIEW/FAIL, site visit, magnitude, labor standards
+        "gate": _gate(row["notice_id"]),
     }
+
+
+def _gate(notice_id: str) -> dict | None:
+    try:
+        from . import gate
+        return gate.summary(notice_id)
+    except Exception:       # a missing table / bad row never blocks an alert
+        return None
 
 
 def send_webhook(body: dict) -> tuple[bool, str]:

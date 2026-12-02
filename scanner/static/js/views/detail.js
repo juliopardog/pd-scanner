@@ -14,6 +14,40 @@ function localInput(iso) {      // ISO (UTC) -> "YYYY-MM-DDTHH:MM" in this brows
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+const GATE_CLASS = { PASS: "muted", REVIEW: "warn", FAIL: "danger" };
+const SV_TEXT = {
+  none: "none mentioned", unknown: "UNKNOWN (no text read)", mandatory: "MANDATORY", optional: "optional",
+  CONFLICT: "CONFLICT: wording says mandatory AND optional", multiple: "mandatory, several dates",
+  SITE_VISIT_MISSED: "MANDATORY, date passed (missed)", mentioned: "mentioned, attendance not stated",
+};
+const LABOR = { NONE: "not mentioned", REFERENCED: "clause / wage determination referenced", APPLIES: "applies",
+  NOT_APPLICABLE: "stated not applicable", AMBIGUOUS: "AMBIGUOUS: says both" };
+const money = (v) => (v >= 1e6 ? `$${(v / 1e6).toFixed(v % 1e6 ? 2 : 0)}M` : `$${Math.round(v).toLocaleString()}`);
+
+/** Solicitation-document gate (Gap 4): PASS / REVIEW / FAIL from the description + attachment text. */
+function gateCard(g) {
+  const head = (r) => html`<div class="section-head"><h2>Document gate</h2>${r}</div>`;
+  if (!g) return html`<section class="card">${head("")}<p class="muted small" style="margin:0">Not evaluated yet. Open notices scoring Interested or Maybe, and ones you label Interested or Bid, are checked every scan.</p></section>`;
+  const sv = g.site_visit || {};
+  const m = g.magnitude;
+  const tr = g.trades;
+  const jv = (g.jev && g.jev.notes) || [];
+  return html`<section class="card">${head(html`<span class="label">${g.confidence} confidence · ${fmtWhen(g.evaluated_at)}</span>`)}
+    <div class="stack small" style="gap:6px">
+      <div class="${GATE_CLASS[g.result] || ""}"><strong>${g.result}</strong>${g.reasons.length ? ` · ${g.reasons.join(", ")}` : ""}</div>
+      ${g.text_read ? "" : html`<div class="warn">No description or attachment text was read: checks are UNKNOWN, not clear.</div>`}
+      <div><span class="label">Site visit / pre-bid</span> ${SV_TEXT[sv.status] || sv.status || "—"}${sv.date ? ` · ${sv.date}${sv.time ? " " + sv.time : ""}` : ""}${!sv.date && (sv.dates || []).length ? ` · ${sv.dates.join(", ")}` : ""}</div>
+      ${(sv.hits || []).slice(0, 3).map((h) => html`<div class="muted">“${h.snippet}” <span class="label">${h.kind}${h.borrowed ? " (from next sentence)" : ""}</span></div>`)}
+      ${g.questions_deadline ? html`<div><span class="label">Questions due</span> ${g.questions_deadline.slice(0, 10)}</div>` : ""}
+      <div><span class="label">Stated magnitude</span> ${m ? `${money(m.low)}${m.high !== m.low ? " to " + money(m.high) : ""}${m.flag ? " · " + m.flag : ""}` : "—"}</div>
+      <div><span class="label">Davis-Bacon</span> ${LABOR[g.davis_bacon] || "—"} · <span class="label">Service Contract Act</span> ${LABOR[g.sca] || "—"}</div>
+      ${Object.keys(g.flags || {}).length ? html`<div><span class="label">Flags</span> ${Object.keys(g.flags).join(", ")}</div>` : ""}
+      ${tr ? html`<div><span class="label">Core trades</span> ${num(tr.count)}${tr.counted.length ? ` (${tr.counted.join(", ")})` : ""}${tr.sf ? ` · ${num(tr.sf)} SF` : ""}</div>` : ""}
+      ${jv.map((n) => html`<div><span class="label">Jev</span> ${n}</div>`)}
+      ${(g.notes || []).length ? html`<ul class="reasons">${g.notes.map((n) => html`<li>${n}</li>`)}</ul>` : ""}
+    </div></section>`;
+}
+
 /** SAM amendment / cancellation watch (Gap 2) + your hand-entered due date / amendment number. */
 function watchCard(w, noticeId) {
   const head = html`<div class="section-head"><h2>SAM.gov changes</h2>${w && w.last_checked_at ? html`<span class="label">checked ${fmtWhen(w.last_checked_at)}</span>` : ""}</div>`;
@@ -287,6 +321,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
         ${summaryCard(d.summary, o.notice_id)}
 
         ${awardsCard(d.awards, o.notice_id)}
+
+        ${gateCard(d.gate)}
 
         ${watchCard(d.watch, o.notice_id)}
 

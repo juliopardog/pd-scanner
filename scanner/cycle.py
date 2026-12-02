@@ -14,7 +14,7 @@ from typing import Callable
 
 from sqlalchemy import insert
 
-from . import awards, documents, heartbeat, ingest, jev, notify, scoring, summaries, watcher
+from . import awards, documents, gate, heartbeat, ingest, jev, notify, scoring, summaries, watcher
 from .config import load_profiles
 from .db import engine, runs, utcnow
 
@@ -77,6 +77,14 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                         step("rescore_watch", scoring.score_all(profiles))
             except Exception as e:  # never block alerts
                 step("watch", f"error: {type(e).__name__}: {e}"[:500])
+        try:   # document gate (Gap 4): PASS/REVIEW/FAIL from description + attachment text
+            step("gate", gate.run(profiles))
+        except Exception as e:  # never block alerts
+            step("gate", f"error: {type(e).__name__}: {e}"[:500])
+        try:   # mandatory site visits within N business days; deduped per notice per ET day
+            step("site_visits", gate.site_visit_alerts(profiles, dry_run=dry_run))
+        except Exception as e:
+            step("site_visits", f"error: {type(e).__name__}: {e}"[:500])
         step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))
         if read_documents:
             try:   # after notify: award history never delays an alert

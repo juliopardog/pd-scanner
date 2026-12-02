@@ -407,6 +407,7 @@ def _system(now: Optional[datetime] = None) -> dict:
         "tallies": scan["tallies"],
         "scan_warnings": scan["warnings"],
         "watch": scan["watch"],
+        "site_visits": _site_visits(),
         "digest_sent_today": digest_today is not None,
         "digest_sent_at": _iso(digest_today.finished_at) if digest_today else None,
         "next_cycle_at": _iso(next_cycle),
@@ -809,7 +810,32 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
                     if jv else None),
             "summary": _summary(notice_id),
             "awards": _awards_item(notice_id),
-            "watch": _watch_item(notice_id)}
+            "watch": _watch_item(notice_id),
+            "gate": _gate_item(notice_id)}
+
+
+def _gate_item(notice_id: str) -> Optional[dict]:
+    """Solicitation-document gate (Gap 4) for one notice, or None if not evaluated."""
+    try:
+        from . import gate
+        return gate.get(notice_id)
+    except Exception:
+        return None
+
+
+def _site_visits() -> list[dict]:
+    """Site visits / pre-bids today or within the alert window (mandatory first)."""
+    try:
+        from . import gate
+        items = gate.upcoming_site_visits(load_profiles())
+    except Exception:
+        return []
+    if not items:
+        return []
+    with engine.connect() as conn:
+        titles = dict(conn.execute(select(opportunities.c.notice_id, opportunities.c.title)
+                                   .where(opportunities.c.notice_id.in_([a["notice_id"] for a in items]))).all())
+    return [{**a, "title": titles.get(a["notice_id"])} for a in items]
 
 
 def _watch_item(notice_id: str) -> Optional[dict]:
@@ -834,6 +860,15 @@ def _watch_item(notice_id: str) -> Optional[dict]:
     d["versions"] = len(snap.get("version_ids") or [])
     d["events"] = [_row(e) for e in events]
     return d
+
+
+@app.get("/opportunities/{notice_id}/gate")
+def get_gate(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Solicitation-document gate: result PASS/REVIEW/FAIL, reason codes, plain-English notes,
+    confidence, site visit (status/date/time), questions deadline, stated magnitude,
+    Davis-Bacon / SCA, other flags, multi-trade count, and Jev's second opinion if asked."""
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": _gate_item(notice_id)}
 
 
 @app.get("/opportunities/{notice_id}/watch")

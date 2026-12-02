@@ -406,6 +406,79 @@ watch:
   grace_days: 1                       # keep watching this many days past the deadline
   max_notices: 150                    # per run (3 calls each, >= 1 s apart)
 
+# ---- Solicitation-document gate (Gap 4) --------------------------------------
+# Rule-based "quick gate" on the SAM description + the attachment text already
+# read (documents.py). Result PASS / REVIEW / FAIL with reason codes. Capture
+# notices (Sources Sought / Presolicitation) are never FAIL, only REVIEW.
+# Regexes are case-insensitive. `python -m scanner check-profile` validates this.
+document_gate:
+  enabled: true
+  site_visit:
+    keyword: 'site[- ]visits?|pre-?bid|pre-?proposal|pre-?quote|walk[- ]?through|site inspection'
+    # optional wins over mandatory in the same sentence; a sentence with neither
+    # borrows the class of the next sentence that has one (up to borrow_sentences)
+    optional: 'not mandatory|non-mandatory|no site visit|optional|encouraged|will not be (a\b|held|conducted)|is not a requirement|not required'
+    mandatory: 'mandatory|is required|must attend|attendance (is )?(required|mandatory)|required to attend|not attend[^.]{0,80}(not be (accepted|considered)|ineligible|rejected)'
+    borrow_sentences: 3
+    date_forward_chars: 260
+    date_backward_chars: 160
+    # the forward date search stops at a sentence about the bid/proposal due date
+    stop_at: '\b(due|no later than|closing date|offers? (are|must be) (received|submitted)|proposals? (are|must be) (received|submitted)|bids? (are|must be) (received|submitted))\b'
+  questions: 'questions?\b[^.]{0,200}?\b(due|deadline|no later than|submitted by|received by|by)\b'
+  magnitude:
+    context: 'magnitude|estimated (price|value|cost)|price range|cost range|\brange\b|valued (at|between)'
+    context_chars: 160
+    ignore_below: 1000
+    too_large: 1000000        # low end of the stated range >= this on a bid -> TOO_LARGE
+    size: 150000              # high end > this -> SIZE
+    small: 5000               # high end < this -> SMALL
+  labor_standards:
+    davis_bacon: 'davis[- ]bacon|52\.222-6\b|\bGA20\d{6}\b'
+    sca: 'service contract (labor standards|act)|52\.222-41\b|wage determination (no\.?\s*)?\d{4}-\d{4}'
+    not_applicable: 'does not apply|do not apply|not applicable|n/a\b|not subject to|will not apply|is exempt'
+    applies: '\b(applies|apply|is applicable|are applicable|shall apply|will apply|is subject to|are subject to)\b'
+  flags:
+    BONDING: 'performance and payment bonds?|payment bonds?|bid bonds?|bid guarantee'
+    PAST_PERFORMANCE: 'past performance|minimum (of )?\d+ years|\d+\+? years of (relevant )?experience|similar (projects|contracts) (completed|performed)'
+    LIMITATIONS_ON_SUBCONTRACTING: '52\.219-14\b|limitations on subcontracting'
+    LICENSING: 'contractor.?s licen[cs]e|licen[cs]ed (in|by) the state|state licen[cs]e|license (is )?required|must be licen[cs]ed'
+    IDIQ_MINIMUM: '(guaranteed minimum|minimum guarantee|minimum order)[^.]{0,80}\$\s?[\d,]+'
+  multi_trade:
+    # construction / facility notices only: NAICS 23*, PSC Y*/Z*, or lane A / A* / A+
+    trades:
+      foundation_concrete: '\b(foundations?|footings?|cast[- ]in[- ]place|concrete slab|structural concrete)\b'
+      structural_framing: '\b(structural steel|steel framing|metal studs? framing|wood framing|framing)\b'
+      envelope_roofing: '\b(roofing|re-?roof|roof membrane|curtain wall|exterior envelope|masonry|siding|windows? replacement)\b'
+      hvac_mechanical: '\b(hvac|mechanical systems?|ductwork|air handl\w+|chillers?|boilers?)\b'
+      electrical_lighting: '\b(electrical|lighting fixtures?|light fixtures?|panelboards?|switchgear|conduit)\b'
+      plumbing: '\b(plumbing|domestic water|sanitary sewer piping|water heaters?|fixtures? and piping)\b'
+      fire_protection: '\b(fire (protection|sprinklers?|suppression|alarm)|sprinkler systems?)\b'
+      sitework_civil: '\b(sitework|site work|grading|earthwork|paving|storm ?water|utilities installation)\b'
+      security_low_voltage: '\b(access control|cctv|security systems?|low[- ]voltage|structured cabling|intrusion detection)\b'
+      vertical_transport: '\b(elevators?|escalators?|wheelchair lifts?)\b'
+    doc_min_mentions: 3       # a trade only named in the attachments counts at >= this many mentions
+    trades_with_size: 4       # hit: >= this many trades AND (>= min_sf OR new-building language) ...
+    min_sf: 10000
+    new_building: 'new (building|facility|construction of)|construct (a|an) new|ground[- ]up'
+    trades_any: 6             # ... or >= this many trades
+    review_at: 3              # >= this many without a hit -> MULTI_TRADE review
+  deadline:
+    fail_days: 2              # < 2 days to respond on a bid -> DEADLINE fail
+    flag_days: 7              # < 7 days -> DEADLINE_TIGHT flag
+  # what each reason code does to the result (codes not listed are notes only)
+  fail: [TOO_LARGE, TOO_MANY_TRADES, SITE_VISIT_MISSED, DEADLINE]
+  review: [SITE_VISIT_CONFLICT, SITE_VISIT_MULTIPLE_DATES, SITE_VISIT_UNCLEAR, DAVIS_BACON_AMBIGUOUS, SCA_AMBIGUOUS,
+           SIZE, MULTI_TRADE, TEAMING_LEAD, BONDING, IDIQ_MINIMUM, DEADLINE_TIGHT]
+  jev_second_opinion: true    # ask Jev when the regex is ambiguous (needs JEV_API_KEY)
+
+# SAM site-visit / pre-bid alerts: mandatory ones today or within the next N
+# business days (Mon-Fri minus config/holidays.yaml), re-flagged daily while
+# inside the window. Optional ones ride along at a lower tier.
+site_visit_alerts:
+  enabled: true
+  business_days: 3
+  optional: true              # include optional visits (lower tier)
+
 # ---- Buckets & alerts --------------------------------------------------------
 thresholds:
   # Calibrated 2026-11-19 against real data: across 21k+ notices the best ever

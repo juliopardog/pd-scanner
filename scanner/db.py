@@ -395,6 +395,50 @@ watch_events = Table(
     Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
+# Solicitation-document gate (Gap 4, scanner.gate): structured risk fields from
+# the SAM description + attachment text. Re-evaluated when that text changes.
+document_gates = Table(
+    "document_gates", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64)),
+    Column("input_hash", String(64)),               # text + deadline + rules; unchanged -> skip
+    Column("result", String(8), index=True),        # PASS | REVIEW | FAIL
+    Column("reasons", JSON),                        # reason codes, e.g. ["SITE_VISIT_CONFLICT", "SIZE"]
+    Column("notes", JSON),                          # plain-English notes, one per finding
+    Column("confidence", String(8)),                # HIGH | MEDIUM | LOW
+    Column("text_read", Boolean, default=False),    # description or attachment text was available
+    Column("doc_chars", Integer, default=0),
+    Column("site_visit", JSON),                     # {status, kind, dates[], date, time, snippet, ...}
+    Column("site_visit_status", String(24), index=True),
+    Column("site_visit_date", DateTime(timezone=True), index=True),   # the single date, if any
+    Column("questions_deadline", DateTime(timezone=True)),
+    Column("questions_text", Text),
+    Column("magnitude", JSON),                      # {low, high, text, flag}
+    Column("davis_bacon", String(16)),              # APPLIES | REFERENCED | NOT_APPLICABLE | AMBIGUOUS | NONE
+    Column("sca", String(16)),
+    Column("flags", JSON),                          # BONDING, PAST_PERFORMANCE, ... with snippets
+    Column("trades", JSON),                         # {counted: [...], count, sf, new_building, hit}
+    Column("jev", JSON),                            # second opinion where the regex was ambiguous
+    Column("evaluated_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# One row per notice per day a site-visit alert went out (re-flagged daily
+# while the visit is inside the business-day window).
+site_visit_alerts = Table(
+    "site_visit_alerts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64)),
+    Column("alert_day", String(10), index=True),    # YYYY-MM-DD (ET)
+    Column("visit_date", String(10)),
+    Column("tier", String(16)),                     # mandatory | optional
+    Column("email_status", String(16)),             # sent | failed | off | skipped
+    Column("webhook_status", String(16)),
+    Column("detail", Text),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("notice_id", "profile_id", "alert_day", name="uq_site_visit_alert"),
+)
+
 
 def as_utc(dt: datetime | None) -> datetime | None:
     """SQLite hands datetimes back without tzinfo; everything stored is UTC."""
