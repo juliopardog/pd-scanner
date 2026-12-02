@@ -15,7 +15,12 @@ For a notice we answer three questions with past federal contract awards:
    Gives a price range (median and middle half), how many went to SDVOSBs, and
    who wins most.
 
-USAspending's API is free and needs no key. Each lookup is about five requests.
+For the contract value ladder (Gap 5, `value.py`) the lookup also collects
+same-office + same-PSC awards, same-sub-agency + same-PSC awards, and the
+awards for any contract number the notice cites as the current / previous
+contract ("linked predecessors").
+
+USAspending's API is free and needs no key. Each lookup is about eight requests.
 Results are stored per notice (`award_lookups`) and refreshed when the notice
 is amended or after REFRESH_DAYS.
 """
@@ -43,6 +48,13 @@ FIELDS = ["Award ID", "Recipient Name", "Award Amount", "Start Date", "End Date"
           "Awarding Agency", "Awarding Sub Agency", "Description", "NAICS", "PSC",
           "Place of Performance State Code", "recipient_id"]
 SDVOSB = "service_disabled_veteran_owned_business"
+SCHEMA = 2           # bump when lookup() gains pools; older stored results are re-looked up
+MAX_CITED = 3        # predecessor contract numbers looked up per notice
+# A contract number the notice cites as the one it replaces / follows on.
+CITE_CONTEXT = re.compile(r"(incumbent|current contract|existing contract|previous contract|prior contract|"
+                          r"predecessor|follow[- ]on|recompete|re-compete|replaces? contract|contract (number|no\.?|#))",
+                          re.I)
+PIID = re.compile(r"\b([A-Z0-9]{6}-?\d{2}-?[A-Z]-?[A-Z0-9]{4,8})\b")
 
 STOPWORDS = set("""
 the and for with from this that will are was services service support supports contract contracts
@@ -110,6 +122,20 @@ def _award(r: dict) -> dict:
         "state": r.get("Place of Performance State Code"),
         "url": f"{SITE}/award/{gid}" if gid else None,
     }
+
+
+def cited_contracts(text: Optional[str], own: Optional[str] = None, width: int = 160) -> list[str]:
+    """Contract numbers (uniform PIIDs) the text cites near "incumbent / current
+    contract / follow-on ..." words, normalized, own solicitation excluded."""
+    text = (text or "").upper()
+    me = re.sub(r"[^A-Z0-9]", "", (own or "").upper())
+    out: list[str] = []
+    for c in CITE_CONTEXT.finditer(text):
+        for m in PIID.finditer(text, max(0, c.start() - width // 2), min(len(text), c.end() + width)):
+            pid = re.sub(r"[^A-Z0-9]", "", m.group(1))
+            if pid != me and pid not in out and office_code(pid):
+                out.append(pid)
+    return out[:MAX_CITED]
 
 
 def amount_stats(awards: list[dict]) -> Optional[dict]:
@@ -208,15 +234,18 @@ class Usa:
 
 # ---------------------------------------------------------------- the lookup
 
-def lookup(opp: dict, score: Optional[dict], usa: Usa, today: Optional[date] = None) -> dict:
+def lookup(opp: dict, score: Optional[dict], usa: Usa, today: Optional[date] = None,
+           doc_text: str = "") -> dict:
     today = today or datetime.now(timezone.utc).date()
     naics = (opp.get("naics") or "").strip()
     if not naics:
         raise ValueError("the notice has no NAICS code")
+    cache: dict = {}
     period = [{"start_date": (today - timedelta(days=365 * YEARS)).isoformat(), "end_date": today.isoformat()}]
     base = {"naics_codes": [naics], "time_period": period}
-    out: dict = {"naics": naics, "years": YEARS, "period": period[0], "office": None, "similar": None,
-                 "likely_current": None}
+    out: dict = {"schema": SCHEMA, "naics": naics, "years": YEARS, "period": period[0], "office": None,
+                 "similar": None, "likely_current": None, "psc": None, "office_psc": None, "agency_psc": None,
+                 "predecessors": None}
 
     code = office_code(opp.get("solicitation_number"))
     if code:
@@ -231,7 +260,7 @@ def lookup(opp: dict, score: Optional[dict], usa: Usa, today: Optional[date] = N
         where = {"place_of_performance_locations": [{"country": "USA", "state": state}]}
         label = f"NAICS {naics} work in {state}"
     else:
-        ag = usa.agency_filter(opp.get("department"), opp.get("subtier"))
+        ag = _agency(usa, opp, cache)
         where = {"agencies": [ag]} if ag else {}
         label = f"NAICS {naics} work at {ag['name']}" if ag else f"NAICS {naics} work nationwide"
     f = {**base, **where}
@@ -245,7 +274,48 @@ def lookup(opp: dict, score: Optional[dict], usa: Usa, today: Optional[date] = N
     pool = (out["office"] or {}).get("awards") or []
     out["likely_current"] = likely_current(opp.get("title") or "", pool, today) or \
         likely_current(opp.get("title") or "", sample, today)
+    _value_pools(opp, usa, out, code, period, today, doc_text, cache)
     return out
+
+
+def _agency(usa: Usa, opp: dict, cache: dict) -> Optional[dict]:
+    """agency_filter once per lookup (it costs a request or two)."""
+    if "ag" not in cache:
+        cache["ag"] = usa.agency_filter(opp.get("department"), opp.get("subtier"))
+    return cache["ag"]
+
+
+def _pool(rows: list[dict], **extra) -> dict:
+    return {**extra, "count": len(rows), "more": len(rows) == 100, "amounts": amount_stats(rows),
+            "awards": rows[:15], "shown": min(len(rows), 15)}
+
+
+def _value_pools(opp: dict, usa: Usa, out: dict, code: Optional[str], period: list[dict], today: date,
+                 doc_text: str, cache: dict) -> None:
+    """Pools for the value ladder: office + PSC, sub-agency + PSC, cited predecessors."""
+    psc = (opp.get("psc") or "").strip().upper()
+    out["psc"] = psc or None
+    if psc:
+        base = {"psc_codes": [psc], "time_period": period}
+        if code:
+            rows = usa.awards({**base, "keywords": [code]}, limit=100)
+            mine = [a for a in rows if (a["award_id"] or "").upper().startswith(code)]
+            out["office_psc"] = _pool(mine, code=code, psc=psc)
+        ag = _agency(usa, opp, cache)
+        if ag:
+            rows = usa.awards({**base, "agencies": [ag]}, limit=100)
+            out["agency_psc"] = _pool(rows, psc=psc, agency=ag["name"], tier=ag["tier"])
+    cited = cited_contracts(f"{opp.get('title') or ''}\n{opp.get('description') or ''}\n{doc_text or ''}",
+                            opp.get("solicitation_number"))
+    if cited:
+        wide = [{"start_date": (today - timedelta(days=365 * 15)).isoformat(), "end_date": today.isoformat()}]
+        found: list[dict] = []
+        for pid in cited:
+            for a in usa.awards({"keywords": [pid], "time_period": wide}, limit=25):
+                if re.sub(r"[^A-Z0-9]", "", (a["award_id"] or "").upper()) == pid and \
+                        a["award_id"] not in {f["award_id"] for f in found}:
+                    found.append(a)
+        out["predecessors"] = {"cited": cited, "awards": found}
 
 
 def refresh(notice_id: str, usa: Optional[Usa] = None) -> dict:
@@ -262,7 +332,10 @@ def refresh(notice_id: str, usa: Optional[Usa] = None) -> dict:
            "requests": 0, "fetched_at": utcnow()}
     started, before = time.monotonic(), usa.requests
     try:
-        row["result"] = lookup(opp, dict(sc._mapping) if sc else None, usa)
+        from .documents import document_text
+        with engine.connect() as conn:
+            docs = document_text(conn, notice_id) or ""
+        row["result"] = lookup(opp, dict(sc._mapping) if sc else None, usa, doc_text=docs[:200_000])
     except Exception as e:
         row["error"] = f"{type(e).__name__}: {e}"[:500]
     row["latency_ms"] = int(1000 * (time.monotonic() - started))
@@ -290,7 +363,7 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
             .where(feedback.c.label.in_(["interested", "bid"]), open_)).all()
         done = {r.notice_id: r for r in conn.execute(
             select(award_lookups.c.notice_id, award_lookups.c.notice_version,
-                   award_lookups.c.error, award_lookups.c.fetched_at))}
+                   award_lookups.c.error, award_lookups.c.fetched_at, award_lookups.c.result))}
     out: list[str] = []
     for r in [*labeled, *rows]:
         if r.notice_id in out:
@@ -300,7 +373,8 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
             age = now - as_utc(prev.fetched_at)
             if prev.error and age < timedelta(hours=RETRY_ERROR_HOURS):
                 continue
-            if not prev.error and prev.notice_version == r.version and age < timedelta(days=REFRESH_DAYS):
+            current = isinstance(prev.result, dict) and (prev.result.get("schema") or 1) >= SCHEMA
+            if not prev.error and current and prev.notice_version == r.version and age < timedelta(days=REFRESH_DAYS):
                 continue
         out.append(r.notice_id)
     return out

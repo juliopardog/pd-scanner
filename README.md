@@ -114,7 +114,7 @@ reinstall it as pure Python:
 
 Commands: `init`, `ingest [--force] [--file PATH] [--api] [--retry-key]`, `score [--rescore]`, `watch [--notice ID] [--unknown]`,
 `notify [--digest] [--dry-run]`, `run [--api] [--digest] [--retry-key]`, `top`, `explain`,
-`serve [--docs]`, `dashboard-password [--write-env FILE]`, `check-profile [FILE ...]`.
+`value [--notice ID] [--force]`, `serve [--docs]`, `dashboard-password [--write-env FILE]`, `check-profile [FILE ...]`.
 
 **SAM amendment watcher.** Once a day (first scan after midnight ET) every tracked notice is
 re-checked on SAM.gov's public, keyless detail / history / attachment endpoints. Tracked means
@@ -150,6 +150,28 @@ same-day search can't run, /system, the Brief and the digest say
 The Brief's *Scan coverage* card also shows keyless SAM calls (attachments), the SAM file's
 date/size/newest posting, notices with amendment status UNKNOWN, rows kept by lane and rows
 screened out by reason.
+
+**Contract value (never a made-up number).** Every scan fills `est_value_low/high/basis/confidence`
+for open matches from the first rung that applies:
+1. a magnitude stated in the notice or attachments (HIGH);
+2. linked predecessor awards, either cited as the current/previous contract or flagged
+   "possibly the current contract" (min..max, MEDIUM);
+3. this office + PSC in the last 5 years, with 3 or more awards (middle half, MEDIUM at 8 or
+   more, else LOW);
+4. the same sub-agency + PSC, with 5 or more awards (LOW, labelled "agency-wide proxy, not this office");
+5. otherwise **unknown**, with what is needed to price it.
+
+When the awards span too widely (`value_ladder.max_spread_ratio`, e.g. $152 to $4.5M), they are
+shown as "history, not an estimate" and the value stays unknown. Resells (lane C) only take a
+stated magnitude and carry a cash-to-front note. Amounts are rounded:
+- >= $1M to $100K;
+- >= $100K to $10K;
+- >= $10K to $1K;
+- else to $100.
+
+The estimate is on the notice page (Contract value), in webhooks (`value`) and at
+`GET /opportunities/{id}/value`. Recompute it now with `python -m scanner value [--notice ID] [--force]`.
+
 Run the tests with `.\.venv\Scripts\python.exe -m pytest tests`. After editing a profile,
 run `python -m scanner check-profile`: it catches typos (`treshold:`), words where numbers go,
 `maybe` above `interested`, and settings so strict a textbook notice can't match.

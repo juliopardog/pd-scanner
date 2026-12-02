@@ -439,6 +439,27 @@ site_visit_alerts = Table(
     UniqueConstraint("notice_id", "profile_id", "alert_day", name="uq_site_visit_alert"),
 )
 
+# Contract value scoping ladder (Gap 5): one row per notice. Never a made-up
+# number: when no rung matches (or history spans too widely) the value is
+# "unknown" with what is needed to price it.
+value_estimates = Table(
+    "value_estimates", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64)),
+    Column("input_hash", String(64)),
+    Column("est_value_low", Float),                 # rounded (see value.round_value); null when unknown
+    Column("est_value_high", Float),
+    Column("est_value_basis", Text),                # plain-English basis, or "unknown"
+    Column("est_value_confidence", String(8), index=True),   # HIGH | MEDIUM | LOW | UNKNOWN
+    Column("rung", String(16), index=True),         # stated | predecessor | office_psc | agency_psc | unknown
+    Column("needed", Text),                         # what would price it, when unknown
+    Column("display", String(64)),                  # "$40K–$120K" / "unknown"
+    Column("history", JSON),                        # awards shown as "history, not an estimate"
+    Column("note", Text),                           # resell cash-to-front note
+    Column("evidence", JSON),                       # snippet / award ids / pool sizes behind the rung
+    Column("evaluated_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
 
 def as_utc(dt: datetime | None) -> datetime | None:
     """SQLite hands datetimes back without tzinfo; everything stored is UTC."""

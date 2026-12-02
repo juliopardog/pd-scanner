@@ -11,6 +11,7 @@
   watch [--notice ID] [--unknown]   check tracked notices on SAM.gov for amendments (keyless)
   gate [--notice ID] [--force]      run the solicitation-document gate (PASS/REVIEW/FAIL)
   site-visits [--dry-run]           alert on mandatory site visits within 3 business days
+  value [--notice ID] [--force]     contract value scoping ladder (est. value or 'unknown' + what's needed)
   jev [--notice ID] [--report]   ask Jev about candidates (needs JEV_API_KEY), or show the comparison
   serve [--port 8000] [--docs]   start the API + dashboard (/docs only with --docs)
   dashboard-password [--write-env FILE]   make the dashboard login hash for .env
@@ -100,6 +101,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--notice", action="append"); p.add_argument("--force", action="store_true")
     p = sub.add_parser("site-visits", help="send site-visit alerts now (deduped per day)")
     p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("value", help="contract value scoping ladder (local data only)")
+    p.add_argument("--notice", action="append"); p.add_argument("--force", action="store_true")
     p = sub.add_parser("jev"); p.add_argument("--notice", action="append")
     p.add_argument("--report", action="store_true")
     p = sub.add_parser("serve"); p.add_argument("--host", default="127.0.0.1"); p.add_argument("--port", type=int, default=8000)
@@ -153,6 +156,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "site-visits":
         from . import gate
         _print(gate.site_visit_alerts(load_profiles(), dry_run=a.dry_run))
+    elif a.cmd == "value":
+        from . import value
+        _print(value.run(load_profiles(), notice_ids=a.notice, force=a.force, echo=print))
     elif a.cmd == "jev":
         from . import jev
         profiles = load_profiles()

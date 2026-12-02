@@ -811,7 +811,17 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "summary": _summary(notice_id),
             "awards": _awards_item(notice_id),
             "watch": _watch_item(notice_id),
-            "gate": _gate_item(notice_id)}
+            "gate": _gate_item(notice_id),
+            "value": _value_item(notice_id)}
+
+
+def _value_item(notice_id: str) -> Optional[dict]:
+    """Contract value scoping ladder (Gap 5), computed on first view if missing."""
+    try:
+        from . import value
+        return value.current(notice_id)
+    except Exception:
+        return None
 
 
 def _gate_item(notice_id: str) -> Optional[dict]:
@@ -928,13 +938,29 @@ def get_awards(notice_id: str, who: str = Depends(caller)) -> dict:
 
 @app.post("/opportunities/{notice_id}/awards")
 def refresh_awards(notice_id: str, who: str = Depends(caller)) -> dict:
-    """Look up the award history now (about five USAspending requests, free)."""
+    """Look up the award history now (about eight USAspending requests, free)."""
     from . import awards
     notice_id = _require_notice(notice_id)
     row = awards.refresh(notice_id)
     if row["error"]:
         raise HTTPException(502, f"award lookup failed: {row['error']}")
+    try:
+        from . import value
+        value.refresh(notice_id)          # new history can move the value ladder
+    except Exception:
+        pass
     return {"notice_id": notice_id, "item": _awards_item(notice_id)}
+
+
+@app.get("/opportunities/{notice_id}/value")
+def get_value(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Contract value scoping ladder (Gap 5): `est_value_low` / `est_value_high`
+    (rounded), `est_value_basis`, `est_value_confidence` (HIGH stated magnitude /
+    MEDIUM predecessor or office history / LOW thin office or agency-wide proxy /
+    UNKNOWN), `rung`, and when unknown `needed` (what would price it) plus any
+    `history` shown as "history, not an estimate". Never a made-up number."""
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": _value_item(notice_id)}
 
 
 def _summary(notice_id: str) -> dict:

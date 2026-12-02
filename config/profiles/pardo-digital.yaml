@@ -479,6 +479,34 @@ site_visit_alerts:
   business_days: 3
   optional: true              # include optional visits (lower tier)
 
+# ---- Contract value scoping ladder (Gap 5) -----------------------------------
+# est_value_low/high/basis/confidence from the first rung that matches:
+#   1 stated magnitude in notice/attachments           -> HIGH
+#   2 linked predecessor award(s), min..max             -> MEDIUM
+#   3 same office + PSC, last 5 yrs (>= office_min_awards), p25..p75
+#                                                       -> MEDIUM at >= office_medium_awards, else LOW
+#   4 same sub-agency + PSC (>= agency_min_awards), p25..p75 -> LOW, "agency-wide proxy, not this office"
+#   5 unknown + what is needed (below)
+# Never a made-up number. A historical range wider than max_spread_ratio
+# (high / low; e.g. $152 to $4.5M) is shown as "history, not an estimate" and
+# the value stays unknown. Displayed amounts are rounded: >= $1M to $100K,
+# >= $100K to $10K, >= $10K to $1K, else $100.
+value_ladder:
+  enabled: true
+  max_spread_ratio: 20
+  office_min_awards: 3
+  office_medium_awards: 8
+  agency_min_awards: 5
+  predecessor_from_likely_current: true   # count "possibly the current contract" as a linked predecessor
+  # resells take only a stated magnitude; otherwise unknown + the cash-to-front note
+  resell_lanes: [C]
+  resell_tracks: [resell_supply]
+  resell_note: "Cash to front: unknown until distributor pricing"
+  needed:
+    capture: "IGCE/magnitude from CO or attachments"
+    bid: "quantities/line items or vendor quote"
+    resell: "distributor quote for the line items"
+
 # ---- Buckets & alerts --------------------------------------------------------
 thresholds:
   # Calibrated 2026-11-19 against real data: across 21k+ notices the best ever

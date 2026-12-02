@@ -20,7 +20,7 @@ import yaml
 TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
-    "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts",
+    "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts", "value_ladder",
 }
 # reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these
 GATE_CODES = {
@@ -41,6 +41,9 @@ GATE_SECTIONS = {
 GATE_KEYS = set(GATE_SECTIONS) | {"enabled", "questions", "flags", "fail", "review", "jev_second_opinion"}
 SV_ALERT_KEYS = {"enabled", "business_days", "optional"}
 WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "grace_days", "max_notices"}
+VALUE_KEYS = {"enabled", "max_spread_ratio", "office_min_awards", "office_medium_awards", "agency_min_awards",
+              "predecessor_from_likely_current", "resell_lanes", "resell_tracks", "resell_note", "needed"}
+VALUE_NEEDED = {"capture", "bid", "resell"}
 WATCH_LABELS = {"interested", "not_interested", "bid", "no_bid", "won", "lost"}
 REQUIRED = ("id", "tracks", "thresholds")
 TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
@@ -178,6 +181,8 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
         errors += _check_watch(watch)
     if profile.get("document_gate") is not None:
         errors += _check_document_gate(profile["document_gate"])
+    if profile.get("value_ladder") is not None:
+        errors += _check_value_ladder(profile, profile["value_ladder"])
     if profile.get("site_visit_alerts") is not None:
         e, w = _check_site_visit_alerts(profile["site_visit_alerts"])
         errors += e
@@ -549,6 +554,49 @@ def _check_site_visit_alerts(c: Any) -> tuple[list[str], list[str]]:
         errors += [f"holidays: {x}" for x in e]
         warnings += [f"holidays: {x}" for x in w]
     return errors, warnings
+
+
+def _check_value_ladder(profile: dict, v: Any) -> list[str]:
+    """The contract value scoping ladder block (Gap 5)."""
+    if not isinstance(v, dict):
+        return ["'value_ladder' must be a mapping (enabled, max_spread_ratio, office_min_awards, ...)"]
+    errors = [f"value_ladder: unknown key '{k}' (known: {', '.join(sorted(VALUE_KEYS))})"
+              for k in v if k not in VALUE_KEYS]
+    for key in ("enabled", "predecessor_from_likely_current"):
+        if key in v and not isinstance(v[key], bool):
+            errors.append(f"value_ladder.{key} must be true or false")
+    r = v.get("max_spread_ratio", 20)
+    if not _num(r) or r <= 1:
+        errors.append(f"value_ladder.max_spread_ratio must be a number > 1 (high / low), got {r!r}")
+    for key in ("office_min_awards", "office_medium_awards", "agency_min_awards"):
+        n = v.get(key)
+        if n is not None and (not isinstance(n, int) or isinstance(n, bool) or n < 1):
+            errors.append(f"value_ladder.{key} must be a whole number >= 1")
+    lo, hi = v.get("office_min_awards", 3), v.get("office_medium_awards", 8)
+    if isinstance(lo, int) and isinstance(hi, int) and lo > hi:
+        errors.append("value_ladder: office_min_awards must be <= office_medium_awards")
+    lanes = set(((profile.get("intake") or {}).get("lanes") or {}).keys()) if isinstance(profile.get("intake"), dict) else set()
+    tracks = set((profile.get("tracks") or {}).keys()) if isinstance(profile.get("tracks"), dict) else set()
+    for key, known, what in (("resell_lanes", lanes, "intake.lanes"), ("resell_tracks", tracks, "tracks")):
+        x = v.get(key)
+        if x is None:
+            continue
+        if not isinstance(x, list) or not all(isinstance(i, str) for i in x):
+            errors.append(f"value_ladder.{key} must be a list of names")
+        elif known and [i for i in x if i not in known]:
+            errors.append(f"value_ladder.{key}: unknown {[i for i in x if i not in known]} (not in {what})")
+    if "resell_note" in v and not (isinstance(v["resell_note"], str) and v["resell_note"].strip()):
+        errors.append("value_ladder.resell_note must be a non-empty string")
+    nd = v.get("needed")
+    if nd is not None:
+        if not isinstance(nd, dict):
+            errors.append("value_ladder.needed must be a mapping of capture/bid/resell -> text")
+        else:
+            errors += [f"value_ladder.needed: unknown key '{k}' (known: capture, bid, resell)"
+                       for k in nd if k not in VALUE_NEEDED]
+            errors += [f"value_ladder.needed.{k} must be a non-empty string"
+                       for k, t in nd.items() if not (isinstance(t, str) and t.strip())]
+    return errors
 
 
 def _check_watch(w: Any) -> list[str]:
