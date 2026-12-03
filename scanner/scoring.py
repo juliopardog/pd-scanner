@@ -346,7 +346,8 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     if "cancel" in (opp.get("type") or "").lower() and re.search(r"\bcancel", title):
         return reject("cancelled", "notice appears cancelled")
     if loc.get("overseas"):
-        return reject("overseas", f"place of performance is outside the US ({opp.get('pop_country')})")
+        return reject("overseas", "place of performance is outside the US "
+                                  f"({loc.get('overseas_note') or opp.get('pop_country')})")
     deadline = opp.get("response_deadline")
     days_left = None
     if deadline is not None:
