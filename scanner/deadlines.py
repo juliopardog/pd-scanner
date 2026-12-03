@@ -480,7 +480,7 @@ def run_alerts(profiles: dict[str, dict], now: Optional[datetime] = None, dry_ru
         groups.setdefault(a["profile_id"], {}).setdefault(a["deadline"]["notice_id"], []).append(a)
     for pid, by_notice in groups.items():
         cfg = profiles[pid].get("notify") or {}
-        hook_on = bool((cfg.get("webhook") or {}).get("enabled") and settings.webhook_url)
+        hook_on = notify.webhook_wants(cfg, "opportunity.deadline")
         email_cfg = cfg.get("email") or {}
         to = email_cfg.get("to") or []
         email_on = bool(email_cfg.get("enabled") and settings.smtp_host and to)

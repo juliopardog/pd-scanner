@@ -318,8 +318,15 @@ def test_pdf_close_time_discrepancy():
 
 # ------------------------------------------------------------ the daily run ---
 
-def run(site, now, **kw):
-    return gpr_run.run(load_profiles(), gc=site.client(), now=now, **kw)
+def run(site, now, webhook="per_event", **kw):
+    """One GPR run. Most tests check the per-item webhooks, so they opt in to
+    gpr.webhook: per_event with every gpr.* event (the profile default is one
+    gpr.daily summary per run)."""
+    profiles = load_profiles()
+    for p in profiles.values():
+        p.setdefault("gpr", {})["webhook"] = webhook
+        p.setdefault("notify", {}).setdefault("webhook", {})["events"] = sorted(notify.WEBHOOK_EVENTS)
+    return gpr_run.run(profiles, gc=site.client(), now=now, **kw)
 
 
 def test_first_run_flags_mandatory_prebid_and_new_matches(outbox):
@@ -562,3 +569,33 @@ def test_digest_line_mentions_mandatory_prebids(outbox):
     line = gpr_run.digest_line(NOW)
     assert line.startswith("GPR: 1 MANDATORY pre-bid conference in the next 3 business days")
     assert "2 open events fit of 5" in line
+
+
+# ------------------------------------------- webhook: one summary per run ---
+
+def test_default_profile_sends_one_gpr_daily_webhook(outbox):
+    profiles = load_profiles()                       # the real profile: gpr.webhook summary
+    assert profiles["pardo-digital"]["gpr"]["webhook"] == "summary"
+    st = gpr_run.run(profiles, gc=FakeSite().client(), now=NOW)
+    hooks = outbox["webhook"]
+    assert len(hooks) == 1 and hooks[0]["event"] == "gpr.daily", [h["event"] for h in hooks]
+    body = hooks[0]
+    c = body["counts"]
+    assert c["mandatory_prebids"] == len(body["mandatory_prebids"]) and c["new"] == len(body["new"])
+    assert c["mandatory_prebids"] + c["new"] >= 1
+    assert body["dashboard_link"].endswith("/app/#/gpr")
+    assert st["report"]["webhook"] == {"mode": "summary", "sent": 1, "failed": 0}
+    # a second run the same day sends nothing more
+    gpr_run.run(load_profiles(), gc=FakeSite().client(), now=NOW)
+    assert len(outbox["webhook"]) == 1
+
+
+def test_gpr_webhook_off_sends_no_webhooks_but_still_emails(outbox):
+    st = run(FakeSite(), NOW, webhook="off")
+    assert outbox["webhook"] == [] and len(outbox["email"]) == 1
+    assert st["report"]["webhook"] == "off"
+
+
+def test_check_config_rejects_bad_webhook_mode():
+    errors, _ = gpr_fit.check_config({"webhook": "every"})
+    assert any("gpr.webhook" in e for e in errors)

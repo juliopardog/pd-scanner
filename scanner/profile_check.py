@@ -202,6 +202,16 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
         ms = (notify.get("webhook") or {}).get("min_score")
         if ms is not None and not _num(ms):
             errors.append(f"notify.webhook.min_score must be a number, got {ms!r}")
+        evs = (notify.get("webhook") or {}).get("events")
+        if evs is not None:
+            from .notify import WEBHOOK_EVENTS
+            if not isinstance(evs, list):
+                errors.append("notify.webhook.events must be a list of event names")
+            else:
+                for ev in evs:
+                    if ev not in WEBHOOK_EVENTS:
+                        errors.append(f"notify.webhook.events: unknown event {ev!r} "
+                                      f"(known: {', '.join(sorted(WEBHOOK_EVENTS))})")
 
     # ---- GPR source ----
     if "gpr" in profile:

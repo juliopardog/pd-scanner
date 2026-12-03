@@ -352,6 +352,9 @@ def test_payload_detail_and_gate_endpoint_include_the_gate(db):
 def channels(monkeypatch):
     sent = {"webhook": [], "email": []}
     monkeypatch.setattr(settings, "webhook_url", "https://bots.example.test/hook")
+    # these tests cover what the webhook carries: send every event type
+    monkeypatch.setattr(notify, "webhook_wants", lambda cfg, ev: bool(
+        settings.webhook_url and ((cfg or {}).get("webhook") or {}).get("enabled")))
     monkeypatch.setattr(settings, "smtp_host", "smtp.example.test")
     monkeypatch.setattr(notify, "send_webhook", lambda body: sent["webhook"].append(body) or (True, "HTTP 204"))
     monkeypatch.setattr(notify, "send_email", lambda to, subject, rows, intro="": sent["email"].append(
