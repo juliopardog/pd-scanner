@@ -48,6 +48,28 @@ function gateCard(g) {
     </div></section>`;
 }
 
+const VALUE_CLASS = { HIGH: "", MEDIUM: "", LOW: "warn", UNKNOWN: "muted" };
+const RUNG = { stated: "stated magnitude", predecessor: "linked predecessor award", office_psc: "this office, same PSC",
+  agency_psc: "agency-wide proxy, not this office", unknown: "unknown" };
+
+/** Contract value scoping ladder (Gap 5): an estimate only when a rung matches, never a made-up number. */
+function valueCard(v) {
+  const head = (r) => html`<div class="section-head"><h2>Contract value</h2>${r}</div>`;
+  if (!v) return html`<section class="card">${head("")}<p class="muted small" style="margin:0">Not estimated yet.</p></section>`;
+  const known = v.rung !== "unknown" && v.est_value_low != null;
+  const h = v.history;
+  return html`<section class="card">${head(html`<span class="label">${known ? `${v.est_value_confidence} confidence · ${RUNG[v.rung] || v.rung}` : "no estimate"}</span>`)}
+    <div class="stack small" style="gap:6px">
+      ${known ? html`<div class="${VALUE_CLASS[v.est_value_confidence] || ""}"><strong style="font-size:1.25em">${v.display}</strong></div>
+          <div><span class="label">Basis</span> ${v.est_value_basis}</div>`
+        : html`<div class="muted"><strong>Value unknown</strong></div>
+          <div><span class="label">Needed</span> ${v.needed || "—"}</div>`}
+      ${h ? html`<div class="warn"><span class="label">${h.label}</span> ${h.range}${h.span && h.span !== h.range ? ` (all awards ${h.span})` : ""} · ${num(h.n)} award${h.n === 1 ? "" : "s"}${h.why ? ` · ${h.why}` : ""}<div class="muted">${h.basis}</div></div>` : ""}
+      ${v.note ? html`<div><span class="label">Cash to front</span> ${v.note.replace(/^Cash to front:\s*/i, "")}</div>` : ""}
+      ${v.evidence && v.evidence.snippet ? html`<div class="muted">“${v.evidence.snippet}”</div>` : ""}
+    </div></section>`;
+}
+
 /** SAM amendment / cancellation watch (Gap 2) + your hand-entered due date / amendment number. */
 function watchCard(w, noticeId) {
   const head = html`<div class="section-head"><h2>SAM.gov changes</h2>${w && w.last_checked_at ? html`<span class="label">checked ${fmtWhen(w.last_checked_at)}</span>` : ""}</div>`;
@@ -319,6 +341,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
     <div class="grid-2 section detail-grid">
       <div class="stack" style="gap:24px">
         ${summaryCard(d.summary, o.notice_id)}
+
+        ${valueCard(d.value)}
 
         ${awardsCard(d.awards, o.notice_id)}
 

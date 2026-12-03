@@ -145,9 +145,10 @@ def test_lookup_office_state_incumbent():
     assert sim["top_winners"][0]["url"] == "https://www.usaspending.gov/recipient/f7/latest"
     assert out["likely_current"]["recipient"] == "PEACH FLOORS LLC"
     # every query is contracts only, NAICS-limited, for the last five years
+    # (the value-ladder pools filter on PSC instead: see test_value.py)
     for path, body in usa.bodies:
         f = body.get("filters", {})
-        if path.startswith("/search/"):
+        if path.startswith("/search/") and "psc_codes" not in f:
             assert f["award_type_codes"] == ["A", "B", "C", "D"] and f["naics_codes"] == ["238330"]
 
 
