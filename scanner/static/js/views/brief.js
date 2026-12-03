@@ -10,6 +10,13 @@ const KEY_STATUS = {
   ok: "OK", invalid: "rejected by SAM.gov", throttled: "throttled", not_set: "not set", unknown: "not checked yet",
 };
 
+function watchLine(w) {
+  if (!w) return "";
+  const s = w.by_status || {};
+  const parts = ["CHANGED", "CANCELLED", "UNKNOWN", "OK"].filter((k) => s[k]).map((k) => `${k} ${num(s[k])}`);
+  return html`<div><span class="label">SAM amendment watch</span> ${w.last_daily_run_at ? `checked ${fmtWhen(w.last_daily_run_at)}` : "not run yet"}${parts.length ? ` · ${parts.join(" · ")}` : ""}</div>`;
+}
+
 /** Scan coverage (Gap 6): SAM key, calls used, the SAM file, UNKNOWN amendments, tallies. */
 function scanHealth(sys) {
   const k = sys.sam_key;
@@ -27,7 +34,7 @@ function scanHealth(sys) {
       <div><span class="label">SAM API key</span> ${KEY_STATUS[k.status] || k.status}${k.status === "invalid" || k.status === "throttled" ? until : ""}
         · ${num(k.calls_used_today)}/${num(k.allowance)} keyed calls today (key cap ${num(k.cap)}) · ${num(keyless)} keyless</div>
       <div><span class="label">SAM file</span> ${csv ? html`${fmtWhen(csv.date)} · ${(csv.size_bytes / 1e6).toFixed(0)} MB · newest posting ${fmtWhen(csv.newest_posted_at)}` : "not pulled yet"}</div>
-      ${sys.amendment_unknown ? html`<div class="warn">${plural(sys.amendment_unknown, "notice")} with amendment status UNKNOWN</div>` : ""}
+      ${watchLine(sys.watch)}
       <div><span class="label">Kept by lane</span> ${lanes || "—"}</div>
       <div class="muted"><span class="label">Screened out</span> ${out || "—"}${t.no_deadline ? ` · ${num(t.no_deadline)} kept with no deadline` : ""}</div>
     </div>`;

@@ -1,0 +1,10 @@
+{
+ "errors": {
+  "code": "NOT_FOUND",
+  "details": "Opportunity not found",
+  "message": "Opportunity not found",
+  "status": "404 NOT_FOUND",
+  "timeStamp": "2026-12-02T08:02:04.99522716",
+  "transactionId": "6ab1d21d-2740-4271-a2a3-056ac595e9c9"
+ }
+}

@@ -305,8 +305,12 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
         budget_seconds: float = TIME_BUDGET_SECONDS,
         client: Optional[httpx.Client] = None,
         echo: Optional[Callable[[str], None]] = None,
-        notice_ids: Optional[list[str]] = None) -> dict:
-    """Check candidates (or exactly `notice_ids`, re-checking them)."""
+        notice_ids: Optional[list[str]] = None,
+        sam_ids: Optional[dict[str, str]] = None) -> dict:
+    """Check candidates (or exactly `notice_ids`, re-checking them).
+
+    `sam_ids` maps a notice to the SAM posting to list (the amendment watcher
+    knows the current one before the next CSV does)."""
     todo = list(notice_ids) if notice_ids is not None else candidates(profiles, limit=limit)
     stats = {"candidates": len(todo), "checked": 0, "files_read": 0, "chars": 0, "errors": 0,
              "stopped_early": False, "purged": purge_old() if notice_ids is None else 0}
@@ -327,7 +331,8 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
                 found = conn.execute(select(opportunities.c.version, opportunities.c.sam_notice_id)
                                      .where(opportunities.c.notice_id == notice_id)).first()
                 version = found.version if found else None
-                sam_id = (found.sam_notice_id if found and found.sam_notice_id else notice_id)
+                sam_id = ((sam_ids or {}).get(notice_id)
+                          or (found.sam_notice_id if found and found.sam_notice_id else notice_id))
                 existing = {r.resource_id: dict(r._mapping) for r in conn.execute(
                     select(notice_documents.c.resource_id, notice_documents.c.status)
                     .where(notice_documents.c.notice_id == notice_id))}

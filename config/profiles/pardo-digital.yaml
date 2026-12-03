@@ -392,6 +392,20 @@ intake:
     multiple_award_vehicle: '\b(matoc|satoc|macc|design[- ]build|joc|job order contract|multiple[- ]award)\b'
     whole_building: '(whole[- ]building|new construction|renovat\w* (of )?(the )?building|building renovation)'
 
+# ---- SAM amendment / cancellation watcher (Gap 2) ----------------------------
+# Once a day, re-checks every tracked notice on SAM.gov's public (keyless)
+# detail / history / attachment endpoints: new versions, deadline, set-aside,
+# title, description, attachments, links, cancellation. Tracked = your latest
+# label is in track_labels, or (no label) it scores "interested". Notices more
+# than grace_days past their deadline drop off.
+watch:
+  enabled: true
+  track_labels: [interested, bid]     # labels that keep a notice watched
+  alert_labels: [interested, bid]     # changes on these send RE-VALIDATION REQUIRED (email + webhook);
+                                      # changes on unlabelled notices are only logged
+  grace_days: 1                       # keep watching this many days past the deadline
+  max_notices: 150                    # per run (3 calls each, >= 1 s apart)
+
 # ---- Buckets & alerts --------------------------------------------------------
 thresholds:
   # Calibrated 2026-11-19 against real data: across 21k+ notices the best ever

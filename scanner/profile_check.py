@@ -20,8 +20,10 @@ import yaml
 TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
-    "tracks", "thresholds", "notify", "intake",
+    "tracks", "thresholds", "notify", "intake", "watch",
 }
+WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "grace_days", "max_notices"}
+WATCH_LABELS = {"interested", "not_interested", "bid", "no_bid", "won", "lost"}
 REQUIRED = ("id", "tracks", "thresholds")
 TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
 POINT_MAPS = ("naics", "psc_prefixes", "keywords", "negative_keywords")
@@ -152,6 +154,10 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
             isinstance(t, dict) and t.get("no_set_aside") for t in tracks.values()):
         warnings.append("set_asides lists NONE but no track has no_set_aside: true, so no-set-aside "
                         "notices are still rejected")
+
+    watch = profile.get("watch")
+    if watch is not None:
+        errors += _check_watch(watch)
 
     notify = profile.get("notify")
     if isinstance(notify, dict):
@@ -427,3 +433,28 @@ def main(paths: list[Path] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main([Path(p) for p in sys.argv[1:]] or None))
+
+
+def _check_watch(w: Any) -> list[str]:
+    """The SAM amendment watcher block (Gap 2)."""
+    if not isinstance(w, dict):
+        return ["'watch' must be a mapping (enabled, track_labels, alert_labels, grace_days, max_notices)"]
+    errors = [f"watch: unknown key '{k}' (known: {', '.join(sorted(WATCH_KEYS))})"
+              for k in w if k not in WATCH_KEYS]
+    if "enabled" in w and not isinstance(w["enabled"], bool):
+        errors.append("watch.enabled must be true or false")
+    for key in ("track_labels", "alert_labels"):
+        v = w.get(key)
+        if v is None:
+            continue
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            errors.append(f"watch.{key} must be a list of labels, e.g. [interested, bid]")
+            continue
+        bad = [x for x in v if x not in WATCH_LABELS]
+        if bad:
+            errors.append(f"watch.{key}: unknown label(s) {bad} (labels: {', '.join(sorted(WATCH_LABELS))})")
+    for key, lo in (("grace_days", 0), ("max_notices", 1)):
+        v = w.get(key)
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < lo):
+            errors.append(f"watch.{key} must be a whole number >= {lo}")
+    return errors

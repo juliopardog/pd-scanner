@@ -112,9 +112,30 @@ reinstall it as pure Python:
 `set DISABLE_SQLALCHEMY_CEXT=1` and then
 `pip install --force-reinstall --no-binary sqlalchemy sqlalchemy`.
 
-Commands: `init`, `ingest [--force] [--file PATH] [--api] [--retry-key]`, `score [--rescore]`,
+Commands: `init`, `ingest [--force] [--file PATH] [--api] [--retry-key]`, `score [--rescore]`, `watch [--notice ID] [--unknown]`,
 `notify [--digest] [--dry-run]`, `run [--api] [--digest] [--retry-key]`, `top`, `explain`,
 `serve [--docs]`, `dashboard-password [--write-env FILE]`, `check-profile [FILE ...]`.
+
+**SAM amendment watcher.** Once a day (first scan after midnight ET) every tracked notice is
+re-checked on SAM.gov's public, keyless detail / history / attachment endpoints. Tracked means
+labelled Interested or Bid, or unlabelled and scoring Interested, and no more than a day past
+its deadline (`watch:` in the profile). It looks for:
+- new versions;
+- deadline changes, compared as instants;
+- set-aside, title or description changes;
+- attachments added, resized or removed (keyed by resourceId);
+- new links;
+- cancellation.
+
+Changed attachments are read again. On notices you labelled Interested/Bid it emails and
+webhooks **RE-VALIDATION REQUIRED** (`opportunity.updated`, `alert_label: "Amendment to <sol#>"`,
+plus the change list). Other changes are only logged. The amendment number comes from attachment
+names or the title. If neither has one, SAM's `modify` versions are counted and marked *verify*.
+Your own due date and amendment number (the notice page, "Your own values") are never overwritten.
+
+If SAM's history or attachment list fails or 404s, the notice becomes **UNKNOWN** ("not 'no
+change'"), keeps its last good snapshot, and is retried every scan. /system, the Brief and the
+digest show the count. Run it now with `python -m scanner watch [--notice ID] [--unknown]`.
 
 **SAM API key and scan health.** The daily CSV is the backbone; the keyed search only adds
 same-day postings. A personal key gets 10 calls a day (resets 00:00 UTC). The scanner counts

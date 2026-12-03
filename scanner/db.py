@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    JSON, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
+    JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
     Text, UniqueConstraint, create_engine, event,
 )
 
@@ -351,6 +351,48 @@ api_key_state = Table(
     Column("http_status", Integer, nullable=True),
     Column("detail", Text, nullable=True),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# SAM amendment / cancellation watcher (Gap 2, scanner.watcher): one row per
+# watched notice with the last good SAM snapshot and the check's outcome.
+# manual_* are Julio's hand-entered values: the watcher reports SAM changes
+# next to them and never overwrites them.
+notice_watch = Table(
+    "notice_watch", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("sam_latest_id", String(64)),            # current SAM posting (latest="1", highest index)
+    Column("status", String(16), index=True),       # OK | CHANGED | CANCELLED | UNKNOWN
+    Column("status_detail", Text),                  # warning text for UNKNOWN, diff summary otherwise
+    Column("snapshot", JSON),                       # last GOOD snapshot (never replaced by a failed check)
+    Column("amendment_number", Integer),            # from attachment names / title, else modify count
+    Column("amendment_basis", String(16)),          # attachment | title | versions
+    Column("amendment_verify", Boolean, default=False),   # true when only versions were counted
+    Column("deadline_confidence", String(8)),       # HIGH | LOW (date with no time: 11:59 PM ET assumed)
+    Column("deadline_note", Text),
+    Column("manual_deadline", DateTime(timezone=True)),
+    Column("manual_amendment_number", Integer),
+    Column("manual_by", String(64)),
+    Column("manual_at", DateTime(timezone=True)),
+    Column("failures", Integer, default=0),         # consecutive failed checks
+    Column("first_checked_at", DateTime(timezone=True)),
+    Column("last_checked_at", DateTime(timezone=True), index=True),
+    Column("last_ok_at", DateTime(timezone=True)),
+)
+
+# Every check that found changes (and what was sent about it).
+watch_events = Table(
+    "watch_events", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64)),
+    Column("sam_latest_id", String(64)),
+    Column("diffs", JSON),                          # [{"kind", "text", "old", "new"}]
+    Column("stage", String(16)),                    # the notice's label (or "score") at the time
+    Column("revalidate", Boolean, default=False),   # RE-VALIDATION REQUIRED was raised
+    Column("email_status", String(16)),             # sent | failed | skipped | off
+    Column("webhook_status", String(16)),
+    Column("detail", Text),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
 
