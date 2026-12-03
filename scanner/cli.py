@@ -8,6 +8,11 @@
   top [--profile ID] [-n 20] [--bucket maybe]   print best matches
   explain NOTICE_ID         show every scoring reason for one notice
   documents [--limit 60] [--notice ID]   read attachments of promising notices, then rescore
+  watch [--notice ID] [--unknown]   check tracked notices on SAM.gov for amendments (keyless)
+  gate [--notice ID] [--force]      run the solicitation-document gate (PASS/REVIEW/FAIL)
+  site-visits [--dry-run]           alert on mandatory site visits within 3 business days
+  value [--notice ID] [--force]     contract value scoping ladder (est. value or 'unknown' + what's needed)
+  deadlines [--notice ID] [--dry-run]  sync per-notice deadlines and send 7d/72h/24h/4h alerts (bid notices)
   jev [--notice ID] [--report]   ask Jev about candidates (needs JEV_API_KEY), or show the comparison
   serve [--port 8000] [--docs]   start the API + dashboard (/docs only with --docs)
   dashboard-password [--write-env FILE]   make the dashboard login hash for .env
@@ -77,17 +82,31 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("init")
     p = sub.add_parser("ingest"); p.add_argument("--force", action="store_true")
     p.add_argument("--file", type=Path); p.add_argument("--api", action="store_true")
-    p.add_argument("--api-days", type=int, default=1)
+    p.add_argument("--api-days", type=int, default=0, help="days back for --api (0 = today)")
+    p.add_argument("--retry-key", action="store_true",
+                   help="try the SAM API key again after SAM rejected it today (401/403)")
     p = sub.add_parser("score"); p.add_argument("--rescore", action="store_true")
     p = sub.add_parser("notify"); p.add_argument("--digest", action="store_true")
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("run"); p.add_argument("--digest", action="store_true")
     p.add_argument("--api", action="store_true"); p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--retry-key", action="store_true", help="retry a SAM API key rejected today")
     p = sub.add_parser("top"); p.add_argument("--profile"); p.add_argument("-n", type=int, default=20)
     p.add_argument("--bucket", default="interested", choices=["interested", "maybe", "not_useful"])
     p = sub.add_parser("explain"); p.add_argument("notice_id")
     p = sub.add_parser("documents"); p.add_argument("--limit", type=int, default=60)
     p.add_argument("--notice", action="append", help="re-read just this notice (repeatable)")
+    p = sub.add_parser("watch", help="check tracked notices on SAM.gov for amendments/cancellations now")
+    p.add_argument("--notice", action="append", help="check just this notice (repeatable)")
+    p.add_argument("--unknown", action="store_true", help="only re-try notices whose state is UNKNOWN")
+    p = sub.add_parser("gate", help="run the solicitation-document gate now")
+    p.add_argument("--notice", action="append"); p.add_argument("--force", action="store_true")
+    p = sub.add_parser("site-visits", help="send site-visit alerts now (deduped per day)")
+    p.add_argument("--dry-run", action="store_true")
+    p = sub.add_parser("value", help="contract value scoping ladder (local data only)")
+    p.add_argument("--notice", action="append"); p.add_argument("--force", action="store_true")
+    p = sub.add_parser("deadlines", help="sync deadlines and send the alerts that are due")
+    p.add_argument("--notice", action="append"); p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("jev"); p.add_argument("--notice", action="append")
     p.add_argument("--report", action="store_true")
     p = sub.add_parser("serve"); p.add_argument("--host", default="127.0.0.1"); p.add_argument("--port", type=int, default=8000)
@@ -116,14 +135,15 @@ def main(argv: list[str] | None = None) -> None:
     if a.cmd == "init":
         print("database ready")
     elif a.cmd == "ingest":
-        _print(ingest.ingest_api(a.api_days) if a.api else ingest.ingest_bulk(a.force, a.file))
+        _print(ingest.ingest_api(a.api_days, retry_key=a.retry_key) if a.api else ingest.ingest_bulk(a.force, a.file))
     elif a.cmd == "score":
         _print(scoring.score_all(load_profiles(), rescore=a.rescore))
     elif a.cmd == "notify":
         _print(notify.run(load_profiles(), digest=a.digest, dry_run=a.dry_run))
     elif a.cmd == "run":
         from .cycle import run_cycle
-        _print(run_cycle(digest=a.digest, use_api=a.api, dry_run=a.dry_run, trigger="cli"))
+        _print(run_cycle(digest=a.digest, use_api=a.api, dry_run=a.dry_run, trigger="cli",
+                        retry_key=a.retry_key))
     elif a.cmd == "top":
         cmd_top(a.profile, a.n, a.bucket)
     elif a.cmd == "explain":
@@ -133,6 +153,30 @@ def main(argv: list[str] | None = None) -> None:
         profiles = load_profiles()
         stats = documents.run(profiles, limit=a.limit, echo=print, notice_ids=a.notice)
         _print({"documents": stats, "rescore": scoring.score_all(profiles)})
+    elif a.cmd == "watch":
+        from . import watcher
+        profiles = load_profiles()
+        stats = watcher.run(profiles, notice_ids=a.notice, only_unknown=a.unknown, echo=print)
+        if stats.get("rescore"):
+            stats["rescore_result"] = scoring.score_all(profiles)
+        _print(stats)
+    elif a.cmd == "gate":
+        from . import gate
+        _print(gate.run(load_profiles(), notice_ids=a.notice, force=a.force, echo=print))
+    elif a.cmd == "site-visits":
+        from . import gate
+        _print(gate.site_visit_alerts(load_profiles(), dry_run=a.dry_run))
+    elif a.cmd == "deadlines":
+        from . import deadlines
+        profiles = load_profiles()
+        if a.notice:
+            _print({"sync": deadlines.sync(profiles, notice_ids=a.notice),
+                    **{n: deadlines.get(n) for n in a.notice}})
+        else:
+            _print(deadlines.run(profiles, dry_run=a.dry_run))
+    elif a.cmd == "value":
+        from . import value
+        _print(value.run(load_profiles(), notice_ids=a.notice, force=a.force, echo=print))
     elif a.cmd == "jev":
         from . import jev
         profiles = load_profiles()

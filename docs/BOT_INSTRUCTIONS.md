@@ -23,11 +23,16 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
   the last 24 hours.
 - `GET /opportunities`: open matches, best score first. Useful filters:
   `bucket=interested&bucket=maybe` (default), `bucket=not_useful` (rejected ones and why),
-  `track=cloud_it|flooring`, `state=GA`, `set_aside=SDVOSBC`, `due_within_days=14`,
+  `track=cloud_it|flooring|resell_supply|drone`, `lane=B` (A, A*, A+, B, C, D),
+  `pursuit=bid|capture` (capture = Sources Sought / Presolicitation, not a bid yet),
+  `state=GA`, `set_aside=SDVOSBC`, `due_within_days=14`,
   `labels=bid`, `sort=score|deadline|posted|updated`, `updated_since=<ISO>`,
   `include_description=true`, `limit` (max 500), `offset`. Each item includes `score`,
-  `bucket`, `reasons` (every point explained), `label` (Julio's latest decision),
-  `annotation_count`, `fit_score`.
+  `bucket`, `lane`, `pursuit`, `flags` (review flags such as `NO_SET_ASIDE`: competing
+  with large businesses, `CERTIFICATION`: set-aside Julio is not certified for, capture
+  only), `location_confidence`, `reasons` (every point explained), `label` (Julio's
+  latest decision), `annotation_count`, `fit_score`. Webhook payloads carry `lane`,
+  `pursuit` and `flags` too.
 - `GET /opportunities/{notice_id}`: full notice plus `score`, `feedback`, `annotations`,
   `versions` (amendment history with field changes), `score_history`, `alerts`.
 - `GET /opportunities/{notice_id}/documents`: the text of the notice's attachments

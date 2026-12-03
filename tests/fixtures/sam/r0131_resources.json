@@ -1,0 +1,33 @@
+{
+ "_embedded": {
+  "opportunityAttachmentList": [
+   {
+    "attachments": [
+     {
+      "accessLevel": "public",
+      "accessStatus": "public",
+      "attachmentId": "117f17833af54784a363a53526ec7473",
+      "attachmentOrder": 1,
+      "deletedDate": "",
+      "deletedFlag": "0",
+      "explicitAccess": "0",
+      "exportControlled": "0",
+      "fileExists": "1",
+      "mimeType": ".pdf",
+      "name": "S02-Augusta-R0131-Revised.pdf",
+      "postedDate": "2026-11-03T18:19:06.194+00:00",
+      "resourceId": "0274007665ae413d99dcb7b56946a811",
+      "size": 860931,
+      "type": "file"
+     }
+    ],
+    "opportunityId": "3cbcf97bcbf74bfa85c85a1bdd4893e0"
+   }
+  ]
+ },
+ "_links": {
+  "self": {
+   "href": "/opps/recorded"
+  }
+ }
+}

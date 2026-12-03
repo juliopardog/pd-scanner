@@ -14,7 +14,7 @@ from typing import Callable
 
 from sqlalchemy import insert
 
-from . import awards, documents, heartbeat, ingest, jev, notify, scoring, summaries
+from . import awards, deadlines, documents, gate, heartbeat, ingest, jev, notify, scoring, summaries, value, watcher
 from .config import load_profiles
 from .db import engine, runs, utcnow
 
@@ -26,7 +26,7 @@ def _plain(obj):
 
 def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
               trigger: str = "worker", echo: Callable[[str, object], None] | None = None,
-              read_documents: bool = True) -> dict:
+              read_documents: bool = True, retry_key: bool = False) -> dict:
     """Run one cycle and log it. Re-raises after logging if a step fails."""
     started = utcnow()
     out: dict = {}
@@ -41,7 +41,7 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
         step("ingest_bulk", ingest.ingest_bulk())
         if use_api:
             try:
-                step("ingest_api", ingest.ingest_api())
+                step("ingest_api", ingest.ingest_api(retry_key=retry_key))
             except Exception as e:  # API limits must never block the bulk path
                 step("ingest_api", f"error: {e}")
         profiles = load_profiles()
@@ -65,10 +65,41 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                 step("summaries", summaries.run(profiles))
             except Exception as e:
                 step("summaries", f"error: {type(e).__name__}: {e}"[:500])
+            try:   # SAM amendment watcher: all tracked notices once a day, UNKNOWN ones every scan
+                w = None
+                if watcher.due():
+                    w = watcher.run(profiles)
+                elif watcher.unknown_count():
+                    w = watcher.run(profiles, only_unknown=True)
+                if w is not None:
+                    step("watch", w)
+                    if w.get("rescore"):
+                        step("rescore_watch", scoring.score_all(profiles))
+            except Exception as e:  # never block alerts
+                step("watch", f"error: {type(e).__name__}: {e}"[:500])
+        try:   # document gate (Gap 4): PASS/REVIEW/FAIL from description + attachment text
+            step("gate", gate.run(profiles))
+        except Exception as e:  # never block alerts
+            step("gate", f"error: {type(e).__name__}: {e}"[:500])
+        try:   # mandatory site visits within N business days; deduped per notice per ET day
+            step("site_visits", gate.site_visit_alerts(profiles, dry_run=dry_run))
+        except Exception as e:
+            step("site_visits", f"error: {type(e).__name__}: {e}"[:500])
+        try:   # value ladder (Gap 5) before notify, so alerts carry the estimate (all local, no network)
+            step("value", value.run(profiles))
+        except Exception as e:
+            step("value", f"error: {type(e).__name__}: {e}"[:500])
+        try:   # deadline ladder (Gap 7): sync from SAM / watcher / gate, alert bid notices at 7d/72h/24h/4h
+            step("deadlines", deadlines.run(profiles, dry_run=dry_run))
+        except Exception as e:
+            step("deadlines", f"error: {type(e).__name__}: {e}"[:500])
         step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))
         if read_documents:
             try:   # after notify: award history never delays an alert
-                step("awards", awards.run(profiles))
+                aw = awards.run(profiles)
+                step("awards", aw)
+                if aw.get("looked_up"):   # new award history can move the value ladder
+                    step("value_after_awards", value.run(profiles))
             except Exception as e:
                 step("awards", f"error: {type(e).__name__}: {e}"[:500])
         return out

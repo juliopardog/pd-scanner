@@ -20,6 +20,11 @@ set_asides:
   VSS: 15       # VA veteran-owned sole source
   SBA: 5        # Total small business set-aside
   SBP: 3        # Partial small business set-aside
+  # No set-aside / unrestricted (SAM code NONE, blank or null). Only tracks with
+  # `no_set_aside: true` accept these; the reasons say "No set-aside:
+  # competing with large businesses". Set-asides you are NOT certified for are
+  # listed under intake.uncertified_set_asides.
+  NONE: 0
 
 notice_types:   # matched against the notice's ORIGINAL (base) type
   Solicitation: 5
@@ -83,6 +88,17 @@ geography:
     NC: 5
     TN: 5
     MS: 5
+  # Place-of-performance fallback when the state is blank: ZIP3 prefix ranges
+  # (inclusive) for the place-of-performance ZIP or a "Zip Code: 30303" in the
+  # description. The contracting office's state is the last resort (LOW).
+  zip3:
+    GA: [[300, 319], [398, 399]]
+    SC: [[290, 299]]
+    FL: [[320, 349]]
+    TN: [[370, 385]]
+    AL: [[350, 369]]
+    NC: [[270, 289]]
+    MS: [[386, 397]]
   # When place of performance is blank (≈54% of SAM.gov notices), the scanner
   # looks for these states/cities/bases in the title and description.
   # Tracks with remote_ok: true are allowed even if the location is elsewhere
@@ -93,6 +109,7 @@ tracks:
   cloud_it:
     label: Cloud & IT
     remote_ok: true
+    no_set_aside: true     # unrestricted IT/software notices are real targets (lane B)
     naics:                 # exact 6-digit match: points; 4-digit prefix: half
       "541511": 25
       "541512": 25
@@ -145,14 +162,19 @@ tracks:
       ts/sci: 15
       aircraft: 15
       pyxis: 25            # pharmacy dispensing cabinets, not IT work
+      st. cloud: 20        # St. Cloud, MN (VA medical center), not cloud work
 
   flooring:
     label: Commercial Flooring
     remote_ok: false
+    no_set_aside: false    # flooring bids only with a set-aside (set true to widen)
     naics:
       "238330": 30         # flooring contractors
+      "238320": 10         # painting & wall covering (lane A; needs a keyword too)
       "236220": 8          # commercial building construction (flooring often inside)
       "238390": 8          # other building finishing
+      "238990": 5          # other specialty trades (lane A*: flooring must dominate)
+      "561210": 5          # facilities support (lane A*: flooring must dominate)
       "561720": 3          # janitorial (floor care sometimes bundled)
     psc_prefixes:
       "Z1": 6              # maintenance/repair of buildings
@@ -183,6 +205,325 @@ tracks:
       pavement: 10
       roofing: 10
       hvac: 8
+
+  # Delivery-only goods: computers, servers, printers, licenses, flooring
+  # materials. Resell with a distributor quote; competes with large businesses
+  # when unrestricted, so it is never auto-no-bid (see intake.lanes.C).
+  resell_supply:
+    label: Supply & Resell
+    remote_ok: true        # delivery: the buyer's state does not pin the work
+    no_set_aside: true
+    naics:
+      "334111": 20         # electronic computer manufacturing
+      "423430": 20         # computer & software merchant wholesalers
+      "423220": 15         # home furnishing wholesalers (carpet, floor coverings)
+    psc_prefixes:
+      "7220": 12           # floor coverings
+      "70": 12             # IT equipment, software, supplies (legacy FSC)
+      "7A": 10             # IT end-user hardware/software (2020 IT PSCs)
+      "7B": 10
+      "7E": 8
+      "7F": 8
+      "7G": 8
+      "7H": 8
+      "7J": 8
+      "7K": 8
+    keywords:
+      laptop: 10
+      laptops: 10
+      computer: 6
+      computers: 6
+      desktop: 8
+      desktops: 8
+      monitors: 4
+      workstation: 6
+      workstations: 6
+      tablet: 5
+      tablets: 5
+      server: 6
+      servers: 6
+      printer: 6
+      printers: 6
+      toner: 4
+      hardware: 5
+      software license: 10
+      software licenses: 10
+      licenses: 6
+      license renewal: 8
+      subscription: 5
+      brand name: 6
+      dell: 8
+      lenovo: 8
+      cisco: 6
+      webex: 10
+      microsoft: 5
+      adobe: 6
+      bitwarden: 10
+      vmware: 6
+      carpet tile: 8
+      floor covering: 8
+    negative_keywords:
+      dental: 25
+      x-ray: 20
+      medical equipment: 20
+      laboratory equipment: 15
+      ammunition: 25
+      aircraft: 15
+      vehicle: 10
+      desktop support: 20  # services, not goods to resell (lane B scores those)
+      help desk: 15
+      technical support: 10
+
+  # Drone / UAS work (lane D: East Coast states). Needs a drone word in the
+  # title (intake.lanes.D.title_regex); any NAICS.
+  drone:
+    label: Drone / UAS
+    remote_ok: false
+    no_set_aside: true
+    keywords:
+      drone: 15
+      drones: 15
+      uas: 15
+      suas: 15
+      uav: 15
+      unmanned aircraft: 15
+      unmanned aerial: 15
+      counter-uas: 15
+      c-uas: 15
+
+# ---- Intake: lanes, capture notices, review flags (Gap 1) -------------------
+# Which notices are kept and how they are routed, on top of the tracks above.
+intake:
+  # Set-asides you are NOT certified for. Bids under them are rejected; a
+  # Sources Sought / Presolicitation under them is kept as a capture lead with
+  # the CERTIFICATION flag (teaming angle?), never above "maybe".
+  uncertified_set_asides: [8A, 8AN, HZC, HZS, WOSB, WOSBSS, EDWOSB, EDWOSBSS, IEE, ISBEE, BICiv, VSBCiv]
+  # Notice types that are capture leads, not bids yet ("pursuit: capture").
+  capture_types: [Sources Sought, Presolicitation]
+
+  # Lanes. Every track maps to a lane family; the NAICS plan below picks the
+  # exact lane. geography: onsite = target states only; remote = IT that can be
+  # remote; delivery = goods shipped anywhere (when the title says so);
+  # states = the lane's own state list (or no stated place).
+  # never_no_bid: only certification, expired deadline, overseas or clearance
+  # reject; other problems become review flags and the notice stays "maybe".
+  lanes:
+    A:
+      label: Flooring & finishes (on-site)
+      track: flooring
+      geography: onsite
+    "A*":
+      label: Construction/facility NAICS, flooring must dominate
+      track: flooring
+      geography: onsite
+      flooring_dominant: true
+    "A+":
+      label: Any construction notice with a flooring title
+      track: flooring
+      geography: onsite
+      flooring_dominant: true
+    B:
+      label: IT / software / cloud (remote OK)
+      track: cloud_it
+      geography: remote
+      never_no_bid: true
+      remote_regex: '\b(remote|remotely|virtual|telework|off-site|offsite|cloud|saas|software|license|subscription)\b'
+    C:
+      label: Supply / resell (delivery only)
+      track: resell_supply
+      geography: delivery
+      never_no_bid: true
+      delivery_regex: '\b(laptops?|computers?|desktops?|monitors?|workstations?|tablets?|servers?|printers?|equipment|hardware|supplies|brand name|carpet|flooring|floor covering|tile|vinyl)\b'
+    D:
+      label: Drone / UAS (East Coast)
+      track: drone
+      geography: states
+      states: [ME, NH, VT, MA, RI, CT, NY, NJ, PA, DE, MD, DC, VA, WV, NC, SC, GA, FL]
+      title_regex: '\b(drones?|uas|suas|uav|unmanned aircraft|unmanned aerial|counter-uas|c-uas)\b'
+
+  # NAICS plan: code -> lane. A* = construction/facility NAICS (kept only when
+  # flooring dominates). Any other NAICS still scores by keywords (an SDVOSB
+  # notice is never dropped on NAICS alone).
+  naics_lanes:
+    "541512": B
+    "541519": B
+    "541513": B
+    "541511": B
+    "518210": B
+    "611420": B
+    "238330": A
+    "238320": A
+    "236220": "A*"
+    "238390": "A*"
+    "238990": "A*"
+    "561210": "A*"
+    "334111": C
+    "423430": C
+    "423220": C
+  # Deliberately outside the plan: never routed to a lane by NAICS, and a
+  # no-set-aside notice with one of these is rejected.
+  excluded_naics: ["238210", "334310", "513210", "611430"]
+
+  # Flooring-dominant rule for lanes A* and A+ (and any construction NAICS
+  # "23..." or PSC Y/Z that lands on the flooring track): the title matches
+  # title_regex, OR the description matches it at least min_description_matches
+  # times AND the title has none of exclude_title_regex. Else: not_flooring.
+  flooring_rule:
+    title_regex: '\b(floor|flooring|carpet|lvp|lvt|vinyl plank|vct|resilient|terrazzo|epoxy floor|tile)\b'
+    exclude_title_regex: '(renovat|construct|expand|matoc|macc|joc|job order|design[- ]build|hvac|roof)'
+    min_description_matches: 3
+    construction_naics_prefixes: ["23"]
+    construction_psc_prefixes: ["Y", "Z"]
+
+  # Title signals flagged for review (never a reject).
+  review_flags:
+    LARGE_VEHICLE: '\b(gwac|on-ramp|enterprise|consolidated|recompete|idiq|indefinite delivery)\b'
+    INCUMBENT_FOLLOW_ON: '\b(ii|iii|iv|vi|vii|viii|ix)\b'
+    SPECIAL_PROGRAM: '\b(call for solutions|commercial solutions opening|cso|other transaction|ota|prototype)\b'
+
+  # Out-of-capability title patterns: reject a bid, flag a capture lead. On
+  # never_no_bid lanes (B, C) only `clearance` rejects; the rest are flags.
+  out_of_capability:
+    hvac_mechanical: '\b(hvac|mechanical|chillers?|boilers?|air handl\w*)\b'
+    major_electrical: '\b(switchgear|transformers?|generators?|high[- ]voltage|medium[- ]voltage)\b'
+    plumbing_fire_sewer: '\b(plumbing|fire sprinklers?|sprinkler systems?|sewer)\b'
+    heavy_civil: '\b(roofing|re-?roof|paving|runways?|bridges?|dredg\w*|earthwork)\b'
+    clearance: '(ts/sci|top secret|secret clearance|security clearance)'
+    multiple_award_vehicle: '\b(matoc|satoc|macc|design[- ]build|joc|job order contract|multiple[- ]award)\b'
+    whole_building: '(whole[- ]building|new construction|renovat\w* (of )?(the )?building|building renovation)'
+
+# ---- SAM amendment / cancellation watcher (Gap 2) ----------------------------
+# Once a day, re-checks every tracked notice on SAM.gov's public (keyless)
+# detail / history / attachment endpoints: new versions, deadline, set-aside,
+# title, description, attachments, links, cancellation. Tracked = your latest
+# label is in track_labels, or (no label) it scores "interested". Notices more
+# than grace_days past their deadline drop off.
+watch:
+  enabled: true
+  track_labels: [interested, bid]     # labels that keep a notice watched
+  alert_labels: [interested, bid]     # changes on these send RE-VALIDATION REQUIRED (email + webhook);
+                                      # changes on unlabelled notices are only logged
+  grace_days: 1                       # keep watching this many days past the deadline
+  max_notices: 150                    # per run (3 calls each, >= 1 s apart)
+
+# ---- Solicitation-document gate (Gap 4) --------------------------------------
+# Rule-based "quick gate" on the SAM description + the attachment text already
+# read (documents.py). Result PASS / REVIEW / FAIL with reason codes. Capture
+# notices (Sources Sought / Presolicitation) are never FAIL, only REVIEW.
+# Regexes are case-insensitive. `python -m scanner check-profile` validates this.
+document_gate:
+  enabled: true
+  site_visit:
+    keyword: 'site[- ]visits?|pre-?bid|pre-?proposal|pre-?quote|walk[- ]?through|site inspection'
+    # optional wins over mandatory in the same sentence; a sentence with neither
+    # borrows the class of the next sentence that has one (up to borrow_sentences)
+    optional: 'not mandatory|non-mandatory|no site visit|optional|encouraged|will not be (a\b|held|conducted)|is not a requirement|not required'
+    mandatory: 'mandatory|is required|must attend|attendance (is )?(required|mandatory)|required to attend|not attend[^.]{0,80}(not be (accepted|considered)|ineligible|rejected)'
+    borrow_sentences: 3
+    date_forward_chars: 260
+    date_backward_chars: 160
+    # the forward date search stops at a sentence about the bid/proposal due date
+    stop_at: '\b(due|no later than|closing date|offers? (are|must be) (received|submitted)|proposals? (are|must be) (received|submitted)|bids? (are|must be) (received|submitted))\b'
+  questions: 'questions?\b[^.]{0,200}?\b(due|deadline|no later than|submitted by|received by|by)\b'
+  magnitude:
+    context: 'magnitude|estimated (price|value|cost)|price range|cost range|\brange\b|valued (at|between)'
+    context_chars: 160
+    ignore_below: 1000
+    too_large: 1000000        # low end of the stated range >= this on a bid -> TOO_LARGE
+    size: 150000              # high end > this -> SIZE
+    small: 5000               # high end < this -> SMALL
+  labor_standards:
+    davis_bacon: 'davis[- ]bacon|52\.222-6\b|\bGA20\d{6}\b'
+    sca: 'service contract (labor standards|act)|52\.222-41\b|wage determination (no\.?\s*)?\d{4}-\d{4}'
+    not_applicable: 'does not apply|do not apply|not applicable|n/a\b|not subject to|will not apply|is exempt'
+    applies: '\b(applies|apply|is applicable|are applicable|shall apply|will apply|is subject to|are subject to)\b'
+  flags:
+    BONDING: 'performance and payment bonds?|payment bonds?|bid bonds?|bid guarantee'
+    PAST_PERFORMANCE: 'past performance|minimum (of )?\d+ years|\d+\+? years of (relevant )?experience|similar (projects|contracts) (completed|performed)'
+    LIMITATIONS_ON_SUBCONTRACTING: '52\.219-14\b|limitations on subcontracting'
+    LICENSING: 'contractor.?s licen[cs]e|licen[cs]ed (in|by) the state|state licen[cs]e|license (is )?required|must be licen[cs]ed'
+    IDIQ_MINIMUM: '(guaranteed minimum|minimum guarantee|minimum order)[^.]{0,80}\$\s?[\d,]+'
+  multi_trade:
+    # construction / facility notices only: NAICS 23*, PSC Y*/Z*, or lane A / A* / A+
+    trades:
+      foundation_concrete: '\b(foundations?|footings?|cast[- ]in[- ]place|concrete slab|structural concrete)\b'
+      structural_framing: '\b(structural steel|steel framing|metal studs? framing|wood framing|framing)\b'
+      envelope_roofing: '\b(roofing|re-?roof|roof membrane|curtain wall|exterior envelope|masonry|siding|windows? replacement)\b'
+      hvac_mechanical: '\b(hvac|mechanical systems?|ductwork|air handl\w+|chillers?|boilers?)\b'
+      electrical_lighting: '\b(electrical|lighting fixtures?|light fixtures?|panelboards?|switchgear|conduit)\b'
+      plumbing: '\b(plumbing|domestic water|sanitary sewer piping|water heaters?|fixtures? and piping)\b'
+      fire_protection: '\b(fire (protection|sprinklers?|suppression|alarm)|sprinkler systems?)\b'
+      sitework_civil: '\b(sitework|site work|grading|earthwork|paving|storm ?water|utilities installation)\b'
+      security_low_voltage: '\b(access control|cctv|security systems?|low[- ]voltage|structured cabling|intrusion detection)\b'
+      vertical_transport: '\b(elevators?|escalators?|wheelchair lifts?)\b'
+    doc_min_mentions: 3       # a trade only named in the attachments counts at >= this many mentions
+    trades_with_size: 4       # hit: >= this many trades AND (>= min_sf OR new-building language) ...
+    min_sf: 10000
+    new_building: 'new (building|facility|construction of)|construct (a|an) new|ground[- ]up'
+    trades_any: 6             # ... or >= this many trades
+    review_at: 3              # >= this many without a hit -> MULTI_TRADE review
+  deadline:
+    fail_days: 2              # < 2 days to respond on a bid -> DEADLINE fail
+    flag_days: 7              # < 7 days -> DEADLINE_TIGHT flag
+  # what each reason code does to the result (codes not listed are notes only)
+  fail: [TOO_LARGE, TOO_MANY_TRADES, SITE_VISIT_MISSED, DEADLINE]
+  review: [SITE_VISIT_CONFLICT, SITE_VISIT_MULTIPLE_DATES, SITE_VISIT_UNCLEAR, DAVIS_BACON_AMBIGUOUS, SCA_AMBIGUOUS,
+           SIZE, MULTI_TRADE, TEAMING_LEAD, BONDING, IDIQ_MINIMUM, DEADLINE_TIGHT]
+  jev_second_opinion: true    # ask Jev when the regex is ambiguous (needs JEV_API_KEY)
+
+# SAM site-visit / pre-bid alerts: mandatory ones today or within the next N
+# business days (Mon-Fri minus config/holidays.yaml), re-flagged daily while
+# inside the window. Optional ones ride along at a lower tier.
+site_visit_alerts:
+  enabled: true
+  business_days: 3
+  optional: true              # include optional visits (lower tier)
+
+# ---- Contract value scoping ladder (Gap 5) -----------------------------------
+# est_value_low/high/basis/confidence from the first rung that matches:
+#   1 stated magnitude in notice/attachments           -> HIGH
+#   2 linked predecessor award(s), min..max             -> MEDIUM
+#   3 same office + PSC, last 5 yrs (>= office_min_awards), p25..p75
+#                                                       -> MEDIUM at >= office_medium_awards, else LOW
+#   4 same sub-agency + PSC (>= agency_min_awards), p25..p75 -> LOW, "agency-wide proxy, not this office"
+#   5 unknown + what is needed (below)
+# Never a made-up number. A historical range wider than max_spread_ratio
+# (high / low; e.g. $152 to $4.5M) is shown as "history, not an estimate" and
+# the value stays unknown. Displayed amounts are rounded: >= $1M to $100K,
+# >= $100K to $10K, >= $10K to $1K, else $100.
+value_ladder:
+  enabled: true
+  max_spread_ratio: 20
+  office_min_awards: 3
+  office_medium_awards: 8
+  agency_min_awards: 5
+  predecessor_from_likely_current: true   # count "possibly the current contract" as a linked predecessor
+  # resells take only a stated magnitude; otherwise unknown + the cash-to-front note
+  resell_lanes: [C]
+  resell_tracks: [resell_supply]
+  resell_note: "Cash to front: unknown until distributor pricing"
+  needed:
+    capture: "IGCE/magnitude from CO or attachments"
+    bid: "quantities/line items or vendor quote"
+    resell: "distributor quote for the line items"
+
+# ---- Deadline ladder (Gap 7) --------------------------------------------------
+# Per-notice deadlines: DUE (SAM, or your own due date), QUESTIONS and SITE_VISIT
+# (document gate), ORAL and AMENDMENT_ACK (dates next to the regexes below, or
+# "acknowledge amendment N with the offer" once the watcher sees an amendment),
+# OTHER (by hand). A change supersedes the old date and keeps it as history; your
+# hand-entered dates are never overwritten. Alerts (email + webhook) go out for
+# notices whose latest label is in alert_labels, at each threshold once per
+# deadline version (only the tightest one crossed). The worker checks every 15 min.
+deadlines:
+  enabled: true
+  alert_labels: [bid]
+  thresholds: [7d, 72h, 24h, 4h]
+  date_only_time: "09:00"     # a document date with no time: assume this ET time (early, to be safe), LOW
+  extract_chars: 200          # how far after the phrase to look for its date
+  extract:
+    ORAL: 'oral (presentations?|interviews?|discussions?)|\binterviews? will be (held|conducted)'
+    AMENDMENT_ACK: 'acknowledg\w*\s+(receipt\s+of\s+)?(all\s+|any\s+)?amendments?'
 
 # ---- Buckets & alerts --------------------------------------------------------
 thresholds:

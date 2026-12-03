@@ -47,3 +47,12 @@ def _no_sam_downloads(monkeypatch):
     monkeypatch.setattr(awards.Usa, "get", blocked)
     from scanner import gpr        # nor the Georgia Procurement Registry
     monkeypatch.setattr(gpr, "_default_client", blocked)
+    # Nothing in the tests may reach a real server: any real httpx request
+    # fails at once (FastAPI's TestClient uses its own transport, unaffected).
+    import httpx
+
+    def no_network(self, request):
+        raise httpx.ConnectError("network disabled in tests", request=request)
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
+    from scanner import watcher    # the amendment watcher: no 1 s pauses in tests
+    monkeypatch.setattr(watcher, "PACE_SECONDS", 0)

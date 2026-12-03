@@ -6,6 +6,50 @@ import {
 import { bindQuickActions, pickCard, timeline, timelineEvents } from "./common.js";
 
 const ALL_BUCKETS = ["interested", "maybe", "not_useful"];
+const KEY_STATUS = {
+  ok: "OK", invalid: "rejected by SAM.gov", throttled: "throttled", not_set: "not set", unknown: "not checked yet",
+};
+
+function watchLine(w) {
+  if (!w) return "";
+  const s = w.by_status || {};
+  const parts = ["CHANGED", "CANCELLED", "UNKNOWN", "OK"].filter((k) => s[k]).map((k) => `${k} ${num(s[k])}`);
+  return html`<div><span class="label">SAM amendment watch</span> ${w.last_daily_run_at ? `checked ${fmtWhen(w.last_daily_run_at)}` : "not run yet"}${parts.length ? ` · ${parts.join(" · ")}` : ""}</div>`;
+}
+
+/** Site visits / pre-bids inside the alert window (Gap 4), mandatory first. */
+function siteVisitLines(items) {
+  if (!items || !items.length) return "";
+  return html`<div><span class="label">Site visits</span></div>
+    ${items.slice(0, 6).map((a) => html`<div class="${a.tier === "mandatory" ? "warn" : "muted"}">
+      ${a.tier === "mandatory" ? "MANDATORY" : "optional"} ${a.visit_date}${a.time ? " " + a.time : ""}
+      (${a.business_days_until === 0 ? "today" : `${a.business_days_until} business day(s)`}) ·
+      <a href="#/opp/${encodeURIComponent(a.notice_id)}">${a.title || a.notice_id}</a></div>`)}`;
+}
+
+/** Scan coverage (Gap 6): SAM key, calls used, the SAM file, UNKNOWN amendments, tallies. */
+function scanHealth(sys) {
+  const k = sys.sam_key;
+  if (!k) return "";
+  const csv = sys.csv;
+  const t = sys.tallies || {};
+  const keyless = Object.values(sys.keyless_calls?.today || {}).reduce((n, v) => n + (v.calls || 0), 0);
+  const lanes = Object.entries(t.kept_by_lane || {}).map(([l, n]) => `${l === "none" ? "no lane" : l} ${num(n)}`).join(" · ");
+  const out = Object.entries(t.screened_out || {}).filter(([, n]) => n).map(([r, n]) => `${r} ${num(n)}`).join(" · ");
+  const until = k.blocked_until ? ` until ${fmtWhen(k.blocked_until)}` : "";
+  return html`
+    <div class="section-head section"><h2>Scan coverage</h2><a class="small" href="#/settings">Settings →</a></div>
+    <div class="card stack small">
+      ${(sys.scan_warnings || []).map((w) => html`<div class="warn"><strong>${w}</strong></div>`)}
+      <div><span class="label">SAM API key</span> ${KEY_STATUS[k.status] || k.status}${k.status === "invalid" || k.status === "throttled" ? until : ""}
+        · ${num(k.calls_used_today)}/${num(k.allowance)} keyed calls today (key cap ${num(k.cap)}) · ${num(keyless)} keyless</div>
+      <div><span class="label">SAM file</span> ${csv ? html`${fmtWhen(csv.date)} · ${(csv.size_bytes / 1e6).toFixed(0)} MB · newest posting ${fmtWhen(csv.newest_posted_at)}` : "not pulled yet"}</div>
+      ${watchLine(sys.watch)}
+      ${siteVisitLines(sys.site_visits)}
+      <div><span class="label">Kept by lane</span> ${lanes || "—"}</div>
+      <div class="muted"><span class="label">Screened out</span> ${out || "—"}${t.no_deadline ? ` · ${num(t.no_deadline)} kept with no deadline` : ""}</div>
+    </div>`;
+}
 
 function summarySentence(s) {
   const parts = [];
@@ -65,6 +109,7 @@ export async function render(el, { ctx, isCurrent }) {
       <h1 id="brief-h">${greeting()}, <span class="accent">${firstName}</span></h1>
       <p class="summary">${sinceTxt} ${summarySentence(s)}</p>
       <div class="label" style="margin-top:12px">Last scan ${ago(sys.last_cycle_at)} · next ${nextScan} · digest ${sys.digest_sent_today ? "sent today" : untilText(sys.next_digest_at)}</div>
+      ${(sys.scan_warnings || []).map((w) => html`<div class="label warn" style="margin-top:6px">${w}</div>`)}
     </section>
     <div class="kpis">
       ${tile("New interested", s.new_interested, { hot: true, href: "#/opportunities?bucket=interested&sort=posted", sub: `${num(sys.buckets?.interested)} open in total` })}
@@ -123,6 +168,7 @@ export async function render(el, { ctx, isCurrent }) {
           })
             : html`<div class="muted small">No new bot notes ${act.since_source === "last_visit" ? "since your last visit" : "in the last 24 hours"}.</div>`}
         </div>
+        ${scanHealth(sys)}
       </div>
     </div>`);
 

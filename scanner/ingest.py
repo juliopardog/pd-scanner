@@ -8,9 +8,18 @@ Two sources, one normalized shape:
    changed since the last run.
 
 2. Opportunities API v2 (optional delta). Needs SAM_API_KEY. Useful for
-   catching notices posted since this morning's extract. The API caps requests
-   per day (low for keys without an entity role), so we only ask for the last
-   N days, one set-aside at a time, 1000 rows per page.
+   catching notices posted since this morning's extract. A personal key
+   without an entity role gets 10 requests a day (reset 00:00 UTC), so each
+   run makes at most SAM_API_MAX_PER_RUN (2) broad queries: no NAICS filter,
+   ptype o,k,p,r, 1000 rows, posted today; everything else is filtered
+   locally. Calls are counted locally (scanner.samcalls); a 429 or 401/403 is
+   remembered so the key is not hammered.
+
+CSV gotchas handled here and in scoring: one row per notice *version* (each
+amendment is its own notice id; `upsert` folds them into one record per
+solicitation, newest posting wins), expired notices are still listed
+(deadlines are enforced in scoring), and an awarded notice keeps its original
+Type (an AwardDate marks it awarded).
 """
 from __future__ import annotations
 
@@ -25,11 +34,17 @@ from typing import Iterable, Iterator
 import httpx
 from sqlalchemy import insert, select, update
 
-from .config import BULK_CSV_URL, SAM_API_URL, ingest_set_asides, load_profiles, settings
+from . import samcalls
+
+from .config import (BULK_CSV_URL, SAM_API_URL, ingest_notice_types, ingest_set_asides, load_profiles,
+                     settings)
 from .db import engine, opportunities, opportunity_versions, runs, utcnow
 from .identity import is_older_posting, key_for_row, material_changed, origin_key, parse_award
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
+
+# Stored and kept current, but not part of the content hash (see upsert).
+QUIET_FIELDS = ("pop_country", "award_date")
 
 HASH_FIELDS = (
     "title", "type", "set_aside_code", "response_deadline", "naics", "psc",
@@ -78,6 +93,12 @@ def _state(v) -> str | None:
     return v.upper()
 
 
+def _set_aside(v) -> str | None:
+    """'["SBA"]' -> 'SBA'; blank, NONE and '[""]' -> None (no set-aside)."""
+    from .scoring import normalize_set_aside
+    return normalize_set_aside(_clean(v))
+
+
 def content_hash(row: dict) -> str:
     h = hashlib.sha256()
     for f in HASH_FIELDS:
@@ -97,7 +118,7 @@ def normalize_csv_row(r: dict) -> dict:
         "posted_at": parse_dt(r.get("PostedDate")),
         "type": _clean(r.get("Type")),
         "base_type": _clean(r.get("BaseType")) or _clean(r.get("Type")),
-        "set_aside_code": _clean(r.get("SetASideCode")),
+        "set_aside_code": _set_aside(r.get("SetASideCode")),
         "set_aside": _clean(r.get("SetASide")),
         "response_deadline": parse_dt(r.get("ResponseDeadLine")),
         "naics": _clean(r.get("NaicsCode")),
@@ -105,6 +126,7 @@ def normalize_csv_row(r: dict) -> dict:
         "pop_city": _clean(r.get("PopCity")),
         "pop_state": _state(r.get("PopState")),
         "pop_zip": _clean(r.get("PopZip")),
+        "pop_country": _clean(r.get("PopCountry")),
         "office_state": _state(r.get("State")),
         "active": _clean(r.get("Active")),
         "contact_name": _clean(r.get("PrimaryContactFullname")),
@@ -113,8 +135,14 @@ def normalize_csv_row(r: dict) -> dict:
         "link": _clean(r.get("Link")) or f"https://sam.gov/opp/{r.get('NoticeId')}/view",
         "description": _clean(r.get("Description")),
         "award_amount": parse_award(r.get("Award$") or r.get("AwardAmount")),
+        "award_date": parse_dt(r.get("AwardDate")),
         "source": "bulk_csv",
     }
+
+
+def _api_award_date(raw: dict):
+    award = raw.get("award")
+    return parse_dt(award.get("date")) if isinstance(award, dict) else None
 
 
 def _api_award(raw: dict):
@@ -139,7 +167,7 @@ def normalize_api_row(r: dict) -> dict:
         "posted_at": parse_dt(r.get("postedDate")),
         "type": _clean(r.get("type")),
         "base_type": _clean(r.get("baseType")) or _clean(r.get("type")),
-        "set_aside_code": _clean(r.get("typeOfSetAside") or r.get("setAsideCode")),
+        "set_aside_code": _set_aside(r.get("typeOfSetAside") or r.get("setAsideCode")),
         "set_aside": _clean(r.get("typeOfSetAsideDescription") or r.get("setAside")),
         "response_deadline": parse_dt(r.get("responseDeadLine") or r.get("reponseDeadLine")),
         "naics": _clean(r.get("naicsCode")),
@@ -147,6 +175,7 @@ def normalize_api_row(r: dict) -> dict:
         "pop_city": _clean((pop.get("city") or {}).get("name")),
         "pop_state": _state((pop.get("state") or {}).get("code")),
         "pop_zip": _clean(pop.get("zip")),
+        "pop_country": _clean((pop.get("country") or {}).get("code")),
         "office_state": _state(office.get("state")),
         "active": _clean(r.get("active")),
         "contact_name": _clean(poc.get("fullName") or poc.get("fullname")),
@@ -157,6 +186,7 @@ def normalize_api_row(r: dict) -> dict:
         # if we already have it (see upsert) and fetch text only for shortlisted notices.
         "description": None,
         "award_amount": parse_award(_api_award(r)),
+        "award_date": _api_award_date(r),
         "source": "api",
     }
 
@@ -174,6 +204,13 @@ def _fit(row: dict) -> dict:
         if isinstance(v, str) and len(v) > n:
             row[k] = v[:n]
     return row
+
+
+def _norm(v):
+    """Compare datetimes as UTC instants (SQLite hands them back naive)."""
+    if isinstance(v, datetime):
+        return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v.astimezone(timezone.utc)
+    return v
 
 
 def _jsonable(v):
@@ -200,10 +237,22 @@ def _assignable(row: dict) -> dict:
     return {k: row[k] for k in UPDATABLE if k in row}
 
 
-def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
+def _effective_type(row: dict) -> str:
+    current = row.get("type") or ""
+    return (row.get("base_type") or current) if current.startswith("Modification") else current
+
+
+def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
+           notice_types: set[str] | None = None) -> dict:
     """Insert new solicitations. A new SAM notice id for one we already have
     (same solicitation number and agency) updates that row instead of inserting
-    another. Description-only edits bump `version` but not `alert_version`."""
+    another. Description-only edits bump `version` but not `alert_version`.
+
+    A row is kept when its set-aside is one a profile targets, or (intake
+    widening) when its notice type is one a profile targets, whatever the
+    set-aside (`notice_types`; scoring then decides), or when it updates a notice
+    we already store (an award or cancellation of a tracked notice)."""
+    notice_types = notice_types or set()
     from .merge import merge_duplicate_solicitations, remember_alias
 
     rows = (_fit(r) for r in rows)
@@ -228,15 +277,18 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
 
         for row in rows:
             stats["seen"] += 1
-            if not row.get("notice_id") or row.get("set_aside_code") not in allowed_set_asides:
+            if not row.get("notice_id"):
                 continue
-            stats["kept"] += 1
-            for carry in ("version", "alert_version", "first_seen_at", "updated_at"):
-                row.pop(carry, None)
             key = key_for_row(row)
             canonical_id = row["notice_id"] if row["notice_id"] in stored else None
             if canonical_id is None and key is not None:
                 canonical_id = sol_index.get(key)
+            if (canonical_id is None and row.get("set_aside_code") not in allowed_set_asides
+                    and _effective_type(row) not in notice_types):
+                continue
+            stats["kept"] += 1
+            for carry in ("version", "alert_version", "first_seen_at", "updated_at"):
+                row.pop(carry, None)
 
             if canonical_id is None:
                 row["content_hash"] = content_hash(row)
@@ -283,6 +335,14 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
             already = (not same_notice and prev.get("sam_notice_id") == row["notice_id"]
                        and not hash_changed and not material)
             if not hash_changed and not material and (same_notice or already):
+                # pop_country / award_date are not hashed (adding them would
+                # re-version every stored notice); fill them in quietly.
+                quiet = {f: row[f] for f in QUIET_FIELDS
+                         if same_notice and row.get(f) is not None and _norm(prev.get(f)) != _norm(row[f])}
+                if quiet:
+                    conn.execute(update(opportunities).where(opportunities.c.notice_id == canonical_id)
+                                 .values(**quiet))
+                    prev.update(quiet)
                 stats["unchanged"] += 1
                 continue
             flush()
@@ -325,16 +385,52 @@ def iter_csv(path: Path) -> Iterator[dict]:
             yield normalize_csv_row(r)
 
 
+class _Newest:
+    """Pass rows through, remembering the newest posting date and the row count."""
+
+    def __init__(self, rows: Iterable[dict]):
+        self.rows, self.newest, self.count = rows, None, 0
+
+    def __iter__(self) -> Iterator[dict]:
+        for r in self.rows:
+            self.count += 1
+            p = r.get("posted_at")
+            if p is not None and (self.newest is None or p > self.newest):
+                self.newest = p
+            yield r
+
+
+def _http_date(v: str | None) -> datetime | None:
+    if not v:
+        return None
+    try:
+        from email.utils import parsedate_to_datetime
+        return parsedate_to_datetime(v).astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def csv_info(path: Path, published: datetime | None, newest: datetime | None, rows: int) -> dict:
+    """What /system shows about the SAM file: its date, size and newest posting."""
+    st = path.stat()
+    date = published or datetime.fromtimestamp(st.st_mtime, timezone.utc)
+    return {"date": date.isoformat(), "size_bytes": st.st_size, "rows": rows,
+            "newest_posted_at": newest.isoformat() if newest else None}
+
+
 def ingest_bulk(force: bool = False, local_file: Path | None = None) -> dict:
     profiles = load_profiles()
     allowed = ingest_set_asides(profiles)
+    types = ingest_notice_types(profiles)
     started = utcnow()
     etag = None
+    published = None
     path = local_file
     if path is None:
         head = httpx.head(BULK_CSV_URL, timeout=60)
         head.raise_for_status()
         etag = head.headers.get("etag", "").strip('"')
+        published = _http_date(head.headers.get("last-modified"))
         if not force and etag and etag == _last_etag():
             _log_run("ingest_bulk", started, "skipped", {"reason": "etag unchanged"}, etag)
             return {"skipped": "extract unchanged since last run", "etag": etag}
@@ -346,8 +442,13 @@ def ingest_bulk(force: bool = False, local_file: Path | None = None) -> dict:
                 for chunk in resp.iter_bytes(1 << 20):
                     out.write(chunk)
         tmp.replace(path)
-    stats = upsert(iter_csv(path), allowed)
+    rows = _Newest(iter_csv(path))
+    stats = upsert(rows, allowed, types)
     stats["file"] = str(path)
+    stats["csv"] = csv_info(path, published, rows.newest, rows.count)
+    # each amendment is its own row in the file; these were folded into the
+    # record of the same solicitation (one record per solicitation)
+    stats["versions_folded"] = stats.get("linked", 0)
     _log_run("ingest_bulk", started, "ok", stats, etag)
     return stats
 
@@ -355,15 +456,19 @@ def ingest_bulk(force: bool = False, local_file: Path | None = None) -> dict:
 # -------------------------------------------------------------------- API ---
 
 def api_budget() -> dict:
-    """How many SAM.gov API calls the scanner has used today (UTC) and may still use.
+    """How many keyed SAM.gov calls the scanner has used today (UTC) and may still use.
 
     The daily bulk CSV is the backbone; the API only adds same-day freshness, so it
-    gets a small fixed allowance (SAM_API_DAILY_CALLS) spread across the day. That
-    keeps the rest of a shared key's quota free for the bots.
+    gets a small fixed allowance (SAM_API_DAILY_CALLS, never above the key's own
+    cap SAM_API_KEY_DAILY_CAP) spread across the day. That keeps the rest of a
+    shared key's quota free for the bots. Calls are counted locally
+    (scanner.samcalls); older runs' request counts are used too.
     """
     now = datetime.now(timezone.utc)
     day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     limit = max(settings.sam_api_daily_calls, 0)
+    if settings.sam_api_key_daily_cap > 0:
+        limit = min(limit, settings.sam_api_key_daily_cap)
     used, last = 0, None
     with engine.connect() as conn:
         for started, stats in conn.execute(
@@ -377,44 +482,78 @@ def api_budget() -> dict:
                 last = started
             if started >= day_start:
                 used += n
+    used = max(used, samcalls.calls_today(samcalls.KEYED, now))
     return {"limit": limit, "used": used, "left": max(limit - used, 0), "last_call": last}
 
 
-def ingest_api(days: int = 1) -> dict:
-    """One unfiltered query per run (set-asides are filtered locally), within budget."""
-    if not settings.sam_api_key:
-        return {"skipped": "SAM_API_KEY not set"}
+def _posted_from(days: int) -> str:
+    """SAM's postedFrom date (mm/dd/yyyy) in Eastern time: today, or `days` back."""
+    from zoneinfo import ZoneInfo
+    local = datetime.now(ZoneInfo(settings.tz)) - timedelta(days=max(days, 0))
+    return local.strftime("%m/%d/%Y")
+
+
+def ingest_api(days: int = 0, retry_key: bool = False) -> dict:
+    """At most SAM_API_MAX_PER_RUN broad queries per run (filtered locally), within budget.
+
+    Skips (and says why) when the key is not set, was rejected today (401/403;
+    `retry_key` tries anyway), is throttled (429, until SAM's reset), or the
+    day's allowance is used. Never raises on a rate limit."""
+    blocked = samcalls.key_block(retry=retry_key)
+    if blocked:
+        kind, why = blocked
+        if kind == "no_key":
+            return {"skipped": "SAM_API_KEY not set"}
+        return {"skipped": why, "skip_kind": kind}
     budget = api_budget()
     if budget["left"] <= 0:
-        return {"skipped": f"daily API allowance used ({budget['used']}/{budget['limit']})"}
+        return {"skipped": f"daily API allowance used ({budget['used']}/{budget['limit']})",
+                "skip_kind": "allowance"}
     # Spread the allowance over the day instead of burning it on the first runs.
-    gap = timedelta(hours=24 / budget["limit"])
-    if budget["last_call"] and datetime.now(timezone.utc) - budget["last_call"] < gap:
+    per_run = max(settings.sam_api_max_per_run, 1)
+    gap = timedelta(hours=24 * per_run / budget["limit"])
+    if budget["last_call"] and datetime.now(timezone.utc) - budget["last_call"] < gap and not retry_key:
         return {"skipped": f"last API call under {gap.total_seconds() / 3600:g}h ago",
-                "used_today": f"{budget['used']}/{budget['limit']}"}
+                "skip_kind": "spacing", "used_today": f"{budget['used']}/{budget['limit']}"}
     profiles = load_profiles()
     allowed = ingest_set_asides(profiles)
+    types = ingest_notice_types(profiles)
     started = utcnow()
-    today = datetime.now(timezone.utc)
+    today = _posted_from(0)
     params_base = {
         "api_key": settings.sam_api_key,
-        "postedFrom": (today - timedelta(days=days)).strftime("%m/%d/%Y"),
-        "postedTo": today.strftime("%m/%d/%Y"),
+        "postedFrom": _posted_from(days),
+        "postedTo": today,
         "limit": 1000,
     }
+    if settings.sam_api_ptype:
+        params_base["ptype"] = settings.sam_api_ptype
     rows: list[dict] = []
-    requests_made = 0
+    counter = samcalls.CallCounter(samcalls.KEYED)
+    max_calls = min(budget["left"], per_run)
     offset = 0
+    outcome = "ok"
     with httpx.Client(timeout=60) as client:
-        while requests_made < budget["left"]:
-            resp = client.get(SAM_API_URL, params={**params_base, "offset": offset})
-            requests_made += 1
+        while counter.calls.get("search", 0) < max_calls:
+            try:
+                resp = client.get(SAM_API_URL, params={**params_base, "offset": offset})
+            except httpx.HTTPError as e:
+                counter.record("search", ok=False)
+                outcome = f"error: {type(e).__name__}"
+                break
+            counter.record("search", ok=resp.status_code in (200, 404))
+            samcalls.record_key_response(resp.status_code, resp.headers)
             if resp.status_code == 404:
                 break
             if resp.status_code == 429:
-                _log_run("ingest_api", started, "rate_limited", {"requests": requests_made})
-                raise RuntimeError("SAM.gov API daily limit reached; bulk CSV still covers you")
-            resp.raise_for_status()
+                outcome = "rate_limited"
+                break
+            if resp.status_code in (401, 403):
+                outcome = "key_invalid"
+                break
+            if resp.status_code != 200:
+                outcome = f"error: HTTP {resp.status_code}"
+                break
             body = resp.json()
             batch = body.get("opportunitiesData") or []
             rows.extend(normalize_api_row(r) for r in batch)
@@ -422,17 +561,26 @@ def ingest_api(days: int = 1) -> dict:
             if len(batch) < 1000 or offset * 1000 >= body.get("totalRecords", 0):
                 break
             time.sleep(1)
-    stats = upsert(rows, allowed)
-    stats["requests"] = requests_made
-    _log_run("ingest_api", started, "ok", stats)
+    stats = upsert(rows, allowed, types) if rows else {"seen": 0, "kept": 0, "new": 0, "updated": 0}
+    stats["requests"] = counter.calls.get("search", 0)
+    stats["calls"] = counter.stats()
+    stats["outcome"] = outcome
+    _log_run("ingest_api", started, "ok" if outcome == "ok" else outcome.split(":")[0], stats)
     return stats
 
 
 def fetch_description(notice_id: str, desc_url: str) -> str | None:
-    """API descriptions are a URL that needs the key appended."""
-    if not settings.sam_api_key:
+    """API descriptions are a URL that needs the key appended (a keyed call)."""
+    if samcalls.key_block() or api_budget()["left"] <= 0:
         return None
-    resp = httpx.get(desc_url, params={"api_key": settings.sam_api_key}, timeout=60)
+    counter = samcalls.CallCounter(samcalls.KEYED)
+    try:
+        resp = httpx.get(desc_url, params={"api_key": settings.sam_api_key}, timeout=60)
+    except httpx.HTTPError:
+        counter.record("description", ok=False)
+        return None
+    counter.record("description", ok=resp.status_code == 200)
+    samcalls.record_key_response(resp.status_code, resp.headers)
     if resp.status_code != 200:
         return None
     try:

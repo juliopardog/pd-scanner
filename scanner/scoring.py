@@ -123,18 +123,181 @@ def _jev_gates(profile: dict) -> tuple[float | None, float | None]:
     return (float(up) if up is not None else None, float(down) if down is not None else None)
 
 
+# ---------------------------------------------------------------- intake ---
+# Gap 1 (intake widening): lanes, capture leads, review flags. All rules live in
+# the profile's `intake:` block; a profile without one scores exactly as before
+# (tracks only, set-asides from `set_asides`).
+
+NONE_SET_ASIDE = "NONE"
+STRONG_BASES = ("pop", "zip", "text")
+
+
+def normalize_set_aside(code) -> str | None:
+    """SAM writes 'no set-aside' as blank, NONE, null or '[""]', and sometimes
+    wraps a code as '["SBA"]'. Returns the bare code, or None for no set-aside."""
+    if code is None:
+        return None
+    c = str(code).strip().strip("[]").strip().strip('"').strip()
+    if not c or c.upper() in ("NONE", "NULL", "N/A"):
+        return None
+    return c
+
+
+@lru_cache(maxsize=512)
+def _rx(pattern: str) -> re.Pattern:
+    return re.compile(pattern, re.I)
+
+
+def _intake(profile: dict) -> dict:
+    v = profile.get("intake")
+    return v if isinstance(v, dict) else {}
+
+
+def _set_aside_status(code: str | None, profile: dict) -> str:
+    """eligible | none | uncertified | untargeted"""
+    set_asides = profile.get("set_asides") or {}
+    if code is None:
+        return "none" if NONE_SET_ASIDE in set_asides else "untargeted"
+    if code in set_asides:
+        return "eligible"
+    uncertified = {str(c).upper() for c in (_intake(profile).get("uncertified_set_asides") or [])}
+    return "uncertified" if code.upper() in uncertified else "untargeted"
+
+
+def rescue_worthy(code, profile: dict) -> bool:
+    """A rejected notice is worth reading attachments / asking Jev about only when
+    its set-aside is one you are certified for. Unrestricted and uncertified
+    notices (tens of thousands since the intake widening) count only when the
+    rules already kept them."""
+    return _set_aside_status(normalize_set_aside(code), profile) == "eligible"
+
+
+def _lane_family(intake: dict, track_id: str) -> list[str]:
+    return [lid for lid, cfg in (intake.get("lanes") or {}).items()
+            if isinstance(cfg, dict) and cfg.get("track") == track_id]
+
+
+def _is_construction(opp: dict, rule: dict) -> bool:
+    naics = (opp.get("naics") or "").strip()
+    psc = (opp.get("psc") or "").strip().upper()
+    return (any(naics.startswith(str(p)) for p in rule.get("construction_naics_prefixes") or ["23"])
+            or any(psc.startswith(str(p).upper()) for p in rule.get("construction_psc_prefixes") or ["Y", "Z"]))
+
+
+def lane_for(opp: dict, track_id: str, profile: dict) -> str | None:
+    """The lane a notice is in when scored on this track (None = no lanes set up).
+
+    The NAICS plan wins when it names a lane of this track's family. A
+    construction/facility notice (NAICS 23..., PSC Y/Z) on a family with a
+    flooring-dominant lane goes to that lane (A+). Otherwise the family's
+    plain lane (A for flooring, B for IT ...)."""
+    intake = _intake(profile)
+    family = _lane_family(intake, track_id)
+    if not family:
+        return None
+    lanes = intake.get("lanes") or {}
+    naics = (opp.get("naics") or "").strip()
+    excluded = {str(n) for n in intake.get("excluded_naics") or []}
+    plan = None if naics in excluded else (intake.get("naics_lanes") or {}).get(naics)
+    if plan in family:
+        return plan
+    dominant = [lid for lid in family if lanes[lid].get("flooring_dominant")]
+    if dominant and _is_construction(opp, intake.get("flooring_rule") or {}):
+        planned = set((intake.get("naics_lanes") or {}).values())
+        return next((lid for lid in dominant if lid not in planned), dominant[0])
+    return next((lid for lid in family if not lanes[lid].get("flooring_dominant")), family[0])
+
+
+def flooring_dominant(title: str, body: str, rule: dict, docs: str = "") -> tuple[bool, str]:
+    """Flooring is the main work: flooring word in the title, or at least N in the
+    description (or, when the description says little, N in the attachments)
+    while the title is not a renovation/construction/HVAC job."""
+    rx = _rx(rule.get("title_regex") or r"\b(floor|flooring|carpet)\b")
+    m = rx.search(title)
+    if m:
+        return True, f"'{m.group(0)}' in title"
+    n = len(rx.findall(body))
+    need = int(rule.get("min_description_matches", 3))
+    excl = rule.get("exclude_title_regex")
+    bad = _rx(excl).search(title) if excl else None
+    if n >= need and not bad:
+        return True, f"flooring mentioned {n}x in description"
+    nd = len(rx.findall(docs)) if docs else 0
+    if nd >= need and not bad:
+        return True, f"flooring mentioned {nd}x in documents"
+    if bad:
+        return False, f"title says '{bad.group(0)}' (construction/renovation, not a flooring job)"
+    return False, f"no flooring word in title and only {n} in description (need {need})"
+
+
+def _geography(mode: str, lane_cfg: dict, loc: dict, targets: dict, title: str, text: str,
+               remote_pass: float | None, jev_it_remote: float | None) -> tuple[float, str | None, str | None]:
+    """(points, reason, reject reason) for one lane's location rule."""
+    state, basis = loc["state"], loc["basis"]
+    strong = basis in STRONG_BASES
+    where = ("place of performance" if basis == "pop" else "named in text" if basis == "text"
+             else loc.get("note") or basis)
+    if mode == "states":
+        allowed = {str(s).upper() for s in lane_cfg.get("states") or []}
+        if strong and state in allowed:
+            pts = targets.get(state, 0)
+            return pts, f"+{pts:g} {state} ({where}; in this lane's states)", None
+        if strong:
+            return 0, None, f"work is in {state}, outside this lane's states"
+        return 0, "+0 no place of performance stated", None
+    if strong and state in targets:
+        return targets[state], f"+{targets[state]} {state} ({where})", None
+    if mode == "delivery":
+        rx = lane_cfg.get("delivery_regex")
+        m = _rx(rx).search(title) if rx else None
+        if m:
+            return 0, f"+0 delivery-only goods ('{m.group(0)}' in title): ships anywhere", None
+    if mode == "remote":
+        rx = lane_cfg.get("remote_regex")
+        m = _rx(rx).search(text) if rx else None
+        if loc["remote"] or m:
+            sig = f" ('{m.group(0)}')" if m else ""
+            return 0, f"+0 remote/nationwide work{sig}", None
+    if state in targets and basis == "office":
+        return 2, f"+2 location unconfirmed; contracting office in {state} (verify)", None
+    if basis in ("office", "unknown"):
+        if mode in ("remote", "delivery"):
+            return -5, "-5 location unknown (may be remote)", None
+        return 0, None, "location unknown and track requires on-site work"
+    if mode == "remote" and remote_pass is not None and jev_it_remote is not None and jev_it_remote >= remote_pass:
+        # The listed state is often just where the agency sits; Jev read the
+        # work and says it can be done remotely.
+        return -5, f"-5 listed in {state}, but Jev rates it remote-capable IT ({jev_it_remote:.0%})", None
+    why = f"work is in {state}, outside target states"
+    if mode == "remote" and jev_it_remote is not None:
+        why += f" (Jev: remote-capable IT {jev_it_remote:.0%})"
+    return 0, None, why
+
+
 def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text: str = "",
                  jev: dict | None = None) -> dict:
-    """jev: the notice's latest Jev answers {fit, it_remote, line} (optional)."""
+    """jev: the notice's latest Jev answers {fit, it_remote, line} (optional).
+
+    Result keys: score, bucket (interested|maybe|not_useful), track, lane,
+    pursuit (bid|capture: a Sources Sought/Presolicitation is a capture lead,
+    "not a bid yet"), flags (review flags such as CERTIFICATION, LARGE_VEHICLE),
+    reasons, rejected_by, resolved_state, location_basis, location_confidence,
+    location_note."""
     now = now or datetime.now(timezone.utc)
     jev = jev or {}
     jev_it_remote, jev_fit = jev.get("it_remote"), jev.get("fit")
     reasons: list[str] = []
-    targets = {str(k).upper(): v for k, v in (profile.get("geography", {}).get("states") or {}).items()}
-    loc = geo.resolve(opp, set(targets))
+    flags: list[str] = []
+    intake = _intake(profile)
+    lanes_cfg = intake.get("lanes") or {}
+    geo_cfg = profile.get("geography") or {}
+    targets = {str(k).upper(): v for k, v in (geo_cfg.get("states") or {}).items()}
+    loc = geo.resolve(opp, set(targets), geo_cfg.get("zip3"))
     result = {
-        "score": 0.0, "bucket": "not_useful", "track": None, "reasons": reasons,
-        "rejected_by": None, "resolved_state": loc["state"], "location_basis": loc["basis"],
+        "score": 0.0, "bucket": "not_useful", "track": None, "lane": None, "pursuit": None,
+        "flags": flags, "reasons": reasons, "rejected_by": None, "resolved_state": loc["state"],
+        "location_basis": loc["basis"], "location_confidence": loc.get("confidence"),
+        "location_note": loc.get("note"),
     }
 
     def reject(rule: str, why: str) -> dict:
@@ -142,10 +305,16 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
         result["rejected_by"] = rule
         return result
 
+    def flag(name: str, why: str) -> None:
+        if name not in flags:
+            flags.append(name)
+        reasons.append(f"⚑ {name}: {why}")
+
     # ---- hard filters --------------------------------------------------
     set_asides = profile.get("set_asides") or {}
-    code = opp.get("set_aside_code")
-    if code not in set_asides:
+    code = normalize_set_aside(opp.get("set_aside_code"))
+    sa_status = _set_aside_status(code, profile)
+    if sa_status == "untargeted":
         return reject("set_aside", f"set-aside {code or 'none'} not targeted")
     if (opp.get("active") or "Yes").lower() not in ("yes", "true"):
         return reject("inactive", "notice is archived/inactive")
@@ -158,11 +327,26 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     effective = base_type if current_type.startswith("Modification") else current_type
     if effective not in types:
         return reject("notice_type", f"type '{effective}' not targeted")
+    if opp.get("award_date"):
+        # the bulk CSV keeps the original type on some awarded notices; an
+        # award date means the contract went out already
+        return reject("awarded", f"already awarded ({str(opp['award_date'])[:10]}); "
+                                 f"the type still says {effective}")
     base_type = effective
+    capture_types = intake.get("capture_types") or []
+    pursuit = "capture" if base_type in capture_types else "bid"
+    result["pursuit"] = pursuit
+    if sa_status == "uncertified":
+        if pursuit == "bid":
+            return reject("set_aside", f"set-aside {code} is one you are not certified for")
+        flag("CERTIFICATION", f"set-aside {code} is one you are not certified for; "
+                              "capture lead only (teaming angle?)")
     title = (opp.get("title") or "").lower()
     body = (opp.get("description") or "").lower()
     if "cancel" in (opp.get("type") or "").lower() and re.search(r"\bcancel", title):
         return reject("cancelled", "notice appears cancelled")
+    if loc.get("overseas"):
+        return reject("overseas", f"place of performance is outside the US ({opp.get('pop_country')})")
     deadline = opp.get("response_deadline")
     days_left = None
     if deadline is not None:
@@ -171,8 +355,8 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
         days_left = (deadline - now).total_seconds() / 86400
         if days_left < 0:
             return reject("deadline_passed", f"response deadline {deadline:%Y-%m-%d} passed")
-        if days_left < profile.get("min_days_to_respond", 0):
-            return reject("deadline_too_close", f"only {days_left:.1f} days to respond")
+    excluded_naics = {str(n) for n in intake.get("excluded_naics") or []}
+    naics = (opp.get("naics") or "").strip()
 
     # ---- per-track relevance ------------------------------------------
     min_relevance = profile.get("min_relevance", 15)
@@ -181,37 +365,36 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     remote_pass = _jev_remote_pass(profile)
     promote_at, drop_below = _jev_gates(profile)
     promote = promote_at is not None and jev_fit is not None and jev_fit >= promote_at
+    text = f"{title}\n{body}"
     best, cands = None, {}
     for track_id, track in (profile.get("tracks") or {}).items():
         rel, why = _score_track(opp, track, title, body, docs, doc_cfg)
-        # geography is track-specific (IT can be remote, flooring can't)
-        geo_pts, geo_why, geo_reject = 0, None, None
-        state, basis = loc["state"], loc["basis"]
-        if state in targets and basis in ("pop", "text"):
-            geo_pts, geo_why = targets[state], f"+{targets[state]} {state} ({'place of performance' if basis == 'pop' else 'named in text'})"
-        elif loc["remote"] and track.get("remote_ok"):
-            geo_why = "+0 remote/nationwide work"
-        elif state in targets and basis == "office":
-            geo_pts, geo_why = 2, f"+2 location unconfirmed; contracting office in {state}"
-        elif basis in ("office", "unknown") and track.get("remote_ok"):
-            geo_pts, geo_why = -5, "-5 location unknown (may be remote)"
-        elif basis in ("office", "unknown"):
-            geo_reject = "location unknown and track requires on-site work"
-        elif (track.get("remote_ok") and remote_pass is not None and jev_it_remote is not None
-              and jev_it_remote >= remote_pass):
-            # The listed state is often just where the agency sits; Jev read the
-            # work and says it can be done remotely.
-            geo_pts, geo_why = -5, f"-5 listed in {state}, but Jev rates it remote-capable IT ({jev_it_remote:.0%})"
-        else:
-            geo_reject = f"work is in {state}, outside target states"
-            if track.get("remote_ok") and jev_it_remote is not None:
-                geo_reject += f" (Jev: remote-capable IT {jev_it_remote:.0%})"
-        cand = {"track": track_id, "rel": rel, "why": why, "geo_pts": geo_pts,
-                "geo_why": geo_why, "geo_reject": geo_reject}
+        lane = lane_for(opp, track_id, profile)
+        lane_cfg = lanes_cfg.get(lane) or {}
+        block = None
+        if code is None and not track.get("no_set_aside"):
+            block = ("set_aside", f"no set-aside, and the '{track_id}' track only takes set-asides "
+                                  f"(tracks.{track_id}.no_set_aside)")
+        elif code is None and naics in excluded_naics:
+            block = ("set_aside", f"no set-aside, and NAICS {naics} is deliberately outside the NAICS plan")
+        elif lane_cfg.get("title_regex") and not _rx(lane_cfg["title_regex"]).search(title):
+            block = ("not_relevant", f"lane {lane} needs a matching word in the title")
+        dominant_why = None
+        if block is None and lane_cfg.get("flooring_dominant"):
+            ok, dominant_why = flooring_dominant(title, body, intake.get("flooring_rule") or {}, docs)
+            if not ok:
+                block = ("not_flooring", f"lane {lane}: flooring is not the main work ({dominant_why})")
+        # geography is lane/track-specific (IT can be remote, flooring can't)
+        mode = lane_cfg.get("geography") or ("remote" if track.get("remote_ok") else "onsite")
+        geo_pts, geo_why, geo_reject = _geography(mode, lane_cfg, loc, targets, title, text,
+                                                  remote_pass, jev_it_remote)
+        if block is None and geo_reject:
+            block = ("geography", geo_reject)
+        cand = {"track": track_id, "lane": lane, "rel": rel, "why": why, "geo_pts": geo_pts,
+                "geo_why": geo_why, "block": block, "dominant_why": dominant_why}
+        cand["rank"] = (block is None and rel >= min_relevance, rel + geo_pts)
         cands[track_id] = cand
-        rank = (geo_reject is None and rel >= min_relevance, rel + geo_pts)
-        if best is None or rank > best["rank"]:
-            cand["rank"] = rank
+        if best is None or cand["rank"] > best["rank"]:
             best = cand
 
     if best is None:
@@ -219,23 +402,65 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     promoted_track = False
     if best["rel"] < min_relevance and promote:
         # Keywords missed it but Jev rates it a strong fit: use the track Jev
-        # names (if its location rules allow), else any track that allows it.
+        # names (if its rules allow), else any track that allows it.
         order = sorted(cands.values(), key=lambda c: (c["track"] != jev.get("line"), -c["rel"]))
-        alt = next((c for c in order if c["geo_reject"] is None), None)
+        alt = next((c for c in order if c["block"] is None), None)
         if alt is not None:
             best, promoted_track = alt, True
     result["track"] = best["track"]
+    result["lane"] = best["lane"]
+    lane_cfg = lanes_cfg.get(best["lane"]) or {}
+    never_no_bid = bool(lane_cfg.get("never_no_bid"))
     reasons.extend(best["why"])
     if best["rel"] < min_relevance and not promoted_track:
+        result["lane"] = None           # no lane for work that is not in any track
         return reject("not_relevant", f"relevance {best['rel']:g} < {min_relevance} for best track '{best['track']}'")
-    if best["geo_reject"]:
-        return reject("geography", best["geo_reject"])
+    if best["block"]:
+        return reject(*best["block"])
+    if best["lane"]:
+        reasons.append(f"lane {best['lane']}: {lane_cfg.get('label') or best['lane']}")
+    if best["dominant_why"]:
+        reasons.append(f"flooring is the main work ({best['dominant_why']})")
+
+    # ---- out-of-capability & review flags (title) -------------------
+    hits = [(name, m.group(0)) for name, rx in (intake.get("out_of_capability") or {}).items()
+            if (m := _rx(str(rx)).search(title))]
+    hard = [(n, w) for n, w in hits if n == "clearance" or not never_no_bid]
+    if hard and pursuit == "bid":
+        return reject("out_of_capability", "title looks like work outside your capability: "
+                      + ", ".join(f"{n.replace('_', ' ')} ('{w}')" for n, w in hard))
+    for name, word in hits:
+        flag("CLEARANCE" if name == "clearance" else "OUT_OF_CAPABILITY",
+             f"title suggests {name.replace('_', ' ')} ('{word}'); review")
+    for name, rx in (intake.get("review_flags") or {}).items():
+        m = _rx(str(rx)).search(title)
+        if m:
+            flag(str(name), f"'{m.group(0)}' in title; review")
+            if pursuit == "capture" and name == "LARGE_VEHICLE":
+                flag("SIZE", "may be large; capture leads are never rejected for size")
+    if days_left is not None and days_left < profile.get("min_days_to_respond", 0):
+        if not never_no_bid:
+            return reject("deadline_too_close", f"only {days_left:.1f} days to respond")
+        flag("DEADLINE", f"only {days_left:.1f} days to respond (kept: lane {best['lane']} is never auto-no-bid)")
 
     # ---- context bonuses ----------------------------------------------
     total = best["rel"]
-    total += set_asides[code]; reasons.append(f"+{set_asides[code]} set-aside {code}")
+    if code is None:
+        pts = set_asides.get(NONE_SET_ASIDE, 0)
+        total += pts
+        reasons.append(f"+{pts} No set-aside: competing with large businesses")
+        if "NO_SET_ASIDE" not in flags:
+            flags.append("NO_SET_ASIDE")
+    elif sa_status == "uncertified":
+        reasons.append(f"+0 set-aside {code} (not certified)")
+    else:
+        total += set_asides[code]; reasons.append(f"+{set_asides[code]} set-aside {code}")
     total += types[base_type]; reasons.append(f"+{types[base_type]} {base_type}")
+    if pursuit == "capture":
+        reasons.append("capture lead: not a bid yet")
     total += best["geo_pts"]; reasons.append(best["geo_why"])
+    if loc.get("confidence") in ("MEDIUM", "LOW") and loc["basis"] in ("text", "zip", "office"):
+        reasons.append(f"location {loc['confidence']} confidence: {loc.get('note')}")
     if days_left is not None and days_left < profile.get("tight_deadline_days", 0):
         total -= 10; reasons.append(f"-10 tight deadline ({days_left:.1f} days)")
 
@@ -246,12 +471,25 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
                        f"({jev_fit:.0f} ≥ {promote_at:g})")
         total = float(jev_fit)
     result["score"] = round(total, 1)
-    result["bucket"] = ("interested" if total >= th.get("interested", 60)
-                        else "maybe" if total >= th.get("maybe", 35) else "not_useful")
+    bucket = ("interested" if total >= th.get("interested", 60)
+              else "maybe" if total >= th.get("maybe", 35) else "not_useful")
+    floor = lane_cfg.get("min_bucket")
+    if floor == "maybe" and bucket == "not_useful":
+        reasons.append(f"kept as maybe: lane {best['lane']} is never auto-no-bid (score {total:g})")
+        bucket = "maybe"
+    if "CERTIFICATION" in flags and bucket == "interested":
+        reasons.append("capped at maybe: set-aside you are not certified for")
+        bucket = "maybe"
+    result["bucket"] = bucket
     if (drop_below is not None and jev_fit is not None and jev_fit < drop_below
             and result["bucket"] != "not_useful"):
-        reject("jev", f"Jev rates it not Pardo's work (fit {jev_fit:.0f} < {drop_below:g}); rules gave {total:g}")
-        result["bucket"] = "not_useful"
+        if never_no_bid:
+            flag("JEV_LOW_FIT", f"Jev rates it not Pardo's work (fit {jev_fit:.0f} < {drop_below:g}); "
+                                f"kept for review because lane {best['lane']} is never auto-no-bid")
+            result["bucket"] = "maybe"
+        else:
+            reject("jev", f"Jev rates it not Pardo's work (fit {jev_fit:.0f} < {drop_below:g}); rules gave {total:g}")
+            result["bucket"] = "not_useful"
     return result
 
 
@@ -315,6 +553,9 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                     "notice_id": opp["notice_id"], "profile_id": pid, "score": s["score"],
                     "bucket": s["bucket"], "track": s["track"], "resolved_state": s["resolved_state"],
                     "location_basis": s["location_basis"], "reasons": s["reasons"],
+                    "lane": s.get("lane"), "pursuit": s.get("pursuit"), "flags": s.get("flags") or [],
+                    "location_confidence": s.get("location_confidence"),
+                    "location_note": (s.get("location_note") or "")[:128] or None,
                     "rejected_by": s["rejected_by"], "notice_version": opp["version"],
                     "profile_hash": phash, "scored_at": utcnow(),
                 }

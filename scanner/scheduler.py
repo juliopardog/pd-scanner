@@ -5,6 +5,9 @@
 - once a day at SCANNER_DIGEST_HOUR (local time of SCANNER_TZ, default 7am
   America/New_York): a fresh scan followed by the email digest. Whether today's
   digest went out is recorded in the database, so restarts never send it twice.
+- every DEADLINE_TICK (15 min) between scans: deadline-ladder alerts only (Gap 7;
+  database + email/webhook, no SAM calls), so the 4-hour alert is not late by a
+  whole scan interval.
 
 Each cycle is logged in `runs` (job "cycle"); see scanner/cycle.py.
 
@@ -20,7 +23,8 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 
-from . import health, ingest
+from . import deadlines, health, ingest
+from .config import load_profiles
 from .config import settings
 from .cycle import run_cycle
 from .db import engine, init_db, runs, utcnow
@@ -29,6 +33,7 @@ INTERVAL = settings.interval_hours * 3600
 DIGEST_HOUR = settings.digest_hour
 TZ = ZoneInfo(settings.tz)
 TICK = 300  # seconds between checks of "is anything due?"
+DEADLINE_TICK = 900  # seconds between deadline-alert checks between scans
 
 
 def digest_sent_today(now: datetime) -> bool:
@@ -79,9 +84,20 @@ def gpr_tick() -> None:
 # ---- end GPR ----
 
 
+def deadline_tick() -> None:
+    """Deadline alerts between scans (the sync itself runs in each scan)."""
+    try:
+        st = deadlines.run_alerts(load_profiles())
+        if st.get("due"):
+            print("  deadline alerts:", st, flush=True)
+    except Exception:
+        traceback.print_exc()
+
+
 def main() -> None:
     init_db()
     last_scan = 0.0
+    last_deadlines = time.monotonic()
     while True:
         try:
             now = datetime.now(TZ)
@@ -92,6 +108,10 @@ def main() -> None:
                 finally:
                     last_scan = time.monotonic()
                     check_health()
+                    last_deadlines = time.monotonic()
+            elif time.monotonic() - last_deadlines >= DEADLINE_TICK:
+                deadline_tick()
+                last_deadlines = time.monotonic()
             gpr_tick()
         except Exception:
             traceback.print_exc()

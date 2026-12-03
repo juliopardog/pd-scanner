@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    JSON, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
+    JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
     Text, UniqueConstraint, create_engine, event,
 )
 
@@ -45,6 +45,7 @@ opportunities = Table(
     Column("pop_city", String(128)),
     Column("pop_state", String(8), index=True),
     Column("pop_zip", String(16)),
+    Column("pop_country", String(32)),       # PopCountry (USA, JPN ...); blank = not stated
     Column("office_state", String(8)),
     Column("active", String(8)),
     Column("contact_name", String(255)),
@@ -55,6 +56,12 @@ opportunities = Table(
     Column("source", String(16)),           # bulk_csv | api
     Column("content_hash", String(64)),
     Column("award_amount", String(32)),    # SAM Award$; empty until an award is posted
+    # SAM AwardDate. Awarded notices keep their original Type in the CSV, so a
+    # date here means "awarded" whatever the type says (scan health, Gap 6).
+    Column("award_date", DateTime(timezone=True)),
+    # Keyless amendment watcher (Gap 2): OK | CHANGED | UNKNOWN (SAM history
+    # could not be read: never report "no change"). Null = not watched yet.
+    Column("amendment_status", String(16), index=True),
     Column("version", Integer, default=1),
     Column("alert_version", Integer, default=1),
     Column("first_seen_at", DateTime(timezone=True), default=utcnow),
@@ -85,6 +92,15 @@ scores = Table(
     Column("notice_version", Integer),
     Column("profile_hash", String(64)),
     Column("scored_at", DateTime(timezone=True), default=utcnow),
+    # Intake widening (Gap 1). lane: A | A* | A+ | B | C | D (profile intake.lanes).
+    # pursuit: bid | capture (Sources Sought / Presolicitation = "not a bid yet").
+    # flags: review flags, e.g. ["NO_SET_ASIDE", "CERTIFICATION", "LARGE_VEHICLE"].
+    # location_confidence: HIGH | MEDIUM | LOW; location_note: how the state was found.
+    Column("lane", String(8), index=True),
+    Column("pursuit", String(16), index=True),
+    Column("flags", JSON),
+    Column("location_confidence", String(8)),
+    Column("location_note", String(128)),
     UniqueConstraint("notice_id", "profile_id", name="uq_score"),
 )
 
@@ -383,6 +399,178 @@ gpr_alerts = Table(
     UniqueConstraint("esource_number", "kind", "day", "channel", name="uq_gpr_alert"),
 )
 # ---- end GPR -----------------------------------------------------------------
+# SAM.gov calls per UTC day, counted locally (scanner.samcalls). source:
+# sam_keyed (uses the API key: search, description) | sam_keyless (public
+# endpoints: detail, history, resources, download). failures = non-2xx/errors.
+api_call_counts = Table(
+    "api_call_counts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("day", String(10), index=True),          # YYYY-MM-DD (UTC)
+    Column("source", String(16)),
+    Column("kind", String(16)),
+    Column("calls", Integer, default=0),
+    Column("failures", Integer, default=0),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("day", "source", "kind", name="uq_api_call_counts"),
+)
+
+# The SAM API key's last known state (one row, name "sam_api"). Persisted so a
+# 429 or a revoked key stops keyed calls across restarts (scanner.samcalls).
+api_key_state = Table(
+    "api_key_state", metadata,
+    Column("name", String(32), primary_key=True),
+    Column("status", String(16)),                   # ok | invalid | throttled
+    Column("blocked_until", DateTime(timezone=True), nullable=True),
+    Column("http_status", Integer, nullable=True),
+    Column("detail", Text, nullable=True),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# SAM amendment / cancellation watcher (Gap 2, scanner.watcher): one row per
+# watched notice with the last good SAM snapshot and the check's outcome.
+# manual_* are Julio's hand-entered values: the watcher reports SAM changes
+# next to them and never overwrites them.
+notice_watch = Table(
+    "notice_watch", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("sam_latest_id", String(64)),            # current SAM posting (latest="1", highest index)
+    Column("status", String(16), index=True),       # OK | CHANGED | CANCELLED | UNKNOWN
+    Column("status_detail", Text),                  # warning text for UNKNOWN, diff summary otherwise
+    Column("snapshot", JSON),                       # last GOOD snapshot (never replaced by a failed check)
+    Column("amendment_number", Integer),            # from attachment names / title, else modify count
+    Column("amendment_basis", String(16)),          # attachment | title | versions
+    Column("amendment_verify", Boolean, default=False),   # true when only versions were counted
+    Column("deadline_confidence", String(8)),       # HIGH | LOW (date with no time: 11:59 PM ET assumed)
+    Column("deadline_note", Text),
+    Column("manual_deadline", DateTime(timezone=True)),
+    Column("manual_amendment_number", Integer),
+    Column("manual_by", String(64)),
+    Column("manual_at", DateTime(timezone=True)),
+    Column("failures", Integer, default=0),         # consecutive failed checks
+    Column("first_checked_at", DateTime(timezone=True)),
+    Column("last_checked_at", DateTime(timezone=True), index=True),
+    Column("last_ok_at", DateTime(timezone=True)),
+)
+
+# Every check that found changes (and what was sent about it).
+watch_events = Table(
+    "watch_events", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64)),
+    Column("sam_latest_id", String(64)),
+    Column("diffs", JSON),                          # [{"kind", "text", "old", "new"}]
+    Column("stage", String(16)),                    # the notice's label (or "score") at the time
+    Column("revalidate", Boolean, default=False),   # RE-VALIDATION REQUIRED was raised
+    Column("email_status", String(16)),             # sent | failed | skipped | off
+    Column("webhook_status", String(16)),
+    Column("detail", Text),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Solicitation-document gate (Gap 4, scanner.gate): structured risk fields from
+# the SAM description + attachment text. Re-evaluated when that text changes.
+document_gates = Table(
+    "document_gates", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64)),
+    Column("input_hash", String(64)),               # text + deadline + rules; unchanged -> skip
+    Column("result", String(8), index=True),        # PASS | REVIEW | FAIL
+    Column("reasons", JSON),                        # reason codes, e.g. ["SITE_VISIT_CONFLICT", "SIZE"]
+    Column("notes", JSON),                          # plain-English notes, one per finding
+    Column("confidence", String(8)),                # HIGH | MEDIUM | LOW
+    Column("text_read", Boolean, default=False),    # description or attachment text was available
+    Column("doc_chars", Integer, default=0),
+    Column("site_visit", JSON),                     # {status, kind, dates[], date, time, snippet, ...}
+    Column("site_visit_status", String(24), index=True),
+    Column("site_visit_date", DateTime(timezone=True), index=True),   # the single date, if any
+    Column("questions_deadline", DateTime(timezone=True)),
+    Column("questions_text", Text),
+    Column("magnitude", JSON),                      # {low, high, text, flag}
+    Column("davis_bacon", String(16)),              # APPLIES | REFERENCED | NOT_APPLICABLE | AMBIGUOUS | NONE
+    Column("sca", String(16)),
+    Column("flags", JSON),                          # BONDING, PAST_PERFORMANCE, ... with snippets
+    Column("trades", JSON),                         # {counted: [...], count, sf, new_building, hit}
+    Column("jev", JSON),                            # second opinion where the regex was ambiguous
+    Column("evaluated_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# One row per notice per day a site-visit alert went out (re-flagged daily
+# while the visit is inside the business-day window).
+site_visit_alerts = Table(
+    "site_visit_alerts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64)),
+    Column("alert_day", String(10), index=True),    # YYYY-MM-DD (ET)
+    Column("visit_date", String(10)),
+    Column("tier", String(16)),                     # mandatory | optional
+    Column("email_status", String(16)),             # sent | failed | off | skipped
+    Column("webhook_status", String(16)),
+    Column("detail", Text),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("notice_id", "profile_id", "alert_day", name="uq_site_visit_alert"),
+)
+
+# Contract value scoping ladder (Gap 5): one row per notice. Never a made-up
+# number: when no rung matches (or history spans too widely) the value is
+# "unknown" with what is needed to price it.
+value_estimates = Table(
+    "value_estimates", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64)),
+    Column("input_hash", String(64)),
+    Column("est_value_low", Float),                 # rounded (see value.round_value); null when unknown
+    Column("est_value_high", Float),
+    Column("est_value_basis", Text),                # plain-English basis, or "unknown"
+    Column("est_value_confidence", String(8), index=True),   # HIGH | MEDIUM | LOW | UNKNOWN
+    Column("rung", String(16), index=True),         # stated | predecessor | office_psc | agency_psc | unknown
+    Column("needed", Text),                         # what would price it, when unknown
+    Column("display", String(64)),                  # "$40K–$120K" / "unknown"
+    Column("history", JSON),                        # awards shown as "history, not an estimate"
+    Column("note", Text),                           # resell cash-to-front note
+    Column("evidence", JSON),                       # snippet / award ids / pool sizes behind the rung
+    Column("evaluated_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Deadline ladder (Gap 7): one row per version of each dated obligation.
+# (notice, kind, slot) has at most one active row; a change supersedes it and
+# the old row stays as history. Manual rows are never replaced by scans.
+notice_deadlines = Table(
+    "notice_deadlines", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("kind", String(16), index=True),         # DUE | QUESTIONS | SITE_VISIT | AMENDMENT_ACK | ORAL | OTHER
+    Column("slot", String(64), default=""),         # "" or a name for several of one kind (manual OTHER)
+    Column("version", Integer, default=1),          # +1 on every change of this (notice, kind, slot)
+    Column("at", DateTime(timezone=True), index=True),
+    Column("confidence", String(8)),                # HIGH | MEDIUM | LOW (date only: time assumed)
+    Column("source", String(16)),                   # sam | watch | gate | text | manual
+    Column("label", Text),
+    Column("note", Text),
+    Column("text", Text),                           # the sentence it came from
+    Column("active", Boolean, default=True, index=True),
+    Column("status", String(16)),                   # active | superseded | removed | reported | cleared
+    Column("author", String(64)),                   # manual rows: who entered it
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("superseded_at", DateTime(timezone=True)),
+)
+
+# Deadline alerts sent: each threshold once per deadline version (row id).
+deadline_alerts = Table(
+    "deadline_alerts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("deadline_id", Integer, index=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64)),
+    Column("kind", String(16)),
+    Column("threshold", String(8)),                 # 7d | 72h | 24h | 4h (profile deadlines.thresholds)
+    Column("deadline_at", DateTime(timezone=True)),
+    Column("email_status", String(16)),             # sent | failed | off
+    Column("webhook_status", String(16)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("deadline_id", "profile_id", "threshold", name="uq_deadline_alert"),
+)
 
 
 def as_utc(dt: datetime | None) -> datetime | None:
@@ -420,6 +608,26 @@ def ensure_schema() -> None:
         ):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
+        if "pop_country" not in cols:   # intake widening (Gap 1): overseas filter
+            conn.execute(text("ALTER TABLE opportunities ADD COLUMN pop_country VARCHAR(32)"))
+        ts = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
+        for name, ddl in (("award_date", ts), ("amendment_status", "VARCHAR(16)")):   # Gap 6 / Gap 2
+            if name not in cols:
+                conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_opportunities_amendment_status "
+                          "ON opportunities (amendment_status)"))
+        score_cols = {c["name"] for c in inspect(conn).get_columns("scores")}
+        for name, ddl in (
+            ("lane", "VARCHAR(8)"),
+            ("pursuit", "VARCHAR(16)"),
+            ("flags", "JSON"),
+            ("location_confidence", "VARCHAR(8)"),
+            ("location_note", "VARCHAR(128)"),
+        ):
+            if name not in score_cols:
+                conn.execute(text(f"ALTER TABLE scores ADD COLUMN {name} {ddl}"))
+        for name in ("lane", "pursuit"):
+            conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_scores_{name} ON scores ({name})"))
         conn.execute(text(
             "UPDATE opportunities SET sam_notice_id = notice_id "
             "WHERE sam_notice_id IS NULL OR sam_notice_id = ''"))

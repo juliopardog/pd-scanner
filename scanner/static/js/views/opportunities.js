@@ -1,7 +1,7 @@
 import { get } from "../api.js";
 import {
-  agency, bucketBadge, due, empty, errorBox, html, LABELS, labelBadge, mount, num, place, REJECT,
-  scoreRing, setAsideBadge, skeleton, trackName,
+  agency, bucketBadge, captureBadge, due, empty, errorBox, html, LABELS, labelBadge, laneBadge, LANES, mount, num,
+  place, REJECT, scoreRing, setAsideBadge, skeleton, trackName,
 } from "../ui.js";
 
 const SET_ASIDES = { sdvosb: ["SDVOSBC", "SDVOSBS"], va: ["VSA", "VSS"], sb: ["SBA", "SBP"] };
@@ -12,6 +12,7 @@ function readFilters(params) {
     q: params.q || "", bucket: (params.bucket || "interested,maybe").split(",").filter(Boolean),
     nu: params.nu === "1", passed: params.passed === "1", track: params.track || "", state: params.state || "", sa: params.sa || "",
     due: params.due || "", label: params.label || "", sort: params.sort || "score",
+    lane: params.lane || "", pursuit: params.pursuit || "",
   };
 }
 
@@ -20,7 +21,7 @@ function toHash(f) {
   if (f.q) p.set("q", f.q);
   const b = f.bucket.join(",");
   if (b && b !== "interested,maybe") p.set("bucket", b);
-  for (const k of ["track", "state", "sa", "due", "label"]) if (f[k]) p.set(k, f[k]);
+  for (const k of ["track", "state", "sa", "due", "label", "lane", "pursuit"]) if (f[k]) p.set(k, f[k]);
   if (f.nu) p.set("nu", "1");
   if (f.passed) p.set("passed", "1");
   if (f.sort !== "score") p.set("sort", f.sort);
@@ -34,6 +35,7 @@ function apiParams(f, offset) {
   return {
     bucket: buckets.length ? buckets : ["interested", "maybe"], q: f.q, track: f.track, state: f.state,
     set_aside: f.sa ? SET_ASIDES[f.sa] : undefined, due_within_days: f.due, labels: f.label ? [f.label] : undefined,
+    lane: f.lane ? [f.lane] : undefined, pursuit: f.pursuit || undefined,
     sort: f.sort, limit: PAGE, offset, open_only: true,
     // hide ones you decided against, unless asked (or you filter by that label)
     exclude_labels: f.passed || f.label ? undefined : ["no_bid", "not_interested", "lost"],
@@ -58,7 +60,7 @@ function row(o) {
   return html`
   <a class="orow" href="#/opp/${encodeURIComponent(o.notice_id)}">
     <div class="c-score">${scoreRing(o.score, { size: "sm", bucket: o.bucket })}</div>
-    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)}</div>
+    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)}</div>
       ${o.bucket === "not_useful" ? html`<div class="reject">rejected: ${REJECT[o.rejected_by] || o.rejected_by || "score below 35"}</div>` : ""}</div>
     <div class="c-meta">
       <span class="c-sa">${setAsideBadge(o.set_aside_code)}</span>
@@ -86,6 +88,8 @@ export async function render(el, { params, ctx, isCurrent }) {
         <div class="field search"><label class="label" for="f-q">Search</label>
           <input class="input" id="f-q" name="q" type="search" placeholder="Title, description or solicitation #" value="${f.q}"></div>
         ${sel("track", "Track", f.track, [["", "Any track"], ...(tracks.length ? tracks : [["cloud_it", "Cloud & IT"], ["flooring", "Commercial Flooring"]])])}
+        ${sel("lane", "Lane", f.lane, [["", "Any lane"], ...Object.entries(LANES).map(([k, t]) => [k, `${k} · ${t}`])])}
+        ${sel("pursuit", "Bid or capture", f.pursuit, [["", "Bids & capture leads"], ["bid", "Bids only"], ["capture", "Capture leads (not a bid yet)"]])}
         ${sel("state", "State", f.state, [["", "Any state"], ...states.map((s) => [s, s])])}
         ${sel("sa", "Set-aside", f.sa, [["", "Any set-aside"], ["sdvosb", "SDVOSB"], ["va", "VA veteran"], ["sb", "Small business"]])}
         ${sel("due", "Due within", f.due, [["", "Any time"], ["7", "7 days"], ["14", "14 days"], ["30", "30 days"]])}

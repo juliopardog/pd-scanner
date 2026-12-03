@@ -47,9 +47,17 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
 - **Profiles** (`config/profiles/*.yaml`): one per business or scouting target. Every
   profile is scored independently against the same data. Adding a second business
   line, a teaming partner or a client is a new YAML file, not new code.
-- **Tracks** within a profile: business lines (`cloud_it`, `flooring`) with their
-  own NAICS, PSC, keywords and remote rules. A notice is scored against every track
-  and the best one wins.
+- **Tracks** within a profile: business lines (`cloud_it`, `flooring`, `resell_supply`,
+  `drone`) with their own NAICS, PSC, keywords and remote rules. A notice is scored
+  against every track and the best one wins.
+- **Lanes and capture leads** (`intake:` in the profile): each match is routed to a lane
+  (A flooring, A*/A+ construction notices where flooring must dominate, B IT/software
+  with remote OK, C supply/resell shipped anywhere, D drone/UAS on the East Coast) by a
+  NAICS plan. Unrestricted (no set-aside) notices are kept for tracks with
+  `no_set_aside: true`. Sources Sought / Presolicitation notices are `pursuit: capture`
+  ("not a bid yet"), even under a set-aside you are not certified for (flag
+  `CERTIFICATION`). Review flags (`NO_SET_ASIDE`, `LARGE_VEHICLE`,
+  `INCUMBENT_FOLLOW_ON`, `SPECIAL_PROGRAM`, `SIZE`, `DEADLINE`, ...) never reject.
 - **Attachments:** about a third of notices have a one-line or empty description and
   put the real scope in attached files. Each cycle, after scoring, the scanner reads
   the attachments of up to 60 promising notices (current matches, plus "not relevant"
@@ -104,9 +112,79 @@ reinstall it as pure Python:
 `set DISABLE_SQLALCHEMY_CEXT=1` and then
 `pip install --force-reinstall --no-binary sqlalchemy sqlalchemy`.
 
-Commands: `init`, `ingest [--force] [--file PATH] [--api]`, `score [--rescore]`,
-`notify [--digest] [--dry-run]`, `run [--api] [--digest]`, `top`, `explain`,
-`serve [--docs]`, `dashboard-password [--write-env FILE]`, `check-profile [FILE ...]`.
+Commands: `init`, `ingest [--force] [--file PATH] [--api] [--retry-key]`, `score [--rescore]`, `watch [--notice ID] [--unknown]`,
+`notify [--digest] [--dry-run]`, `run [--api] [--digest] [--retry-key]`, `top`, `explain`,
+`value [--notice ID] [--force]`, `deadlines [--notice ID] [--dry-run]`, `serve [--docs]`, `dashboard-password [--write-env FILE]`, `check-profile [FILE ...]`.
+
+**SAM amendment watcher.** Once a day (first scan after midnight ET) every tracked notice is
+re-checked on SAM.gov's public, keyless detail / history / attachment endpoints. Tracked means
+labelled Interested or Bid, or unlabelled and scoring Interested, and no more than a day past
+its deadline (`watch:` in the profile). It looks for:
+- new versions;
+- deadline changes, compared as instants;
+- set-aside, title or description changes;
+- attachments added, resized or removed (keyed by resourceId);
+- new links;
+- cancellation.
+
+Changed attachments are read again. On notices you labelled Interested/Bid it emails and
+webhooks **RE-VALIDATION REQUIRED** (`opportunity.updated`, `alert_label: "Amendment to <sol#>"`,
+plus the change list). Other changes are only logged. The amendment number comes from attachment
+names or the title. If neither has one, SAM's `modify` versions are counted and marked *verify*.
+Your own due date and amendment number (the notice page, "Your own values") are never overwritten.
+
+If SAM's history or attachment list fails or 404s, the notice becomes **UNKNOWN** ("not 'no
+change'"), keeps its last good snapshot, and is retried every scan. /system, the Brief and the
+digest show the count. Run it now with `python -m scanner watch [--notice ID] [--unknown]`.
+
+**SAM API key and scan health.** The daily CSV is the backbone; the keyed search only adds
+same-day postings. A personal key gets 10 calls a day (resets 00:00 UTC). The scanner counts
+every keyed call locally, makes at most `SAM_API_MAX_PER_RUN` (2) broad searches per scan
+(`ptype=o,k,p,r`, posted today, no NAICS filter: filtering is local) and never more than
+`SAM_API_DAILY_CALLS` (4, leaving the rest for the bots) or `SAM_API_KEY_DAILY_CAP` (10). A 429
+pauses keyed calls until SAM's Retry-After (else 00:00 UTC). A 401/403 means the key expired or
+was revoked: keyed calls stop for the rest of the UTC day, a "SAM.gov API key rejected" health
+problem opens, and `--retry-key` tries again after you update `SAM_API_KEY`. Whenever the
+same-day search can't run, /system, the Brief and the digest say
+"SCAN INCOMPLETE: same-day keyed search skipped — <reason>; postings arrive with next CSV".
+The Brief's *Scan coverage* card also shows keyless SAM calls (attachments), the SAM file's
+date/size/newest posting, notices with amendment status UNKNOWN, rows kept by lane and rows
+screened out by reason.
+
+**Contract value (never a made-up number).** Every scan fills `est_value_low/high/basis/confidence`
+for open matches from the first rung that applies:
+1. a magnitude stated in the notice or attachments (HIGH);
+2. linked predecessor awards, either cited as the current/previous contract or flagged
+   "possibly the current contract" (min..max, MEDIUM);
+3. this office + PSC in the last 5 years, with 3 or more awards (middle half, MEDIUM at 8 or
+   more, else LOW);
+4. the same sub-agency + PSC, with 5 or more awards (LOW, labelled "agency-wide proxy, not this office");
+5. otherwise **unknown**, with what is needed to price it.
+
+When the awards span too widely (`value_ladder.max_spread_ratio`, e.g. $152 to $4.5M), they are
+shown as "history, not an estimate" and the value stays unknown. Resells (lane C) only take a
+stated magnitude and carry a cash-to-front note. Amounts are rounded:
+- >= $1M to $100K;
+- >= $100K to $10K;
+- >= $10K to $1K;
+- else to $100.
+
+The estimate is on the notice page (Contract value), in webhooks (`value`) and at
+`GET /opportunities/{id}/value`. Recompute it now with `python -m scanner value [--notice ID] [--force]`.
+
+**Deadline ladder.** Each notice keeps its dated obligations, from these sources:
+- `DUE`: SAM's response deadline. The amendment watcher's value wins when it is newer, and your own due date wins over both.
+- `QUESTIONS` and `SITE_VISIT`: from the document gate.
+- `ORAL` and `AMENDMENT_ACK`: from dates next to the `deadlines.extract` phrases. Once the watcher has seen an amendment, `AMENDMENT_ACK` is also "acknowledge amendment N with the offer".
+- `OTHER`: entered by hand on the notice page (`POST /opportunities/{id}/deadlines`).
+
+A changed date supersedes the old one and keeps it as history. Your hand-entered dates are never overwritten: a different SAM value is logged as "reported". For notices labelled **Bid**, email + webhook alerts (`event: opportunity.deadline`) go out at 7 days, 72 h, 24 h and 4 h before each deadline:
+- each threshold fires once per deadline version, and only the tightest one crossed is sent;
+- a changed date re-arms them;
+- the worker checks every 15 minutes between scans.
+
+A document date without a time is read as 9:00 AM ET (early, to be safe) and marked LOW. Run it now with `python -m scanner deadlines [--notice ID] [--dry-run]`.
+
 Run the tests with `.\.venv\Scripts\python.exe -m pytest tests`. After editing a profile,
 run `python -m scanner check-profile`: it catches typos (`treshold:`), words where numbers go,
 `maybe` above `interested`, and settings so strict a textbook notice can't match.
@@ -119,8 +197,11 @@ status checks* on GitHub so a red build can't be merged.
 ## Scoring (what "useful" means)
 
 Hard filters reject first, and the rule name is recorded in `rejected_by`:
-`set_aside`, `notice_type`, `deadline_passed`, `deadline_too_close`,
-`not_relevant` (track relevance below `min_relevance`), `geography`, `duplicate`.
+`set_aside`, `notice_type`, `overseas`, `deadline_passed`, `deadline_too_close`,
+`not_relevant` (track relevance below `min_relevance`), `not_flooring` (lanes A*/A+),
+`geography`, `out_of_capability` (title patterns, bids only), `duplicate`. Lanes marked
+`never_no_bid` (B, C) only reject on certification, expired deadline, overseas,
+clearance (or geography / relevance); a short deadline or a Jev doubt becomes a flag.
 
 Score = **relevance** (NAICS + PSC + keywords, title counts 2×, minus negatives) +
 **context** (set-aside bonus + notice type + state bonus − tight deadline), clamped

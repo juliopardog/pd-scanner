@@ -1,0 +1,128 @@
+{
+ "_links": {
+  "self": {
+   "href": "/opps/recorded"
+  }
+ },
+ "additionalInfo": {
+  "sections": [
+   {
+    "id": "header",
+    "status": "updated"
+   },
+   {
+    "id": "general",
+    "status": "updated"
+   },
+   {
+    "id": "classification",
+    "status": "updated"
+   },
+   {
+    "id": "description",
+    "status": "updated"
+   },
+   {
+    "id": "attachments-links",
+    "status": "updated"
+   },
+   {
+    "id": "contact",
+    "status": "updated"
+   }
+  ]
+ },
+ "archived": false,
+ "cancelled": false,
+ "createdBy": "contracting.officer@example.gov",
+ "createdDate": "2026-12-01T13:57:40.289Z",
+ "data2": {
+  "type": "o",
+  "solicitationNumber": "36C24626B0031",
+  "title": "Z2NZ-- 658-23-108 Correct Stormwater Drainage",
+  "organizationId": "100167096",
+  "version": "2",
+  "award": {},
+  "solicitation": {
+   "setAside": "SDVOSBC",
+   "deadlines": {
+    "response": "2026-11-18T17:00:00-05:00",
+    "responseTz": "America/New_York"
+   }
+  },
+  "classificationCode": "Z2NZ",
+  "additionalReporting": [
+   "none"
+  ],
+  "naics": [
+   {
+    "code": [
+     "237110"
+    ],
+    "type": "primary"
+   }
+  ],
+  "pointOfContact": [
+   {
+    "type": "primary",
+    "fullName": "Contracting Officer",
+    "email": "contracting.officer@example.gov",
+    "phone": "",
+    "fax": ""
+   }
+  ],
+  "placeOfPerformance": {
+   "city": {
+    "code": "70000",
+    "name": "Salem"
+   },
+   "state": {
+    "code": "VA",
+    "name": "Virginia"
+   },
+   "zip": "24153",
+   "country": {
+    "code": "USA",
+    "name": "UNITED STATES"
+   }
+  },
+  "archive": {
+   "type": "autocustom",
+   "date": "2027-04-28"
+  },
+  "permissions": {
+   "IVL": {
+    "create": true,
+    "read": true,
+    "update": true,
+    "delete": true
+   }
+  }
+ },
+ "deleted": false,
+ "description": [
+  {
+   "body": "<p>Project Title: Correct Storm Water Drainage Project Number: 658-23-108<br />\nNAICS Code: 237110 Water and Sewer and Related Structures Construction<br />\nMagnitude of Construction is between $10,000,000 and $20,000,000<br />\nTHIS IS 100% SERVICE-DISABLED VETERAN OWNED SMALL BUSINESS SET-ASIDE.<br />\nProject Description: Contractor shall provide all labor, material, equipment, and qualified supervision as necessary to<br />\nperform work as described in the Drawings and Specifications for Project 658-23-108 Correct Storm Water Drainage at the<br />\nSalem VA Medical Center (VAMC) located in Salem, Virginia 24153.<br />\nThis contract will be awarded in accordance with FAR Part -14 - Sealed Bidding<br />\nIn accordance with established public law, all bidders are required to be registered and current in System for Award<br />\nManagement (SAM) at the time of award. The Official websiteof the U.S. Government at www.sam.gov.<br />\nIAW VAAR 852.219-75 (a)(1)(iii) - Special Trade construction contractor and SDVOSB is required to perform 25% of the<br />\nconstruction work. Wage Determination &quot;General Decision Number: VA20260172 05/18/2026<br />\nPrime SDVOSB shall comply with subcontracting limitation asdefined in 13 CFR 125.6</p>\n",
+   "descriptionId": "a1b9ad862baa4acab60249fcd7650794",
+   "modifiedOn": "2026-12-01T13:58:56.665Z",
+   "opportunityId": "8317360d52d343c2b0d31f66967ebbf0"
+  }
+ ],
+ "id": "8317360d52d343c2b0d31f66967ebbf0",
+ "latest": true,
+ "modifiedBy": "contracting.officer@example.gov",
+ "modifiedDate": "2026-12-01T13:58:56.663Z",
+ "opportunityId": "8317360d52d343c2b0d31f66967ebbf0",
+ "parent": {
+  "opportunityId": "42778846505142fc919658a76ab473f7"
+ },
+ "postedDate": "2026-12-01T13:58:56.657Z",
+ "related": {
+  "opportunityId": "b1584899e8934d83b9df6ac044f88c3d"
+ },
+ "status": {
+  "code": "published",
+  "value": "Published"
+ },
+ "totalCount": 0
+}

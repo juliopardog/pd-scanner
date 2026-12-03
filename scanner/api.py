@@ -31,12 +31,13 @@ from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import auth as authlib
 from .bidcall import apply_annotation, apply_opportunity
+from . import samcalls
 from .config import load_profiles, settings
 from .db import (
     annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_aliases,
     notice_documents, notification_failures, notifications,
     opportunities, opportunity_versions, proposal_reviews, proposals, runs, score_history,
-    scores, user_visits, utcnow,
+    scores, user_visits, utcnow, notice_watch, watch_events,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -231,6 +232,7 @@ SUMMARY_COLS = [
     opportunities.c.link, opportunities.c.version, opportunities.c.updated_at,
     scores.c.score, scores.c.bucket, scores.c.track, scores.c.resolved_state,
     scores.c.location_basis, scores.c.reasons, scores.c.rejected_by,
+    scores.c.lane, scores.c.pursuit, scores.c.flags, scores.c.location_confidence, scores.c.location_note,
 ]
 EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportunities.c.set_aside]
 
@@ -390,6 +392,7 @@ def _system(now: Optional[datetime] = None) -> dict:
     budget = api_budget()
     budget["last_call"] = _iso(budget["last_call"])
     bulk_stats = (last_bulk.stats or {}) if last_bulk is not None else {}
+    scan = health.scan_health(pid, now)
     return {
         "status": status,
         "problems": problems,
@@ -406,6 +409,16 @@ def _system(now: Optional[datetime] = None) -> dict:
         "sam_file_skip_reason": bulk_stats.get("reason"),
         "last_ingest_api": _run_dict(last_api),
         "api_budget": budget,
+        "sam_key": scan["sam_key"],
+        "keyed_calls": scan["keyed_calls"],
+        "keyless_calls": scan["keyless_calls"],
+        "amendment_unknown": scan["amendment_unknown"],
+        "csv": scan["csv"],
+        "csv_ingested_at": scan["csv_ingested_at"],
+        "tallies": scan["tallies"],
+        "scan_warnings": scan["warnings"],
+        "watch": scan["watch"],
+        "site_visits": _site_visits(),
         "digest_sent_today": digest_today is not None,
         "digest_sent_at": _iso(digest_today.finished_at) if digest_today else None,
         "next_cycle_at": _iso(next_cycle),
@@ -690,6 +703,9 @@ def list_opportunities(
     profile: Optional[str] = None,
     bucket: Optional[list[Literal["interested", "maybe", "not_useful"]]] = Query(default=None),
     track: Optional[str] = None,
+    lane: Optional[list[str]] = Query(default=None, description="lanes, e.g. B or A* (profile intake.lanes)"),
+    pursuit: Optional[Literal["bid", "capture"]] = Query(
+        default=None, description="capture = Sources Sought/Presolicitation leads (not a bid yet)"),
     state: Optional[str] = None,
     min_score: float = 0,
     q: Optional[str] = Query(default=None, description="text search in title/description"),
@@ -717,6 +733,10 @@ def list_opportunities(
     conds = [scores.c.profile_id == pid, scores.c.bucket.in_(buckets), scores.c.score >= min_score]
     if track:
         conds.append(scores.c.track == track)
+    if lane:
+        conds.append(scores.c.lane.in_(lane))
+    if pursuit:
+        conds.append(scores.c.pursuit == pursuit)
     if state:
         conds.append(scores.c.resolved_state == state.upper())
     if q:
@@ -801,7 +821,172 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "jev": ({**_row(jv), "mode": ((load_profiles().get(pid) or {}).get("jev") or {}).get("mode", "shadow")}
                     if jv else None),
             "summary": _summary(notice_id),
-            "awards": _awards_item(notice_id)}
+            "awards": _awards_item(notice_id),
+            "watch": _watch_item(notice_id),
+            "gate": _gate_item(notice_id),
+            "value": _value_item(notice_id),
+            "deadlines": _deadlines_item(notice_id)}
+
+
+def _deadlines_item(notice_id: str, sync: bool = True) -> Optional[dict]:
+    """Deadline ladder (Gap 7): active deadlines + history, synced on view (local, cheap)."""
+    try:
+        from . import deadlines
+        if sync:
+            cfg = next((c for c in (deadlines.config(p) for p in load_profiles().values()) if c), None)
+            if cfg:
+                deadlines.sync_notice(notice_id, cfg)
+        return deadlines.get(notice_id)
+    except Exception:
+        return None
+
+
+def _value_item(notice_id: str) -> Optional[dict]:
+    """Contract value scoping ladder (Gap 5), computed on first view if missing."""
+    try:
+        from . import value
+        return value.current(notice_id)
+    except Exception:
+        return None
+
+
+def _gate_item(notice_id: str) -> Optional[dict]:
+    """Solicitation-document gate (Gap 4) for one notice, or None if not evaluated."""
+    try:
+        from . import gate
+        return gate.get(notice_id)
+    except Exception:
+        return None
+
+
+def _site_visits() -> list[dict]:
+    """Site visits / pre-bids today or within the alert window (mandatory first)."""
+    try:
+        from . import gate
+        items = gate.upcoming_site_visits(load_profiles())
+    except Exception:
+        return []
+    if not items:
+        return []
+    with engine.connect() as conn:
+        titles = dict(conn.execute(select(opportunities.c.notice_id, opportunities.c.title)
+                                   .where(opportunities.c.notice_id.in_([a["notice_id"] for a in items]))).all())
+    return [{**a, "title": titles.get(a["notice_id"])} for a in items]
+
+
+def _watch_item(notice_id: str) -> Optional[dict]:
+    """The SAM amendment watcher's state for one notice (Gap 2), or None if never checked."""
+    with engine.connect() as conn:
+        w = conn.execute(select(notice_watch).where(notice_watch.c.notice_id == notice_id)).first()
+        events = conn.execute(select(watch_events).where(watch_events.c.notice_id == notice_id)
+                              .order_by(watch_events.c.id.desc()).limit(20)).all()
+    if w is None and not events:
+        return None
+    d = _row(w) if w else {"notice_id": notice_id}
+    snap = d.pop("snapshot", None) or {}
+    manual_n = d.get("manual_amendment_number")
+    d["amendment"] = {"number": manual_n if manual_n is not None else d.get("amendment_number"),
+                      "source": "manual" if manual_n is not None else d.get("amendment_basis"),
+                      "verify": bool(d.get("amendment_verify")) and manual_n is None,
+                      "sam_number": d.get("amendment_number")}
+    d["sam_deadline"] = snap.get("response_deadline")
+    d["sam_deadline_tz"] = snap.get("response_tz")
+    d["cancelled"] = bool(snap.get("cancelled"))
+    d["attachments"] = len(snap.get("attachments") or {})
+    d["versions"] = len(snap.get("version_ids") or [])
+    d["events"] = [_row(e) for e in events]
+    return d
+
+
+@app.get("/opportunities/{notice_id}/gate")
+def get_gate(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Solicitation-document gate: result PASS/REVIEW/FAIL, reason codes, plain-English notes,
+    confidence, site visit (status/date/time), questions deadline, stated magnitude,
+    Davis-Bacon / SCA, other flags, multi-trade count, and Jev's second opinion if asked."""
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": _gate_item(notice_id)}
+
+
+@app.get("/opportunities/{notice_id}/watch")
+def get_watch(notice_id: str, who: str = Depends(caller)) -> dict:
+    """SAM amendment/cancellation watch: status (OK | CHANGED | CANCELLED | UNKNOWN),
+    amendment number (manual value wins; `verify` when only versions were counted),
+    SAM's deadline, and the change log."""
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": _watch_item(notice_id)}
+
+
+class ManualIn(BaseModel):
+    response_deadline: Optional[datetime] = None
+    amendment_number: Optional[int] = Field(default=None, ge=0, le=999)
+    clear: list[Literal["response_deadline", "amendment_number"]] = []
+
+
+@app.put("/opportunities/{notice_id}/manual")
+def set_manual(notice_id: str, body: ManualIn, who: Who = Depends(human)) -> dict:
+    """Your own due date / amendment number. The watcher reports SAM's changes next
+    to these and never overwrites them. Only a signed-in person can set them."""
+    notice_id = _require_notice(notice_id)
+    values: dict = {"manual_by": who.name, "manual_at": datetime.now(timezone.utc)}
+    if body.response_deadline is not None:
+        dt = body.response_deadline
+        values["manual_deadline"] = (dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None
+                                     else dt.astimezone(timezone.utc))
+    if body.amendment_number is not None:
+        values["manual_amendment_number"] = body.amendment_number
+    if "response_deadline" in body.clear:
+        values["manual_deadline"] = None
+    if "amendment_number" in body.clear:
+        values["manual_amendment_number"] = None
+    with engine.begin() as conn:
+        if conn.execute(select(notice_watch.c.notice_id).where(notice_watch.c.notice_id == notice_id)).first():
+            conn.execute(update(notice_watch).where(notice_watch.c.notice_id == notice_id).values(**values))
+        else:
+            conn.execute(insert(notice_watch).values(notice_id=notice_id, **values))
+    _deadlines_item(notice_id)          # your due date becomes the manual DUE deadline now
+    return {"ok": True, "item": _watch_item(notice_id)}
+
+
+DeadlineKind = Literal["DUE", "QUESTIONS", "SITE_VISIT", "AMENDMENT_ACK", "ORAL", "OTHER"]
+
+
+class DeadlineIn(BaseModel):
+    kind: DeadlineKind
+    at: datetime
+    label: Optional[str] = Field(default=None, max_length=200)
+    slot: str = Field(default="", max_length=64)
+
+
+@app.get("/opportunities/{notice_id}/deadlines")
+def get_deadlines(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Deadline ladder: `active` deadlines (kind DUE | QUESTIONS | SITE_VISIT |
+    AMENDMENT_ACK | ORAL | OTHER, instant `at`, confidence, source sam | watch |
+    gate | text | manual, version, alerts sent) and `history` (superseded /
+    removed / reported / cleared versions). Notices you label Bid get alerts at
+    7 days, 72 h, 24 h and 4 h before each one."""
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": _deadlines_item(notice_id)}
+
+
+@app.post("/opportunities/{notice_id}/deadlines")
+def add_deadline(notice_id: str, body: DeadlineIn, who: Who = Depends(human)) -> dict:
+    """Add or change a deadline by hand. Scans never replace it (a different
+    scanned date is only logged as "reported"). Only a signed-in person."""
+    from . import deadlines
+    notice_id = _require_notice(notice_id)
+    at = body.at if body.at.tzinfo else body.at.replace(tzinfo=timezone.utc)
+    deadlines.set_manual(notice_id, body.kind, at, body.label, body.slot, author=who.name)
+    return {"ok": True, "item": _deadlines_item(notice_id)}
+
+
+@app.delete("/opportunities/{notice_id}/deadlines/{kind}")
+def clear_deadline(notice_id: str, kind: DeadlineKind, slot: str = "", who: Who = Depends(human)) -> dict:
+    """Drop your hand-entered deadline; the scanned one (if any) comes back."""
+    from . import deadlines
+    notice_id = _require_notice(notice_id)
+    if not deadlines.clear_manual(notice_id, kind, slot):
+        raise HTTPException(404, "no hand-entered deadline of that kind")
+    return {"ok": True, "item": _deadlines_item(notice_id)}
 
 
 def _awards_item(notice_id: str) -> Optional[dict]:
@@ -822,13 +1007,29 @@ def get_awards(notice_id: str, who: str = Depends(caller)) -> dict:
 
 @app.post("/opportunities/{notice_id}/awards")
 def refresh_awards(notice_id: str, who: str = Depends(caller)) -> dict:
-    """Look up the award history now (about five USAspending requests, free)."""
+    """Look up the award history now (about eight USAspending requests, free)."""
     from . import awards
     notice_id = _require_notice(notice_id)
     row = awards.refresh(notice_id)
     if row["error"]:
         raise HTTPException(502, f"award lookup failed: {row['error']}")
+    try:
+        from . import value
+        value.refresh(notice_id)          # new history can move the value ladder
+    except Exception:
+        pass
     return {"notice_id": notice_id, "item": _awards_item(notice_id)}
+
+
+@app.get("/opportunities/{notice_id}/value")
+def get_value(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Contract value scoping ladder (Gap 5): `est_value_low` / `est_value_high`
+    (rounded), `est_value_basis`, `est_value_confidence` (HIGH stated magnitude /
+    MEDIUM predecessor or office history / LOW thin office or agency-wide proxy /
+    UNKNOWN), `rung`, and when unknown `needed` (what would price it) plus any
+    `history` shown as "history, not an estimate". Never a made-up number."""
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": _value_item(notice_id)}
 
 
 def _summary(notice_id: str) -> dict:
@@ -1073,6 +1274,7 @@ def stats(profile: Optional[str] = None, who: str = Depends(caller)) -> dict:
             return {str(k): v for k, v in conn.execute(
                 select(col, func.count()).where(scores.c.profile_id == pid).group_by(col)).all()}
         return {"profile": pid, "by_bucket": group(scores.c.bucket), "by_track": group(scores.c.track),
+                "by_lane": group(scores.c.lane), "by_pursuit": group(scores.c.pursuit),
                 "by_state": group(scores.c.resolved_state), "rejected_by": group(scores.c.rejected_by),
                 "feedback": {str(k): v for k, v in conn.execute(
                     select(feedback.c.label, func.count()).where(feedback.c.profile_id == pid)
@@ -1157,7 +1359,10 @@ def settings_view(who: str = Depends(caller)) -> dict:
             "webhook": {"enabled": bool(webhook.get("enabled")), "configured": bool(settings.webhook_url),
                         "signed": bool(settings.webhook_secret), "min_score": webhook.get("min_score")},
             "sam_api": {"key_configured": bool(settings.sam_api_key),
-                        "daily_calls": settings.sam_api_daily_calls, "budget": budget},
+                        "daily_calls": settings.sam_api_daily_calls, "budget": budget,
+                        "key_daily_cap": settings.sam_api_key_daily_cap,
+                        "max_per_run": settings.sam_api_max_per_run,
+                        "status": samcalls.key_status()["status"]},
             "bots": sorted(set(settings.api_tokens.values())),
             "docs_public": settings.public_docs,
             "session_secret_set": bool(settings.session_secret),

@@ -30,6 +30,7 @@ from typing import Callable, Optional
 import httpx
 from sqlalchemy import delete, insert, select, update
 
+from .samcalls import KEYLESS, CallCounter
 from .db import (
     as_utc, document_checks, engine, notice_documents, opportunities, scores, utcnow,
 )
@@ -174,8 +175,16 @@ def _parse_dt(s: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def _counted(counter: Optional[CallCounter], kind: str, fn, *args):
+    if counter is None:
+        return fn(*args)
+    with counter.call(kind):
+        return fn(*args)
+
+
 def fetch_notice(client: httpx.Client, notice_id: str, existing: dict[str, dict],
-                 sam_notice_id: str | None = None) -> tuple[list[dict], list[str]]:
+                 sam_notice_id: str | None = None,
+                 counter: Optional[CallCounter] = None) -> tuple[list[dict], list[str]]:
     """Return (rows to store, resource ids to keep as they are).
 
     `notice_id` is our permanent id. `sam_notice_id` is the posting SAM.gov
@@ -183,7 +192,7 @@ def fetch_notice(client: httpx.Client, notice_id: str, existing: dict[str, dict]
     the permanent id.
     """
     rows, keep = [], []
-    attachments = list_resources(client, sam_notice_id or notice_id)
+    attachments = _counted(counter, "resources", list_resources, client, sam_notice_id or notice_id)
     # newest first; SAM lists amendments' files alongside the originals
     attachments.sort(key=lambda a: a.get("postedDate") or "", reverse=True)
     files = 0
@@ -220,7 +229,7 @@ def fetch_notice(client: httpx.Client, notice_id: str, existing: dict[str, dict]
         files += 1
         try:
             time.sleep(PAUSE_SECONDS)
-            text = extract_text(_download(client, rid), ftype)
+            text = extract_text(_counted(counter, "download", _download, client, rid), ftype)
             rows.append({**base, "text": text, "chars": len(text),
                          "status": "ok" if len(text) >= 200 else "no_text",
                          "detail": None if len(text) >= 200 else "no readable text (scanned image?)"})
@@ -240,6 +249,7 @@ def eligible(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[
     (notice_id, version, profile_id, sort key): current matches, plus "not
     relevant" rejects whose NAICS/PSC codes point at a track (unless that track
     is on-site only and the work is clearly in another state)."""
+    from .scoring import rescue_worthy   # local: scoring imports this module lazily
     now = now or datetime.now(timezone.utc)
     picked: dict[str, tuple] = {}
     with engine.connect() as conn:
@@ -247,7 +257,7 @@ def eligible(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[
             select(scores.c.notice_id, scores.c.profile_id, scores.c.bucket, scores.c.score,
                    scores.c.rejected_by, scores.c.reasons, scores.c.track, scores.c.resolved_state,
                    scores.c.location_basis, opportunities.c.version, opportunities.c.response_deadline,
-                   opportunities.c.posted_at)
+                   opportunities.c.posted_at, opportunities.c.set_aside_code)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)))
             .where((scores.c.bucket != "not_useful")
@@ -258,6 +268,8 @@ def eligible(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[
         if dl is not None and dl < now:
             continue
         profile = profiles[r.profile_id]
+        if r.bucket == "not_useful" and not rescue_worthy(r.set_aside_code, profile):
+            continue                      # unrestricted/uncertified rejects: too many to read
         if r.bucket == "not_useful" and r.rejected_by == "geography":
             # relevant work listed out of state: worth a look only on a track
             # that can be done remotely (Jev then judges whether it really can)
@@ -293,13 +305,19 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
         budget_seconds: float = TIME_BUDGET_SECONDS,
         client: Optional[httpx.Client] = None,
         echo: Optional[Callable[[str], None]] = None,
-        notice_ids: Optional[list[str]] = None) -> dict:
-    """Check candidates (or exactly `notice_ids`, re-checking them)."""
+        notice_ids: Optional[list[str]] = None,
+        sam_ids: Optional[dict[str, str]] = None) -> dict:
+    """Check candidates (or exactly `notice_ids`, re-checking them).
+
+    `sam_ids` maps a notice to the SAM posting to list (the amendment watcher
+    knows the current one before the next CSV does)."""
     todo = list(notice_ids) if notice_ids is not None else candidates(profiles, limit=limit)
     stats = {"candidates": len(todo), "checked": 0, "files_read": 0, "chars": 0, "errors": 0,
              "stopped_early": False, "purged": purge_old() if notice_ids is None else 0}
     if not todo:
         return stats
+    counter = CallCounter(KEYLESS)
+    stats["keyless"] = counter.stats()
     own = client is None
     client = client or httpx.Client(timeout=60, follow_redirects=True,
                                     headers={"User-Agent": USER_AGENT})
@@ -313,13 +331,15 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
                 found = conn.execute(select(opportunities.c.version, opportunities.c.sam_notice_id)
                                      .where(opportunities.c.notice_id == notice_id)).first()
                 version = found.version if found else None
-                sam_id = (found.sam_notice_id if found and found.sam_notice_id else notice_id)
+                sam_id = ((sam_ids or {}).get(notice_id)
+                          or (found.sam_notice_id if found and found.sam_notice_id else notice_id))
                 existing = {r.resource_id: dict(r._mapping) for r in conn.execute(
                     select(notice_documents.c.resource_id, notice_documents.c.status)
                     .where(notice_documents.c.notice_id == notice_id))}
             try:
                 time.sleep(PAUSE_SECONDS)
-                rows, keep = fetch_notice(client, notice_id, existing, sam_notice_id=sam_id)
+                rows, keep = fetch_notice(client, notice_id, existing, sam_notice_id=sam_id,
+                                          counter=counter)
                 status, detail = ("ok" if rows or keep else "none"), None
             except Exception as e:
                 rows, keep, status = [], list(existing), "error"
@@ -359,6 +379,7 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
             if echo:
                 echo(f"{notice_id}: {status}, {len(new_ok)} new file(s)")
     finally:
+        stats["keyless"] = counter.stats()
         if own:
             client.close()
     return stats

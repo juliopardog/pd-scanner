@@ -1,8 +1,141 @@
-import { get, post } from "../api.js";
+import { api, get, post, put } from "../api.js";
 import {
-  agency, BASIS, bucketBadge, CHANNEL, due, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
+  agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
   labelBadge, mount, noteBody, noteLabel, num, parseReason, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName,
 } from "../ui.js";
+
+const WATCH_STATUS = {
+  OK: "no change since the last check", CHANGED: "changed on SAM.gov: re-validate", CANCELLED: "CANCELLED on SAM.gov",
+  UNKNOWN: "could not check: state UNKNOWN, not 'no change'",
+};
+
+function localInput(iso) {      // ISO (UTC) -> "YYYY-MM-DDTHH:MM" in this browser's time zone
+  const d = new Date(iso), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const GATE_CLASS = { PASS: "muted", REVIEW: "warn", FAIL: "danger" };
+const SV_TEXT = {
+  none: "none mentioned", unknown: "UNKNOWN (no text read)", mandatory: "MANDATORY", optional: "optional",
+  CONFLICT: "CONFLICT: wording says mandatory AND optional", multiple: "mandatory, several dates",
+  SITE_VISIT_MISSED: "MANDATORY, date passed (missed)", mentioned: "mentioned, attendance not stated",
+};
+const LABOR = { NONE: "not mentioned", REFERENCED: "clause / wage determination referenced", APPLIES: "applies",
+  NOT_APPLICABLE: "stated not applicable", AMBIGUOUS: "AMBIGUOUS: says both" };
+const gateMoney = (v) => (v >= 1e6 ? `$${(v / 1e6).toFixed(v % 1e6 ? 2 : 0)}M` : `$${Math.round(v).toLocaleString()}`);
+
+/** Solicitation-document gate (Gap 4): PASS / REVIEW / FAIL from the description + attachment text. */
+function gateCard(g) {
+  const head = (r) => html`<div class="section-head"><h2>Document gate</h2>${r}</div>`;
+  if (!g) return html`<section class="card">${head("")}<p class="muted small" style="margin:0">Not evaluated yet. Open notices scoring Interested or Maybe, and ones you label Interested or Bid, are checked every scan.</p></section>`;
+  const sv = g.site_visit || {};
+  const m = g.magnitude;
+  const tr = g.trades;
+  const jv = (g.jev && g.jev.notes) || [];
+  return html`<section class="card">${head(html`<span class="label">${g.confidence} confidence · ${fmtWhen(g.evaluated_at)}</span>`)}
+    <div class="stack small" style="gap:6px">
+      <div class="${GATE_CLASS[g.result] || ""}"><strong>${g.result}</strong>${g.reasons.length ? ` · ${g.reasons.join(", ")}` : ""}</div>
+      ${g.text_read ? "" : html`<div class="warn">No description or attachment text was read: checks are UNKNOWN, not clear.</div>`}
+      <div><span class="label">Site visit / pre-bid</span> ${SV_TEXT[sv.status] || sv.status || "—"}${sv.date ? ` · ${sv.date}${sv.time ? " " + sv.time : ""}` : ""}${!sv.date && (sv.dates || []).length ? ` · ${sv.dates.join(", ")}` : ""}</div>
+      ${(sv.hits || []).slice(0, 3).map((h) => html`<div class="muted">“${h.snippet}” <span class="label">${h.kind}${h.borrowed ? " (from next sentence)" : ""}</span></div>`)}
+      ${g.questions_deadline ? html`<div><span class="label">Questions due</span> ${g.questions_deadline.slice(0, 10)}</div>` : ""}
+      <div><span class="label">Stated magnitude</span> ${m ? `${gateMoney(m.low)}${m.high !== m.low ? " to " + gateMoney(m.high) : ""}${m.flag ? " · " + m.flag : ""}` : "—"}</div>
+      <div><span class="label">Davis-Bacon</span> ${LABOR[g.davis_bacon] || "—"} · <span class="label">Service Contract Act</span> ${LABOR[g.sca] || "—"}</div>
+      ${Object.keys(g.flags || {}).length ? html`<div><span class="label">Flags</span> ${Object.keys(g.flags).join(", ")}</div>` : ""}
+      ${tr ? html`<div><span class="label">Core trades</span> ${num(tr.count)}${tr.counted.length ? ` (${tr.counted.join(", ")})` : ""}${tr.sf ? ` · ${num(tr.sf)} SF` : ""}</div>` : ""}
+      ${jv.map((n) => html`<div><span class="label">Jev</span> ${n}</div>`)}
+      ${(g.notes || []).length ? html`<ul class="reasons">${g.notes.map((n) => html`<li>${n}</li>`)}</ul>` : ""}
+    </div></section>`;
+}
+
+const VALUE_CLASS = { HIGH: "", MEDIUM: "", LOW: "warn", UNKNOWN: "muted" };
+const RUNG = { stated: "stated magnitude", predecessor: "linked predecessor award", office_psc: "this office, same PSC",
+  agency_psc: "agency-wide proxy, not this office", unknown: "unknown" };
+
+/** Contract value scoping ladder (Gap 5): an estimate only when a rung matches, never a made-up number. */
+function valueCard(v) {
+  const head = (r) => html`<div class="section-head"><h2>Contract value</h2>${r}</div>`;
+  if (!v) return html`<section class="card">${head("")}<p class="muted small" style="margin:0">Not estimated yet.</p></section>`;
+  const known = v.rung !== "unknown" && v.est_value_low != null;
+  const h = v.history;
+  return html`<section class="card">${head(html`<span class="label">${known ? `${v.est_value_confidence} confidence · ${RUNG[v.rung] || v.rung}` : "no estimate"}</span>`)}
+    <div class="stack small" style="gap:6px">
+      ${known ? html`<div class="${VALUE_CLASS[v.est_value_confidence] || ""}"><strong style="font-size:1.25em">${v.display}</strong></div>
+          <div><span class="label">Basis</span> ${v.est_value_basis}</div>`
+        : html`<div class="muted"><strong>Value unknown</strong></div>
+          <div><span class="label">Needed</span> ${v.needed || "—"}</div>`}
+      ${h ? html`<div class="warn"><span class="label">${h.label}</span> ${h.range}${h.span && h.span !== h.range ? ` (all awards ${h.span})` : ""} · ${num(h.n)} award${h.n === 1 ? "" : "s"}${h.why ? ` · ${h.why}` : ""}<div class="muted">${h.basis}</div></div>` : ""}
+      ${v.note ? html`<div><span class="label">Cash to front</span> ${v.note.replace(/^Cash to front:\s*/i, "")}</div>` : ""}
+      ${v.evidence && v.evidence.snippet ? html`<div class="muted">“${v.evidence.snippet}”</div>` : ""}
+    </div></section>`;
+}
+
+const DL_KINDS = ["DUE", "QUESTIONS", "SITE_VISIT", "AMENDMENT_ACK", "ORAL", "OTHER"];
+const DL_SOURCE = { sam: "SAM.gov", watch: "SAM.gov (watcher)", gate: "document text", text: "document text", manual: "yours" };
+
+function leftText(iso) {
+  const ms = new Date(iso) - Date.now();
+  if (ms <= 0) return "passed";
+  const h = ms / 36e5;
+  return h >= 48 ? `in ${Math.floor(h / 24)} days` : h >= 1 ? `in ${Math.floor(h)} h` : `in ${Math.max(1, Math.floor(ms / 6e4))} min`;
+}
+
+/** Deadline ladder (Gap 7): every dated obligation, alerts at 7d / 72h / 24h / 4h on Bid notices. */
+function deadlinesCard(dl, noticeId) {
+  const head = html`<div class="section-head"><h2>Deadlines</h2><span class="label">alerts 7d · 72h · 24h · 4h when labelled Bid</span></div>`;
+  const act = (dl && dl.active) || [];
+  const hist = (dl && dl.history) || [];
+  const row = (d) => {
+    const soon = new Date(d.at) - Date.now() < 864e5 && new Date(d.at) > Date.now();
+    return html`<li style="margin:0 0 10px"><span class="label">${d.kind}</span> <strong class="${soon ? "danger" : ""}">${fmtFull(d.at)}</strong> · ${leftText(d.at)}
+      <div class="small">${d.label || ""}${d.version > 1 ? html` <span class="warn">(changed · v${d.version})</span>` : ""}
+        <span class="muted"> · ${DL_SOURCE[d.source] || d.source}${d.confidence === "LOW" ? "" : ` · ${d.confidence}`}</span>
+        ${d.confidence === "LOW" && d.note ? html` <span class="warn">${d.note}</span>` : ""}
+        ${(d.alerts || []).length ? html`<span class="muted"> · alerted ${d.alerts.map((a) => a.threshold).join(", ")}</span>` : ""}
+        ${d.source === "manual" ? html` <button class="btn ghost sm" type="button" data-dl-clear="${d.kind}" data-dl-slot="${d.slot || ""}">Clear mine</button>` : ""}</div></li>`;
+  };
+  const form = html`<details style="margin-top:10px"><summary class="small">Add or change a deadline by hand (scans never overwrite it)</summary>
+    <form class="stack small" data-dl-form="${noticeId}" style="margin-top:8px;gap:8px">
+      <label>Kind <select name="kind">${DL_KINDS.map((k) => html`<option value="${k}">${k}</option>`)}</select></label>
+      <label>When <input type="datetime-local" name="at" required></label>
+      <label>Label <input type="text" name="label" maxlength="200" placeholder="optional, e.g. Bid bond to surety"></label>
+      <div><button class="btn sm" type="submit">Save</button></div>
+    </form></details>`;
+  return html`<section class="card">${head}
+    ${act.length ? html`<ul class="small" style="list-style:none;padding:0;margin:0">${act.map(row)}</ul>` : html`<p class="muted small" style="margin:0">No deadlines found yet.</p>`}
+    ${hist.length ? html`<details style="margin-top:8px"><summary class="small">${hist.length} earlier / superseded</summary><ul class="small" style="list-style:none;padding:0;margin:6px 0 0">${hist.map((d) => html`<li class="muted"><span class="label">${d.kind} · ${d.status}</span> ${fmtFull(d.at)} · v${d.version} · ${DL_SOURCE[d.source] || d.source}${d.note ? ` · ${d.note}` : ""}</li>`)}</ul></details>` : ""}
+    ${form}</section>`;
+}
+
+/** SAM amendment / cancellation watch (Gap 2) + your hand-entered due date / amendment number. */
+function watchCard(w, noticeId) {
+  const head = html`<div class="section-head"><h2>SAM.gov changes</h2>${w && w.last_checked_at ? html`<span class="label">checked ${fmtWhen(w.last_checked_at)}</span>` : ""}</div>`;
+  const form = (w) => html`
+    <details style="margin-top:10px"><summary class="small">Your own values (the watcher never overwrites these)</summary>
+      <form class="stack small" data-manual="${noticeId}" style="margin-top:8px;gap:8px">
+        <label>Due date (yours) <input type="datetime-local" name="deadline" value="${w && w.manual_deadline ? localInput(w.manual_deadline) : ""}"></label>
+        <label>Amendment number (yours) <input type="number" min="0" max="999" name="amendment" value="${w && w.manual_amendment_number != null ? w.manual_amendment_number : ""}"></label>
+        <div><button class="btn sm" type="submit">Save</button> <button class="btn ghost sm" type="button" data-manual-clear>Clear mine</button></div>
+      </form></details>`;
+  if (!w || !w.status) {
+    return html`<section class="card">${head}<p class="muted small" style="margin:0">Not checked yet. Notices you label Interested or Bid, and ones scoring Interested, are checked once a day.</p>${form(w)}</section>`;
+  }
+  const a = w.amendment || {};
+  const cls = w.status === "UNKNOWN" || w.status === "CANCELLED" ? "danger" : w.status === "CHANGED" ? "warn" : "muted";
+  const ev = (w.events || []).slice(0, 5);
+  return html`<section class="card">${head}
+    <div class="stack small" style="gap:6px">
+      <div class="${cls}"><strong>${w.status}</strong> · ${WATCH_STATUS[w.status] || ""}</div>
+      ${w.status === "UNKNOWN" ? html`<div class="danger">${w.status_detail}</div>` : ""}
+      <div><span class="label">Amendment</span> ${a.number != null ? num(a.number) : "—"}
+        ${a.source === "manual" ? `(yours; SAM shows ${a.sam_number ?? "—"})` : a.verify ? `(${num(a.number)} SAM modify versions counted, no numbered amendment seen: verify)` : a.source ? `(from ${a.source === "attachment" ? "attachment names" : "the title"})` : ""}</div>
+      <div><span class="label">SAM due date</span> ${w.sam_deadline ? fmtFull(w.sam_deadline) : "—"}${w.deadline_confidence === "LOW" ? html` <span class="warn">(${w.deadline_note})</span>` : ""}
+        ${w.manual_deadline ? html` · <strong>yours: ${fmtFull(w.manual_deadline)}</strong>` : ""}</div>
+      <div class="muted">${num(w.versions)} SAM versions · ${num(w.attachments)} attachments</div>
+      ${ev.length ? html`<ul class="reasons">${ev.map((e) => html`<li><span class="label">${fmtWhen(e.created_at)}${e.revalidate ? " · RE-VALIDATION REQUIRED" : " · logged"}</span>
+        ${(e.diffs || []).map((d) => html`<div>${d.text}</div>`)}</li>`)}</ul>` : ""}
+    </div>${form(w)}</section>`;
+}
 
 const CATS = [
   ["naics", "NAICS code"], ["psc", "Product/service code"], ["kw", "Keywords"], ["sa", "Set-aside"],
@@ -14,8 +147,8 @@ function category(text, pts) {
   if (/^PSC/.test(text)) return "psc";
   if (pts < 0) return "neg";
   if (/in (title|description)$|in documents \(\d+x\)$/.test(text)) return "kw";
-  if (/^set-aside/.test(text)) return "sa";
-  if (/remote|location|place of performance|named in text|contracting office/.test(text)) return "geo";
+  if (/^(set-aside|No set-aside)/.test(text)) return "sa";
+  if (/remote|location|place of performance|named in text|contracting office|delivery-only|lane's states|ZIP/.test(text)) return "geo";
   return "type";
 }
 
@@ -231,8 +364,10 @@ export async function render(el, { arg, ctx, isCurrent }) {
         <div class="muted" style="margin-top:6px">${agency(o)}</div>
         <div class="row" style="margin-top:12px">
           ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
+          ${laneBadge(s.lane)} ${captureBadge(s.pursuit)}
           ${bucketBadge(s.bucket)} ${due(o.response_deadline, { long: true })}
         </div>
+        ${(s.flags || []).length ? html`<div class="row" style="margin-top:8px">${flagBadges(s.flags)}</div>` : ""}
       </div>
       <div class="stack" style="align-items:flex-end">
 
@@ -244,7 +379,15 @@ export async function render(el, { arg, ctx, isCurrent }) {
       <div class="stack" style="gap:24px">
         ${summaryCard(d.summary, o.notice_id)}
 
+        ${valueCard(d.value)}
+
         ${awardsCard(d.awards, o.notice_id)}
+
+        ${gateCard(d.gate)}
+
+        ${deadlinesCard(d.deadlines, o.notice_id)}
+
+        ${watchCard(d.watch, o.notice_id)}
 
         <section class="card"><div class="section-head"><h2>Why it scored ${Math.round(s.score)}</h2><span class="label">${s.reasons.length} rules applied</span></div>${breakdown(s)}</section>
 
@@ -304,7 +447,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
           <dl class="facts">
             <div><dt>Deadline</dt><dd>${o.response_deadline ? html`${fmtFull(o.response_deadline)} ET<br>${due(o.response_deadline)}` : "Not listed"}</dd></div>
             <div><dt>Posted</dt><dd>${fmtFull(o.posted_at)}</dd></div>
-            <div><dt>Place of performance</dt><dd>${placeTxt}<br><span class="small muted">${BASIS[s.location_basis] || s.location_basis || ""}</span></dd></div>
+            <div><dt>Place of performance</dt><dd>${placeTxt}<br><span class="small muted">${BASIS[s.location_basis] || s.location_basis || ""}${s.location_confidence ? ` · ${s.location_confidence.toLowerCase()} confidence${s.location_note ? `: ${s.location_note}` : ""}` : ""}</span></dd></div>
             <div><dt>Set-aside</dt><dd>${o.set_aside || o.set_aside_code || "—"}</dd></div>
             <div><dt>NAICS / PSC</dt><dd class="tabular">${o.naics || "—"} / ${o.psc || "—"}</dd></div>
             <div><dt>Solicitation #</dt><dd class="tabular">${o.solicitation_number || "—"}</dd></div>
@@ -340,6 +483,47 @@ export async function render(el, { arg, ctx, isCurrent }) {
       sb.disabled = false; sb.textContent = "Try again";
     }
   });
+
+  const dlf = el.querySelector("[data-dl-form]");
+  const dlBase = `/opportunities/${encodeURIComponent(o.notice_id)}/deadlines`;
+  const dlDone = () => { toast("Saved"); if (isCurrent()) render(el, { arg, ctx, isCurrent }); };
+  if (dlf) {
+    dlf.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const f = new FormData(dlf);
+      try {
+        await post(dlBase, { kind: f.get("kind"), at: new Date(f.get("at")).toISOString(), label: f.get("label") || null });
+        dlDone();
+      } catch (err) { toast(err.message, { error: true }); }
+    });
+  }
+  el.querySelectorAll("[data-dl-clear]").forEach((b) => b.addEventListener("click", async () => {
+    try {
+      await api(`${dlBase}/${b.dataset.dlClear}?slot=${encodeURIComponent(b.dataset.dlSlot)}`, { method: "DELETE" });
+      dlDone();
+    } catch (err) { toast(err.message, { error: true }); }
+  }));
+
+  const mf = el.querySelector("[data-manual]");
+  if (mf) {
+    const save = async (body) => {
+      try {
+        await put(`/opportunities/${encodeURIComponent(o.notice_id)}/manual`, body);
+        toast("Saved");
+        if (isCurrent()) render(el, { arg, ctx, isCurrent });
+      } catch (err) { toast(err.message, { error: true }); }
+    };
+    mf.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const f = new FormData(mf);
+      const body = { clear: [] };
+      const dl = f.get("deadline"), am = f.get("amendment");
+      if (dl) body.response_deadline = new Date(dl).toISOString(); else body.clear.push("response_deadline");
+      if (am !== "") body.amendment_number = Number(am); else body.clear.push("amendment_number");
+      save(body);
+    });
+    mf.querySelector("[data-manual-clear]").addEventListener("click", () => save({ clear: ["response_deadline", "amendment_number"] }));
+  }
 
   const ab = el.querySelector("[data-awards]");
   if (ab) ab.addEventListener("click", async () => {

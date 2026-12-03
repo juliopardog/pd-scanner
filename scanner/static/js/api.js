@@ -71,3 +71,4 @@ export async function api(path, { method = "GET", body, cache = true } = {}) {
 export const get = (path, params) => api(path + qs(params));
 export const post = (path, body) => api(path, { method: "POST", body: body ?? {} });
 export const patch = (path, body) => api(path, { method: "PATCH", body });
+export const put = (path, body) => api(path, { method: "PUT", body });

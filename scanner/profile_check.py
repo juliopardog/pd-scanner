@@ -9,6 +9,7 @@ Errors make the command exit 1. Warnings are printed but pass.
 """
 from __future__ import annotations
 
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,15 +20,48 @@ import yaml
 TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
-    "tracks", "thresholds", "notify",
+    "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts", "value_ladder",
+    "deadlines",
     "gpr",   # Georgia Procurement Registry source (scanner/gpr_fit.py validates it)
 }
+# reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these
+GATE_CODES = {
+    "SITE_VISIT_CONFLICT", "SITE_VISIT_MISSED", "SITE_VISIT_MULTIPLE_DATES", "SITE_VISIT_MANDATORY",
+    "SITE_VISIT_OPTIONAL", "SITE_VISIT_UNCLEAR", "QUESTIONS_DEADLINE", "TOO_LARGE", "SIZE", "SMALL",
+    "DAVIS_BACON", "DAVIS_BACON_AMBIGUOUS", "DAVIS_BACON_NOT_APPLICABLE", "SCA", "SCA_AMBIGUOUS",
+    "SCA_NOT_APPLICABLE", "TOO_MANY_TRADES", "TEAMING_LEAD", "MULTI_TRADE", "DEADLINE", "DEADLINE_TIGHT",
+}
+GATE_SECTIONS = {
+    "site_visit": ({"keyword", "optional", "mandatory", "stop_at"},
+                   {"borrow_sentences": 0, "date_forward_chars": 1, "date_backward_chars": 0}),
+    "magnitude": ({"context"}, {"context_chars": 1, "ignore_below": 0, "too_large": 1, "size": 1, "small": 0}),
+    "labor_standards": ({"davis_bacon", "sca", "not_applicable", "applies"}, {}),
+    "multi_trade": ({"new_building"}, {"doc_min_mentions": 1, "trades_with_size": 1, "min_sf": 0,
+                                       "trades_any": 1, "review_at": 1}),
+    "deadline": (set(), {"fail_days": 0, "flag_days": 0}),
+}
+GATE_KEYS = set(GATE_SECTIONS) | {"enabled", "questions", "flags", "fail", "review", "jev_second_opinion"}
+SV_ALERT_KEYS = {"enabled", "business_days", "optional"}
+WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "grace_days", "max_notices"}
+VALUE_KEYS = {"enabled", "max_spread_ratio", "office_min_awards", "office_medium_awards", "agency_min_awards",
+              "predecessor_from_likely_current", "resell_lanes", "resell_tracks", "resell_note", "needed"}
+VALUE_NEEDED = {"capture", "bid", "resell"}
+DEADLINE_KEYS = {"enabled", "alert_labels", "thresholds", "date_only_time", "extract_chars", "extract"}
+DEADLINE_EXTRACT = {"ORAL", "AMENDMENT_ACK"}
+WATCH_LABELS = {"interested", "not_interested", "bid", "no_bid", "won", "lost"}
 REQUIRED = ("id", "tracks", "thresholds")
-TRACK_KEYS = {"label", "remote_ok", "naics", "psc_prefixes", "keywords", "negative_keywords"}
+TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
 POINT_MAPS = ("naics", "psc_prefixes", "keywords", "negative_keywords")
 JEV_KEYS = {"enabled", "mode", "promote_at", "drop_below", "max_per_cycle", "remote_it_pass", "company"}
 DOC_KEYS = {"enabled", "weight", "min_mentions", "max_points", "negative_weight"}
 THRESHOLD_KEYS = {"interested", "maybe", "instant_alert"}
+INTAKE_KEYS = {"uncertified_set_asides", "capture_types", "lanes", "naics_lanes", "excluded_naics",
+               "flooring_rule", "review_flags", "out_of_capability"}
+LANE_KEYS = {"label", "track", "geography", "flooring_dominant", "never_no_bid", "remote_regex",
+             "delivery_regex", "title_regex", "states", "min_bucket"}
+LANE_GEOGRAPHY = {"onsite", "remote", "delivery", "states"}
+FLOORING_RULE_KEYS = {"title_regex", "exclude_title_regex", "min_description_matches",
+                      "construction_naics_prefixes", "construction_psc_prefixes"}
 
 
 def _num(v: Any) -> bool:
@@ -95,6 +129,9 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
                     errors.append(f"geography.states: '{code}' is not a 2-letter state code")
                 if not _num(pts):
                     errors.append(f"geography.states.{code} must be a number of points, got {pts!r}")
+            zip3 = geo.get("zip3")
+            if zip3 is not None:
+                errors += _check_zip3(zip3)
 
     docs = profile.get("documents")
     if docs is not None:
@@ -133,6 +170,29 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
         else:
             for tid, t in tracks.items():
                 errors += _check_track(tid, t, warnings)
+
+    intake = profile.get("intake")
+    if intake is not None:
+        errors += _check_intake(profile, intake, warnings)
+    sa = profile.get("set_asides") if isinstance(profile.get("set_asides"), dict) else {}
+    if "NONE" in sa and isinstance(tracks, dict) and not any(
+            isinstance(t, dict) and t.get("no_set_aside") for t in tracks.values()):
+        warnings.append("set_asides lists NONE but no track has no_set_aside: true, so no-set-aside "
+                        "notices are still rejected")
+
+    watch = profile.get("watch")
+    if watch is not None:
+        errors += _check_watch(watch)
+    if profile.get("document_gate") is not None:
+        errors += _check_document_gate(profile["document_gate"])
+    if profile.get("deadlines") is not None:
+        errors += _check_deadlines(profile["deadlines"])
+    if profile.get("value_ladder") is not None:
+        errors += _check_value_ladder(profile, profile["value_ladder"])
+    if profile.get("site_visit_alerts") is not None:
+        e, w = _check_site_visit_alerts(profile["site_visit_alerts"])
+        errors += e
+        warnings += w
 
     notify = profile.get("notify")
     if isinstance(notify, dict):
@@ -175,8 +235,9 @@ def _check_track(tid: str, t: Any, warnings: list[str]) -> list[str]:
     for k in t:
         if k not in TRACK_KEYS:
             errors.append(f"unknown key tracks.{tid}.{k} (known: {', '.join(sorted(TRACK_KEYS))})")
-    if "remote_ok" in t and not isinstance(t["remote_ok"], bool):
-        errors.append(f"tracks.{tid}.remote_ok must be true or false, got {t['remote_ok']!r}")
+    for flag in ("remote_ok", "no_set_aside"):
+        if flag in t and not isinstance(t[flag], bool):
+            errors.append(f"tracks.{tid}.{flag} must be true or false, got {t[flag]!r}")
     for m in POINT_MAPS:
         v = t.get(m)
         if v is None:
@@ -201,6 +262,161 @@ def _check_track(tid: str, t: Any, warnings: list[str]) -> list[str]:
         warnings.append(f"tracks.{tid}: {', '.join(both)} is both a keyword and a negative keyword")
     if not (t.get("naics") or t.get("keywords")):
         warnings.append(f"tracks.{tid} has no NAICS codes and no keywords, so nothing can match it")
+    return errors
+
+
+def _regex_error(where: str, pattern: Any) -> list[str]:
+    if not isinstance(pattern, str) or not pattern.strip():
+        return [f"{where} must be a regular expression (quote it with single quotes)"]
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        return [f"{where} is not a valid regular expression: {e}"]
+    return []
+
+
+def _str_list(where: str, v: Any) -> list[str]:
+    if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+        return [f"{where} must be a list of strings, e.g. [\"A\", \"B\"] (quote numbers)"]
+    return []
+
+
+def _check_zip3(zip3: Any) -> list[str]:
+    if not isinstance(zip3, dict):
+        return ["geography.zip3 must be a mapping of state code: [[low, high], ...] ZIP3 ranges"]
+    errors = []
+    for code, ranges in zip3.items():
+        if not (isinstance(code, str) and len(code) == 2 and code.isalpha()):
+            errors.append(f"geography.zip3: '{code}' is not a 2-letter state code")
+        ok = isinstance(ranges, list) and all(
+            isinstance(r, list) and len(r) == 2 and all(isinstance(x, int) and not isinstance(x, bool)
+                                                         and 0 <= x <= 999 for x in r) and r[0] <= r[1]
+            for r in ranges)
+        if not ok:
+            errors.append(f"geography.zip3.{code} must be a list of [low, high] ranges of 3-digit ZIP "
+                          f"prefixes (0-999, low <= high), got {ranges!r}")
+    return errors
+
+
+def _check_intake(profile: dict, intake: Any, warnings: list[str]) -> list[str]:
+    """The intake widening rules (lanes, capture leads, review flags)."""
+    if not isinstance(intake, dict):
+        return ["'intake' must be a mapping"]
+    errors: list[str] = []
+    for k in intake:
+        if k not in INTAKE_KEYS:
+            errors.append(f"unknown key intake.{k} (known: {', '.join(sorted(INTAKE_KEYS))})")
+    tracks = profile.get("tracks") if isinstance(profile.get("tracks"), dict) else {}
+    set_asides = profile.get("set_asides") if isinstance(profile.get("set_asides"), dict) else {}
+    types = profile.get("notice_types") if isinstance(profile.get("notice_types"), dict) else {}
+
+    unc = intake.get("uncertified_set_asides")
+    if unc is not None:
+        errors += _str_list("intake.uncertified_set_asides", unc)
+        if isinstance(unc, list):
+            both = sorted({str(c) for c in unc} & {str(c) for c in set_asides})
+            if both:
+                errors.append(f"intake.uncertified_set_asides: {', '.join(both)} is also in set_asides "
+                              "(certified and not certified at once?)")
+    cap = intake.get("capture_types")
+    if cap is not None:
+        errors += _str_list("intake.capture_types", cap)
+        for t in cap if isinstance(cap, list) else []:
+            if isinstance(t, str) and t not in types:
+                errors.append(f"intake.capture_types: '{t}' is not in notice_types, so it would be rejected first")
+
+    lanes = intake.get("lanes")
+    lane_ids: set[str] = set()
+    if lanes is not None:
+        if not isinstance(lanes, dict) or not lanes:
+            errors.append("intake.lanes must be a mapping of lane id: settings")
+            lanes = {}
+        for lid, cfg in lanes.items():
+            lane_ids.add(str(lid))
+            w = f"intake.lanes.{lid}"
+            if not isinstance(cfg, dict):
+                errors.append(f"{w} must be a mapping"); continue
+            for k in cfg:
+                if k not in LANE_KEYS:
+                    errors.append(f"unknown key {w}.{k} (known: {', '.join(sorted(LANE_KEYS))})")
+            if cfg.get("track") not in tracks:
+                errors.append(f"{w}.track must name one of the tracks ({', '.join(tracks)}), got {cfg.get('track')!r}")
+            g = cfg.get("geography", "onsite")
+            if g not in LANE_GEOGRAPHY:
+                errors.append(f"{w}.geography must be one of {', '.join(sorted(LANE_GEOGRAPHY))}, got {g!r}")
+            for k in ("flooring_dominant", "never_no_bid"):
+                if k in cfg and not isinstance(cfg[k], bool):
+                    errors.append(f"{w}.{k} must be true or false, got {cfg[k]!r}")
+            for k in ("remote_regex", "delivery_regex", "title_regex"):
+                if k in cfg:
+                    errors += _regex_error(f"{w}.{k}", cfg[k])
+            if g == "states":
+                st = cfg.get("states")
+                if not isinstance(st, list) or not st or not all(
+                        isinstance(s, str) and len(s) == 2 and s.isalpha() for s in st):
+                    errors.append(f"{w}.states must be a list of 2-letter state codes (geography: states)")
+            if g == "delivery" and "delivery_regex" not in cfg:
+                warnings.append(f"{w}: geography delivery without delivery_regex acts like on-site")
+            if cfg.get("min_bucket") not in (None, "maybe"):
+                errors.append(f"{w}.min_bucket can only be 'maybe', got {cfg.get('min_bucket')!r}")
+        laned = {cfg.get("track") for cfg in lanes.values() if isinstance(cfg, dict)}
+        for tid in tracks:
+            if tid not in laned:
+                warnings.append(f"tracks.{tid} has no lane in intake.lanes (scored with its remote_ok rule)")
+
+    plan = intake.get("naics_lanes")
+    if plan is not None:
+        if not isinstance(plan, dict):
+            errors.append("intake.naics_lanes must be a mapping of NAICS code: lane")
+            plan = {}
+        for code, lane in plan.items():
+            if not (isinstance(code, str) and code.isdigit() and len(code) == 6):
+                errors.append(f"intake.naics_lanes: '{code}' is not a 6-digit NAICS code (quote it)")
+            if lanes is not None and str(lane) not in lane_ids:
+                errors.append(f"intake.naics_lanes.{code}: lane {lane!r} is not defined under intake.lanes")
+                continue
+            tid = (lanes or {}).get(lane, {}).get("track") if isinstance((lanes or {}).get(lane), dict) else None
+            if tid in tracks and str(code) not in {str(k) for k in (tracks[tid] or {}).get("naics") or {}}:
+                warnings.append(f"intake.naics_lanes.{code} is lane {lane} but tracks.{tid}.naics gives it no "
+                                "points, so it only scores on keywords")
+    excl = intake.get("excluded_naics")
+    if excl is not None:
+        errors += _str_list("intake.excluded_naics", excl)
+        clash = sorted({str(c) for c in excl or []} & {str(c) for c in (plan or {})}) if isinstance(excl, list) else []
+        if clash:
+            errors.append(f"intake.excluded_naics: {', '.join(clash)} is also in intake.naics_lanes")
+
+    rule = intake.get("flooring_rule")
+    if rule is not None:
+        if not isinstance(rule, dict):
+            errors.append("intake.flooring_rule must be a mapping")
+        else:
+            for k in rule:
+                if k not in FLOORING_RULE_KEYS:
+                    errors.append(f"unknown key intake.flooring_rule.{k} (known: {', '.join(sorted(FLOORING_RULE_KEYS))})")
+            errors += _regex_error("intake.flooring_rule.title_regex", rule.get("title_regex"))
+            if "exclude_title_regex" in rule:
+                errors += _regex_error("intake.flooring_rule.exclude_title_regex", rule["exclude_title_regex"])
+            n = rule.get("min_description_matches", 3)
+            if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+                errors.append(f"intake.flooring_rule.min_description_matches must be a whole number >= 1, got {n!r}")
+            for k in ("construction_naics_prefixes", "construction_psc_prefixes"):
+                if k in rule:
+                    errors += _str_list(f"intake.flooring_rule.{k}", rule[k])
+    elif any(isinstance(c, dict) and c.get("flooring_dominant") for c in (lanes or {}).values()):
+        warnings.append("a lane uses flooring_dominant but intake.flooring_rule is missing (defaults apply)")
+
+    for key in ("review_flags", "out_of_capability"):
+        m = intake.get(key)
+        if m is None:
+            continue
+        if not isinstance(m, dict):
+            errors.append(f"intake.{key} must be a mapping of name: regular expression")
+            continue
+        for name, rx in m.items():
+            if key == "review_flags" and not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(name)):
+                errors.append(f"intake.review_flags: flag name '{name}' must be UPPER_SNAKE_CASE")
+            errors += _regex_error(f"intake.{key}.{name}", rx)
     return errors
 
 
@@ -272,3 +488,214 @@ def main(paths: list[Path] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main([Path(p) for p in sys.argv[1:]] or None))
+
+
+def _rx(where: str, v: Any) -> list[str]:
+    if not isinstance(v, str) or not v.strip():
+        return [f"{where} must be a non-empty regex string"]
+    try:
+        re.compile(v)
+    except re.error as e:
+        return [f"{where}: bad regex ({e})"]
+    return []
+
+
+def _check_document_gate(g: Any) -> list[str]:
+    """The solicitation-document gate block (Gap 4): regexes compile, thresholds are numbers, codes known."""
+    if not isinstance(g, dict):
+        return ["'document_gate' must be a mapping"]
+    errors = [f"document_gate: unknown key '{k}' (known: {', '.join(sorted(GATE_KEYS))})"
+              for k in g if k not in GATE_KEYS]
+    for key in ("enabled", "jev_second_opinion"):
+        if key in g and not isinstance(g[key], bool):
+            errors.append(f"document_gate.{key} must be true or false")
+    if not g.get("enabled", True):
+        return errors
+    for sec, (rxs, nums) in GATE_SECTIONS.items():
+        block = g.get(sec)
+        if not isinstance(block, dict):
+            errors.append(f"document_gate.{sec} is required and must be a mapping")
+            continue
+        for k in rxs:
+            errors += _rx(f"document_gate.{sec}.{k}", block.get(k))
+        for k, lo in nums.items():
+            v = block.get(k)
+            if not _num(v) or v < lo:
+                errors.append(f"document_gate.{sec}.{k} must be a number >= {lo}, got {v!r}")
+    mag = g.get("magnitude") if isinstance(g.get("magnitude"), dict) else {}
+    if all(_num(mag.get(k)) for k in ("small", "size", "too_large")) and not (
+            mag["small"] < mag["size"] < mag["too_large"]):
+        errors.append("document_gate.magnitude: need small < size < too_large")
+    dl = g.get("deadline") if isinstance(g.get("deadline"), dict) else {}
+    if _num(dl.get("fail_days")) and _num(dl.get("flag_days")) and dl["fail_days"] > dl["flag_days"]:
+        errors.append("document_gate.deadline.fail_days must be <= flag_days")
+    mt = g.get("multi_trade") if isinstance(g.get("multi_trade"), dict) else {}
+    trades = mt.get("trades")
+    if not isinstance(trades, dict) or not trades:
+        errors.append("document_gate.multi_trade.trades must be a mapping of trade name -> regex")
+    else:
+        for name, rx in trades.items():
+            errors += _rx(f"document_gate.multi_trade.trades.{name}", rx)
+    errors += _rx("document_gate.questions", g.get("questions"))
+    flags = g.get("flags") or {}
+    if not isinstance(flags, dict):
+        errors.append("document_gate.flags must be a mapping of CODE -> regex")
+        flags = {}
+    for code, rx in flags.items():
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(code)):
+            errors.append(f"document_gate.flags: code '{code}' must be UPPER_SNAKE_CASE")
+        errors += _rx(f"document_gate.flags.{code}", rx)
+    known = GATE_CODES | set(flags)
+    for key in ("fail", "review"):
+        v = g.get(key) or []
+        if not isinstance(v, list):
+            errors.append(f"document_gate.{key} must be a list of reason codes")
+            continue
+        bad = [c for c in v if c not in known]
+        if bad:
+            errors.append(f"document_gate.{key}: unknown code(s) {bad} (known: {', '.join(sorted(known))})")
+    both = set(g.get("fail") or []) & set(g.get("review") or []) if all(
+        isinstance(g.get(k) or [], list) for k in ("fail", "review")) else set()
+    if both:
+        errors.append(f"document_gate: code(s) {sorted(both)} are in both fail and review")
+    return errors
+
+
+def _check_site_visit_alerts(c: Any) -> tuple[list[str], list[str]]:
+    """Site-visit alert block; when enabled the business-day holiday table must be valid too."""
+    if not isinstance(c, dict):
+        return ["'site_visit_alerts' must be a mapping (enabled, business_days, optional)"], []
+    errors = [f"site_visit_alerts: unknown key '{k}' (known: {', '.join(sorted(SV_ALERT_KEYS))})"
+              for k in c if k not in SV_ALERT_KEYS]
+    for key in ("enabled", "optional"):
+        if key in c and not isinstance(c[key], bool):
+            errors.append(f"site_visit_alerts.{key} must be true or false")
+    n = c.get("business_days", 3)
+    if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= 15:
+        errors.append("site_visit_alerts.business_days must be a whole number 0-15")
+    warnings: list[str] = []
+    if c.get("enabled", True):
+        from . import business_days
+        e, w = business_days.check_file()
+        errors += [f"holidays: {x}" for x in e]
+        warnings += [f"holidays: {x}" for x in w]
+    return errors, warnings
+
+
+def _check_deadlines(d: Any) -> list[str]:
+    """The deadline ladder block (Gap 7)."""
+    import re as _re
+    if not isinstance(d, dict):
+        return ["'deadlines' must be a mapping (enabled, alert_labels, thresholds, ...)"]
+    errors = [f"deadlines: unknown key '{k}' (known: {', '.join(sorted(DEADLINE_KEYS))})"
+              for k in d if k not in DEADLINE_KEYS]
+    if "enabled" in d and not isinstance(d["enabled"], bool):
+        errors.append("deadlines.enabled must be true or false")
+    al = d.get("alert_labels")
+    if al is not None:
+        if not isinstance(al, list) or not al or not all(isinstance(x, str) for x in al):
+            errors.append("deadlines.alert_labels must be a non-empty list of labels, e.g. [bid]")
+        elif [x for x in al if x not in WATCH_LABELS]:
+            errors.append(f"deadlines.alert_labels: unknown label(s) {[x for x in al if x not in WATCH_LABELS]} "
+                          f"(labels: {', '.join(sorted(WATCH_LABELS))})")
+    th = d.get("thresholds")
+    if th is not None:
+        from .deadlines import parse_threshold
+        if not isinstance(th, list) or not th:
+            errors.append("deadlines.thresholds must be a non-empty list, e.g. [7d, 72h, 24h, 4h]")
+        else:
+            seen = set()
+            for t in th:
+                try:
+                    td = parse_threshold(t)
+                except ValueError as e:
+                    errors.append(f"deadlines.thresholds: {e}")
+                    continue
+                if td in seen:
+                    errors.append(f"deadlines.thresholds: {t!r} repeats another threshold")
+                seen.add(td)
+    t = d.get("date_only_time")
+    if t is not None and not (isinstance(t, str) and _re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t)):
+        errors.append(f"deadlines.date_only_time must be \"HH:MM\" (24-hour, quoted), got {t!r}")
+    n = d.get("extract_chars")
+    if n is not None and (not isinstance(n, int) or isinstance(n, bool) or not 20 <= n <= 2000):
+        errors.append("deadlines.extract_chars must be a whole number 20-2000")
+    ex = d.get("extract")
+    if ex is not None:
+        if not isinstance(ex, dict):
+            errors.append("deadlines.extract must be a mapping of ORAL / AMENDMENT_ACK -> regex")
+        else:
+            for k, rx in ex.items():
+                if k not in DEADLINE_EXTRACT:
+                    errors.append(f"deadlines.extract: unknown kind '{k}' (known: ORAL, AMENDMENT_ACK)")
+                else:
+                    errors += _rx(f"deadlines.extract.{k}", rx)
+    return errors
+
+
+def _check_value_ladder(profile: dict, v: Any) -> list[str]:
+    """The contract value scoping ladder block (Gap 5)."""
+    if not isinstance(v, dict):
+        return ["'value_ladder' must be a mapping (enabled, max_spread_ratio, office_min_awards, ...)"]
+    errors = [f"value_ladder: unknown key '{k}' (known: {', '.join(sorted(VALUE_KEYS))})"
+              for k in v if k not in VALUE_KEYS]
+    for key in ("enabled", "predecessor_from_likely_current"):
+        if key in v and not isinstance(v[key], bool):
+            errors.append(f"value_ladder.{key} must be true or false")
+    r = v.get("max_spread_ratio", 20)
+    if not _num(r) or r <= 1:
+        errors.append(f"value_ladder.max_spread_ratio must be a number > 1 (high / low), got {r!r}")
+    for key in ("office_min_awards", "office_medium_awards", "agency_min_awards"):
+        n = v.get(key)
+        if n is not None and (not isinstance(n, int) or isinstance(n, bool) or n < 1):
+            errors.append(f"value_ladder.{key} must be a whole number >= 1")
+    lo, hi = v.get("office_min_awards", 3), v.get("office_medium_awards", 8)
+    if isinstance(lo, int) and isinstance(hi, int) and lo > hi:
+        errors.append("value_ladder: office_min_awards must be <= office_medium_awards")
+    lanes = set(((profile.get("intake") or {}).get("lanes") or {}).keys()) if isinstance(profile.get("intake"), dict) else set()
+    tracks = set((profile.get("tracks") or {}).keys()) if isinstance(profile.get("tracks"), dict) else set()
+    for key, known, what in (("resell_lanes", lanes, "intake.lanes"), ("resell_tracks", tracks, "tracks")):
+        x = v.get(key)
+        if x is None:
+            continue
+        if not isinstance(x, list) or not all(isinstance(i, str) for i in x):
+            errors.append(f"value_ladder.{key} must be a list of names")
+        elif known and [i for i in x if i not in known]:
+            errors.append(f"value_ladder.{key}: unknown {[i for i in x if i not in known]} (not in {what})")
+    if "resell_note" in v and not (isinstance(v["resell_note"], str) and v["resell_note"].strip()):
+        errors.append("value_ladder.resell_note must be a non-empty string")
+    nd = v.get("needed")
+    if nd is not None:
+        if not isinstance(nd, dict):
+            errors.append("value_ladder.needed must be a mapping of capture/bid/resell -> text")
+        else:
+            errors += [f"value_ladder.needed: unknown key '{k}' (known: capture, bid, resell)"
+                       for k in nd if k not in VALUE_NEEDED]
+            errors += [f"value_ladder.needed.{k} must be a non-empty string"
+                       for k, t in nd.items() if not (isinstance(t, str) and t.strip())]
+    return errors
+
+
+def _check_watch(w: Any) -> list[str]:
+    """The SAM amendment watcher block (Gap 2)."""
+    if not isinstance(w, dict):
+        return ["'watch' must be a mapping (enabled, track_labels, alert_labels, grace_days, max_notices)"]
+    errors = [f"watch: unknown key '{k}' (known: {', '.join(sorted(WATCH_KEYS))})"
+              for k in w if k not in WATCH_KEYS]
+    if "enabled" in w and not isinstance(w["enabled"], bool):
+        errors.append("watch.enabled must be true or false")
+    for key in ("track_labels", "alert_labels"):
+        v = w.get(key)
+        if v is None:
+            continue
+        if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+            errors.append(f"watch.{key} must be a list of labels, e.g. [interested, bid]")
+            continue
+        bad = [x for x in v if x not in WATCH_LABELS]
+        if bad:
+            errors.append(f"watch.{key}: unknown label(s) {bad} (labels: {', '.join(sorted(WATCH_LABELS))})")
+    for key, lo in (("grace_days", 0), ("max_notices", 1)):
+        v = w.get(key)
+        if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < lo):
+            errors.append(f"watch.{key} must be a whole number >= {lo}")
+    return errors

@@ -23,7 +23,8 @@ UPDATABLE = (
     "type", "base_type", "set_aside_code", "set_aside", "response_deadline",
     "naics", "psc", "pop_city", "pop_state", "pop_zip", "office_state", "active",
     "contact_name", "contact_email", "contact_phone", "link", "description",
-    "source", "content_hash", "award_amount", "sam_notice_id",
+    "source", "content_hash", "award_amount", "sam_notice_id", "pop_country",
+    "award_date",
 )
 
 
