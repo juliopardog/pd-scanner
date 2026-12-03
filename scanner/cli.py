@@ -12,6 +12,7 @@
   gate [--notice ID] [--force]      run the solicitation-document gate (PASS/REVIEW/FAIL)
   site-visits [--dry-run]           alert on mandatory site visits within 3 business days
   value [--notice ID] [--force]     contract value scoping ladder (est. value or 'unknown' + what's needed)
+  deadlines [--notice ID] [--dry-run]  sync per-notice deadlines and send 7d/72h/24h/4h alerts (bid notices)
   jev [--notice ID] [--report]   ask Jev about candidates (needs JEV_API_KEY), or show the comparison
   serve [--port 8000] [--docs]   start the API + dashboard (/docs only with --docs)
   dashboard-password [--write-env FILE]   make the dashboard login hash for .env
@@ -103,6 +104,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("value", help="contract value scoping ladder (local data only)")
     p.add_argument("--notice", action="append"); p.add_argument("--force", action="store_true")
+    p = sub.add_parser("deadlines", help="sync deadlines and send the alerts that are due")
+    p.add_argument("--notice", action="append"); p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("jev"); p.add_argument("--notice", action="append")
     p.add_argument("--report", action="store_true")
     p = sub.add_parser("serve"); p.add_argument("--host", default="127.0.0.1"); p.add_argument("--port", type=int, default=8000)
@@ -156,6 +159,14 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "site-visits":
         from . import gate
         _print(gate.site_visit_alerts(load_profiles(), dry_run=a.dry_run))
+    elif a.cmd == "deadlines":
+        from . import deadlines
+        profiles = load_profiles()
+        if a.notice:
+            _print({"sync": deadlines.sync(profiles, notice_ids=a.notice),
+                    **{n: deadlines.get(n) for n in a.notice}})
+        else:
+            _print(deadlines.run(profiles, dry_run=a.dry_run))
     elif a.cmd == "value":
         from . import value
         _print(value.run(load_profiles(), notice_ids=a.notice, force=a.force, echo=print))

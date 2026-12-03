@@ -122,7 +122,17 @@ def payload(row: dict, profile_id: str) -> dict:
         "gate": _gate(row["notice_id"]),
         # contract value scoping ladder (Gap 5): est_value_low/high/basis/confidence, or unknown + what is needed
         "value": _value(row["notice_id"]),
+        # deadline ladder (Gap 7): active DUE / QUESTIONS / SITE_VISIT / AMENDMENT_ACK / ORAL / OTHER
+        "deadlines": _deadlines(row["notice_id"]),
     }
+
+
+def _deadlines(notice_id: str) -> list | None:
+    try:
+        from . import deadlines
+        return deadlines.summary(notice_id)
+    except Exception:       # never blocks an alert
+        return None
 
 
 def _gate(notice_id: str) -> dict | None:

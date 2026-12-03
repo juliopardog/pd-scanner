@@ -507,6 +507,24 @@ value_ladder:
     bid: "quantities/line items or vendor quote"
     resell: "distributor quote for the line items"
 
+# ---- Deadline ladder (Gap 7) --------------------------------------------------
+# Per-notice deadlines: DUE (SAM, or your own due date), QUESTIONS and SITE_VISIT
+# (document gate), ORAL and AMENDMENT_ACK (dates next to the regexes below, or
+# "acknowledge amendment N with the offer" once the watcher sees an amendment),
+# OTHER (by hand). A change supersedes the old date and keeps it as history; your
+# hand-entered dates are never overwritten. Alerts (email + webhook) go out for
+# notices whose latest label is in alert_labels, at each threshold once per
+# deadline version (only the tightest one crossed). The worker checks every 15 min.
+deadlines:
+  enabled: true
+  alert_labels: [bid]
+  thresholds: [7d, 72h, 24h, 4h]
+  date_only_time: "09:00"     # a document date with no time: assume this ET time (early, to be safe), LOW
+  extract_chars: 200          # how far after the phrase to look for its date
+  extract:
+    ORAL: 'oral (presentations?|interviews?|discussions?)|\binterviews? will be (held|conducted)'
+    AMENDMENT_ACK: 'acknowledg\w*\s+(receipt\s+of\s+)?(all\s+|any\s+)?amendments?'
+
 # ---- Buckets & alerts --------------------------------------------------------
 thresholds:
   # Calibrated 2026-11-19 against real data: across 21k+ notices the best ever

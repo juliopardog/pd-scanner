@@ -812,7 +812,21 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "awards": _awards_item(notice_id),
             "watch": _watch_item(notice_id),
             "gate": _gate_item(notice_id),
-            "value": _value_item(notice_id)}
+            "value": _value_item(notice_id),
+            "deadlines": _deadlines_item(notice_id)}
+
+
+def _deadlines_item(notice_id: str, sync: bool = True) -> Optional[dict]:
+    """Deadline ladder (Gap 7): active deadlines + history, synced on view (local, cheap)."""
+    try:
+        from . import deadlines
+        if sync:
+            cfg = next((c for c in (deadlines.config(p) for p in load_profiles().values()) if c), None)
+            if cfg:
+                deadlines.sync_notice(notice_id, cfg)
+        return deadlines.get(notice_id)
+    except Exception:
+        return None
 
 
 def _value_item(notice_id: str) -> Optional[dict]:
@@ -917,7 +931,50 @@ def set_manual(notice_id: str, body: ManualIn, who: Who = Depends(human)) -> dic
             conn.execute(update(notice_watch).where(notice_watch.c.notice_id == notice_id).values(**values))
         else:
             conn.execute(insert(notice_watch).values(notice_id=notice_id, **values))
+    _deadlines_item(notice_id)          # your due date becomes the manual DUE deadline now
     return {"ok": True, "item": _watch_item(notice_id)}
+
+
+DeadlineKind = Literal["DUE", "QUESTIONS", "SITE_VISIT", "AMENDMENT_ACK", "ORAL", "OTHER"]
+
+
+class DeadlineIn(BaseModel):
+    kind: DeadlineKind
+    at: datetime
+    label: Optional[str] = Field(default=None, max_length=200)
+    slot: str = Field(default="", max_length=64)
+
+
+@app.get("/opportunities/{notice_id}/deadlines")
+def get_deadlines(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Deadline ladder: `active` deadlines (kind DUE | QUESTIONS | SITE_VISIT |
+    AMENDMENT_ACK | ORAL | OTHER, instant `at`, confidence, source sam | watch |
+    gate | text | manual, version, alerts sent) and `history` (superseded /
+    removed / reported / cleared versions). Notices you label Bid get alerts at
+    7 days, 72 h, 24 h and 4 h before each one."""
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": _deadlines_item(notice_id)}
+
+
+@app.post("/opportunities/{notice_id}/deadlines")
+def add_deadline(notice_id: str, body: DeadlineIn, who: Who = Depends(human)) -> dict:
+    """Add or change a deadline by hand. Scans never replace it (a different
+    scanned date is only logged as "reported"). Only a signed-in person."""
+    from . import deadlines
+    notice_id = _require_notice(notice_id)
+    at = body.at if body.at.tzinfo else body.at.replace(tzinfo=timezone.utc)
+    deadlines.set_manual(notice_id, body.kind, at, body.label, body.slot, author=who.name)
+    return {"ok": True, "item": _deadlines_item(notice_id)}
+
+
+@app.delete("/opportunities/{notice_id}/deadlines/{kind}")
+def clear_deadline(notice_id: str, kind: DeadlineKind, slot: str = "", who: Who = Depends(human)) -> dict:
+    """Drop your hand-entered deadline; the scanned one (if any) comes back."""
+    from . import deadlines
+    notice_id = _require_notice(notice_id)
+    if not deadlines.clear_manual(notice_id, kind, slot):
+        raise HTTPException(404, "no hand-entered deadline of that kind")
+    return {"ok": True, "item": _deadlines_item(notice_id)}
 
 
 def _awards_item(notice_id: str) -> Optional[dict]:

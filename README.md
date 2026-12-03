@@ -114,7 +114,7 @@ reinstall it as pure Python:
 
 Commands: `init`, `ingest [--force] [--file PATH] [--api] [--retry-key]`, `score [--rescore]`, `watch [--notice ID] [--unknown]`,
 `notify [--digest] [--dry-run]`, `run [--api] [--digest] [--retry-key]`, `top`, `explain`,
-`value [--notice ID] [--force]`, `serve [--docs]`, `dashboard-password [--write-env FILE]`, `check-profile [FILE ...]`.
+`value [--notice ID] [--force]`, `deadlines [--notice ID] [--dry-run]`, `serve [--docs]`, `dashboard-password [--write-env FILE]`, `check-profile [FILE ...]`.
 
 **SAM amendment watcher.** Once a day (first scan after midnight ET) every tracked notice is
 re-checked on SAM.gov's public, keyless detail / history / attachment endpoints. Tracked means
@@ -171,6 +171,19 @@ stated magnitude and carry a cash-to-front note. Amounts are rounded:
 
 The estimate is on the notice page (Contract value), in webhooks (`value`) and at
 `GET /opportunities/{id}/value`. Recompute it now with `python -m scanner value [--notice ID] [--force]`.
+
+**Deadline ladder.** Each notice keeps its dated obligations, from these sources:
+- `DUE`: SAM's response deadline. The amendment watcher's value wins when it is newer, and your own due date wins over both.
+- `QUESTIONS` and `SITE_VISIT`: from the document gate.
+- `ORAL` and `AMENDMENT_ACK`: from dates next to the `deadlines.extract` phrases. Once the watcher has seen an amendment, `AMENDMENT_ACK` is also "acknowledge amendment N with the offer".
+- `OTHER`: entered by hand on the notice page (`POST /opportunities/{id}/deadlines`).
+
+A changed date supersedes the old one and keeps it as history. Your hand-entered dates are never overwritten: a different SAM value is logged as "reported". For notices labelled **Bid**, email + webhook alerts (`event: opportunity.deadline`) go out at 7 days, 72 h, 24 h and 4 h before each deadline:
+- each threshold fires once per deadline version, and only the tightest one crossed is sent;
+- a changed date re-arms them;
+- the worker checks every 15 minutes between scans.
+
+A document date without a time is read as 9:00 AM ET (early, to be safe) and marked LOW. Run it now with `python -m scanner deadlines [--notice ID] [--dry-run]`.
 
 Run the tests with `.\.venv\Scripts\python.exe -m pytest tests`. After editing a profile,
 run `python -m scanner check-profile`: it catches typos (`treshold:`), words where numbers go,

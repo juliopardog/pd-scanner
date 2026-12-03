@@ -460,6 +460,45 @@ value_estimates = Table(
     Column("evaluated_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
+# Deadline ladder (Gap 7): one row per version of each dated obligation.
+# (notice, kind, slot) has at most one active row; a change supersedes it and
+# the old row stays as history. Manual rows are never replaced by scans.
+notice_deadlines = Table(
+    "notice_deadlines", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("kind", String(16), index=True),         # DUE | QUESTIONS | SITE_VISIT | AMENDMENT_ACK | ORAL | OTHER
+    Column("slot", String(64), default=""),         # "" or a name for several of one kind (manual OTHER)
+    Column("version", Integer, default=1),          # +1 on every change of this (notice, kind, slot)
+    Column("at", DateTime(timezone=True), index=True),
+    Column("confidence", String(8)),                # HIGH | MEDIUM | LOW (date only: time assumed)
+    Column("source", String(16)),                   # sam | watch | gate | text | manual
+    Column("label", Text),
+    Column("note", Text),
+    Column("text", Text),                           # the sentence it came from
+    Column("active", Boolean, default=True, index=True),
+    Column("status", String(16)),                   # active | superseded | removed | reported | cleared
+    Column("author", String(64)),                   # manual rows: who entered it
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("superseded_at", DateTime(timezone=True)),
+)
+
+# Deadline alerts sent: each threshold once per deadline version (row id).
+deadline_alerts = Table(
+    "deadline_alerts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("deadline_id", Integer, index=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64)),
+    Column("kind", String(16)),
+    Column("threshold", String(8)),                 # 7d | 72h | 24h | 4h (profile deadlines.thresholds)
+    Column("deadline_at", DateTime(timezone=True)),
+    Column("email_status", String(16)),             # sent | failed | off
+    Column("webhook_status", String(16)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("deadline_id", "profile_id", "threshold", name="uq_deadline_alert"),
+)
+
 
 def as_utc(dt: datetime | None) -> datetime | None:
     """SQLite hands datetimes back without tzinfo; everything stored is UTC."""
