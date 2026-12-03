@@ -1,6 +1,6 @@
 import { get, post } from "../api.js";
 import {
-  agency, BASIS, bucketBadge, CHANNEL, due, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
+  agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
   labelBadge, mount, noteBody, noteLabel, num, parseReason, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName,
 } from "../ui.js";
 
@@ -14,8 +14,8 @@ function category(text, pts) {
   if (/^PSC/.test(text)) return "psc";
   if (pts < 0) return "neg";
   if (/in (title|description)$|in documents \(\d+x\)$/.test(text)) return "kw";
-  if (/^set-aside/.test(text)) return "sa";
-  if (/remote|location|place of performance|named in text|contracting office/.test(text)) return "geo";
+  if (/^(set-aside|No set-aside)/.test(text)) return "sa";
+  if (/remote|location|place of performance|named in text|contracting office|delivery-only|lane's states|ZIP/.test(text)) return "geo";
   return "type";
 }
 
@@ -231,8 +231,10 @@ export async function render(el, { arg, ctx, isCurrent }) {
         <div class="muted" style="margin-top:6px">${agency(o)}</div>
         <div class="row" style="margin-top:12px">
           ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
+          ${laneBadge(s.lane)} ${captureBadge(s.pursuit)}
           ${bucketBadge(s.bucket)} ${due(o.response_deadline, { long: true })}
         </div>
+        ${(s.flags || []).length ? html`<div class="row" style="margin-top:8px">${flagBadges(s.flags)}</div>` : ""}
       </div>
       <div class="stack" style="align-items:flex-end">
 
@@ -304,7 +306,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
           <dl class="facts">
             <div><dt>Deadline</dt><dd>${o.response_deadline ? html`${fmtFull(o.response_deadline)} ET<br>${due(o.response_deadline)}` : "Not listed"}</dd></div>
             <div><dt>Posted</dt><dd>${fmtFull(o.posted_at)}</dd></div>
-            <div><dt>Place of performance</dt><dd>${placeTxt}<br><span class="small muted">${BASIS[s.location_basis] || s.location_basis || ""}</span></dd></div>
+            <div><dt>Place of performance</dt><dd>${placeTxt}<br><span class="small muted">${BASIS[s.location_basis] || s.location_basis || ""}${s.location_confidence ? ` · ${s.location_confidence.toLowerCase()} confidence${s.location_note ? `: ${s.location_note}` : ""}` : ""}</span></dd></div>
             <div><dt>Set-aside</dt><dd>${o.set_aside || o.set_aside_code || "—"}</dd></div>
             <div><dt>NAICS / PSC</dt><dd class="tabular">${o.naics || "—"} / ${o.psc || "—"}</dd></div>
             <div><dt>Solicitation #</dt><dd class="tabular">${o.solicitation_number || "—"}</dd></div>

@@ -25,7 +25,8 @@ from typing import Iterable, Iterator
 import httpx
 from sqlalchemy import insert, select, update
 
-from .config import BULK_CSV_URL, SAM_API_URL, ingest_set_asides, load_profiles, settings
+from .config import (BULK_CSV_URL, SAM_API_URL, ingest_notice_types, ingest_set_asides, load_profiles,
+                     settings)
 from .db import engine, opportunities, opportunity_versions, runs, utcnow
 from .identity import is_older_posting, key_for_row, material_changed, origin_key, parse_award
 
@@ -78,6 +79,12 @@ def _state(v) -> str | None:
     return v.upper()
 
 
+def _set_aside(v) -> str | None:
+    """'["SBA"]' -> 'SBA'; blank, NONE and '[""]' -> None (no set-aside)."""
+    from .scoring import normalize_set_aside
+    return normalize_set_aside(_clean(v))
+
+
 def content_hash(row: dict) -> str:
     h = hashlib.sha256()
     for f in HASH_FIELDS:
@@ -97,7 +104,7 @@ def normalize_csv_row(r: dict) -> dict:
         "posted_at": parse_dt(r.get("PostedDate")),
         "type": _clean(r.get("Type")),
         "base_type": _clean(r.get("BaseType")) or _clean(r.get("Type")),
-        "set_aside_code": _clean(r.get("SetASideCode")),
+        "set_aside_code": _set_aside(r.get("SetASideCode")),
         "set_aside": _clean(r.get("SetASide")),
         "response_deadline": parse_dt(r.get("ResponseDeadLine")),
         "naics": _clean(r.get("NaicsCode")),
@@ -105,6 +112,7 @@ def normalize_csv_row(r: dict) -> dict:
         "pop_city": _clean(r.get("PopCity")),
         "pop_state": _state(r.get("PopState")),
         "pop_zip": _clean(r.get("PopZip")),
+        "pop_country": _clean(r.get("PopCountry")),
         "office_state": _state(r.get("State")),
         "active": _clean(r.get("Active")),
         "contact_name": _clean(r.get("PrimaryContactFullname")),
@@ -139,7 +147,7 @@ def normalize_api_row(r: dict) -> dict:
         "posted_at": parse_dt(r.get("postedDate")),
         "type": _clean(r.get("type")),
         "base_type": _clean(r.get("baseType")) or _clean(r.get("type")),
-        "set_aside_code": _clean(r.get("typeOfSetAside") or r.get("setAsideCode")),
+        "set_aside_code": _set_aside(r.get("typeOfSetAside") or r.get("setAsideCode")),
         "set_aside": _clean(r.get("typeOfSetAsideDescription") or r.get("setAside")),
         "response_deadline": parse_dt(r.get("responseDeadLine") or r.get("reponseDeadLine")),
         "naics": _clean(r.get("naicsCode")),
@@ -147,6 +155,7 @@ def normalize_api_row(r: dict) -> dict:
         "pop_city": _clean((pop.get("city") or {}).get("name")),
         "pop_state": _state((pop.get("state") or {}).get("code")),
         "pop_zip": _clean(pop.get("zip")),
+        "pop_country": _clean((pop.get("country") or {}).get("code")),
         "office_state": _state(office.get("state")),
         "active": _clean(r.get("active")),
         "contact_name": _clean(poc.get("fullName") or poc.get("fullname")),
@@ -200,10 +209,22 @@ def _assignable(row: dict) -> dict:
     return {k: row[k] for k in UPDATABLE if k in row}
 
 
-def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
+def _effective_type(row: dict) -> str:
+    current = row.get("type") or ""
+    return (row.get("base_type") or current) if current.startswith("Modification") else current
+
+
+def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
+           notice_types: set[str] | None = None) -> dict:
     """Insert new solicitations. A new SAM notice id for one we already have
     (same solicitation number and agency) updates that row instead of inserting
-    another. Description-only edits bump `version` but not `alert_version`."""
+    another. Description-only edits bump `version` but not `alert_version`.
+
+    A row is kept when its set-aside is one a profile targets, or (intake
+    widening) when its notice type is one a profile targets, whatever the
+    set-aside (`notice_types`; scoring then decides), or when it updates a notice
+    we already store (an award or cancellation of a tracked notice)."""
+    notice_types = notice_types or set()
     from .merge import merge_duplicate_solicitations, remember_alias
 
     rows = (_fit(r) for r in rows)
@@ -228,15 +249,18 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
 
         for row in rows:
             stats["seen"] += 1
-            if not row.get("notice_id") or row.get("set_aside_code") not in allowed_set_asides:
+            if not row.get("notice_id"):
                 continue
-            stats["kept"] += 1
-            for carry in ("version", "alert_version", "first_seen_at", "updated_at"):
-                row.pop(carry, None)
             key = key_for_row(row)
             canonical_id = row["notice_id"] if row["notice_id"] in stored else None
             if canonical_id is None and key is not None:
                 canonical_id = sol_index.get(key)
+            if (canonical_id is None and row.get("set_aside_code") not in allowed_set_asides
+                    and _effective_type(row) not in notice_types):
+                continue
+            stats["kept"] += 1
+            for carry in ("version", "alert_version", "first_seen_at", "updated_at"):
+                row.pop(carry, None)
 
             if canonical_id is None:
                 row["content_hash"] = content_hash(row)
@@ -283,6 +307,12 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str]) -> dict:
             already = (not same_notice and prev.get("sam_notice_id") == row["notice_id"]
                        and not hash_changed and not material)
             if not hash_changed and not material and (same_notice or already):
+                # pop_country is not hashed (adding it would re-version every
+                # stored notice); fill it in quietly when SAM provides it.
+                if same_notice and row.get("pop_country") and prev.get("pop_country") != row["pop_country"]:
+                    conn.execute(update(opportunities).where(opportunities.c.notice_id == canonical_id)
+                                 .values(pop_country=row["pop_country"]))
+                    prev["pop_country"] = row["pop_country"]
                 stats["unchanged"] += 1
                 continue
             flush()
@@ -328,6 +358,7 @@ def iter_csv(path: Path) -> Iterator[dict]:
 def ingest_bulk(force: bool = False, local_file: Path | None = None) -> dict:
     profiles = load_profiles()
     allowed = ingest_set_asides(profiles)
+    types = ingest_notice_types(profiles)
     started = utcnow()
     etag = None
     path = local_file
@@ -346,7 +377,7 @@ def ingest_bulk(force: bool = False, local_file: Path | None = None) -> dict:
                 for chunk in resp.iter_bytes(1 << 20):
                     out.write(chunk)
         tmp.replace(path)
-    stats = upsert(iter_csv(path), allowed)
+    stats = upsert(iter_csv(path), allowed, types)
     stats["file"] = str(path)
     _log_run("ingest_bulk", started, "ok", stats, etag)
     return stats
@@ -394,6 +425,7 @@ def ingest_api(days: int = 1) -> dict:
                 "used_today": f"{budget['used']}/{budget['limit']}"}
     profiles = load_profiles()
     allowed = ingest_set_asides(profiles)
+    types = ingest_notice_types(profiles)
     started = utcnow()
     today = datetime.now(timezone.utc)
     params_base = {
@@ -422,7 +454,7 @@ def ingest_api(days: int = 1) -> dict:
             if len(batch) < 1000 or offset * 1000 >= body.get("totalRecords", 0):
                 break
             time.sleep(1)
-    stats = upsert(rows, allowed)
+    stats = upsert(rows, allowed, types)
     stats["requests"] = requests_made
     _log_run("ingest_api", started, "ok", stats)
     return stats

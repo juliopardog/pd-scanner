@@ -240,6 +240,7 @@ def eligible(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[
     (notice_id, version, profile_id, sort key): current matches, plus "not
     relevant" rejects whose NAICS/PSC codes point at a track (unless that track
     is on-site only and the work is clearly in another state)."""
+    from .scoring import rescue_worthy   # local: scoring imports this module lazily
     now = now or datetime.now(timezone.utc)
     picked: dict[str, tuple] = {}
     with engine.connect() as conn:
@@ -247,7 +248,7 @@ def eligible(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[
             select(scores.c.notice_id, scores.c.profile_id, scores.c.bucket, scores.c.score,
                    scores.c.rejected_by, scores.c.reasons, scores.c.track, scores.c.resolved_state,
                    scores.c.location_basis, opportunities.c.version, opportunities.c.response_deadline,
-                   opportunities.c.posted_at)
+                   opportunities.c.posted_at, opportunities.c.set_aside_code)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)))
             .where((scores.c.bucket != "not_useful")
@@ -258,6 +259,8 @@ def eligible(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[
         if dl is not None and dl < now:
             continue
         profile = profiles[r.profile_id]
+        if r.bucket == "not_useful" and not rescue_worthy(r.set_aside_code, profile):
+            continue                      # unrestricted/uncertified rejects: too many to read
         if r.bucket == "not_useful" and r.rejected_by == "geography":
             # relevant work listed out of state: worth a look only on a track
             # that can be done remotely (Jev then judges whether it really can)

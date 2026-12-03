@@ -111,6 +111,10 @@ def payload(row: dict, profile_id: str) -> dict:
         "score": row["score"],
         "bucket": row["bucket"],
         "track": row["track"],
+        # intake widening (Gap 1): lane A/A*/A+/B/C/D, bid vs capture lead, review flags
+        "lane": row.get("lane"),
+        "pursuit": row.get("pursuit"),
+        "flags": row.get("flags") or [],
         "reasons": row["reasons"],
         "sam_link": row["link"],
         "api_link": f"{settings.public_base_url}/opportunities/{row['notice_id']}?profile={profile_id}",
@@ -144,7 +148,8 @@ def _headline(row: dict) -> str:
 
 
 def _line(row: dict) -> str:
-    return (f"[{row['score']:.0f}] {_headline(row)}\n"
+    tag = "[capture lead] " if row.get("pursuit") == "capture" else ""
+    return (f"[{row['score']:.0f}] {tag}{_headline(row)}\n"
             f"    {row['set_aside_code']} · NAICS {row['naics']} · {row['resolved_state'] or '?'} · {_due(row)}\n"
             f"    {row['link']}")
 

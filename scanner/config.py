@@ -98,6 +98,17 @@ def load_profiles() -> dict[str, dict]:
     return profiles
 
 
+def ingest_notice_types(profiles: dict[str, dict]) -> set[str]:
+    """Notice types kept at ANY set-aside (intake widening, Gap 1): the targeted
+    types of every profile that has an `intake:` block. Empty = old behaviour
+    (only notices whose set-aside a profile lists are stored)."""
+    types: set[str] = set()
+    for p in profiles.values():
+        if isinstance(p.get("intake"), dict):
+            types.update(str(t) for t in (p.get("notice_types") or {}))
+    return types
+
+
 def ingest_set_asides(profiles: dict[str, dict]) -> set[str]:
     """Union of set-asides any profile cares about = what we store."""
     codes: set[str] = set()

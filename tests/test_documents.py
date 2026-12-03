@@ -38,7 +38,7 @@ def notice(nid="g1", **kw):
     # general construction code + building PSC, title says nothing about floors:
     # 8 + 6 = 14 points, just under min_relevance 15 -> "not relevant" today
     row = {
-        "notice_id": nid, "solicitation_number": f"SOL-{nid}", "title": "B422 Breakroom Renovation",
+        "notice_id": nid, "solicitation_number": f"SOL-{nid}", "title": "B422 Breakroom Interior Work",
         "department": "DOD", "subtier": None, "office": "Robins AFB", "posted_at": NOW - timedelta(days=1),
         "type": "Combined Synopsis/Solicitation", "base_type": "Combined Synopsis/Solicitation",
         "set_aside_code": "SBA", "set_aside": "Total Small Business", "response_deadline": NOW + timedelta(days=20),

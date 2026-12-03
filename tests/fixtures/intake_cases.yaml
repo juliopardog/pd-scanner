@@ -1,0 +1,428 @@
+# Intake widening (Gap 1): one recorded notice per rule, scored with the real
+# profile (config/profiles/pardo-digital.yaml). tests/test_intake.py fills in
+# the rest of each notice (Solicitation, SDVOSBC, open 20 days, no location).
+#
+# notice:  fields that differ from that base (deadline_days = days to respond)
+# expect:  bucket / rejected_by / track / lane / pursuit / location_*;
+#          flags = these flags must be present; no_flags = must be absent;
+#          reason = a substring one of the reasons must contain.
+
+- id: no_set_aside_license_resell
+  notice:
+    title: Bitwarden Password Manager Software Licenses
+    naics: "541519"
+    psc: 7A21
+    set_aside_code: null
+    office_state: VA
+  expect:
+    rejected_by: null
+    track: resell_supply
+    lane: C
+    flags: [NO_SET_ASIDE]
+    reason: "No set-aside: competing with large businesses"
+
+- id: no_set_aside_sam_code_none_cloud
+  notice:
+    title: AWS Cloud Hosting and Migration Support
+    naics: "541512"
+    psc: DA01
+    set_aside_code: NONE
+    description: Work will be performed remotely.
+  expect:
+    rejected_by: null
+    track: cloud_it
+    lane: B
+    flags: [NO_SET_ASIDE]
+
+- id: no_set_aside_flooring_rejected
+  notice:
+    title: Replace Carpet in Building 5
+    naics: "238330"
+    psc: Z2AA
+    set_aside_code: null
+    pop_state: GA
+  expect:
+    rejected_by: set_aside
+    reason: "only takes set-asides"
+
+- id: no_set_aside_excluded_naics_rejected
+  notice:
+    title: Cloud Computing Course Development
+    naics: "611430"
+    set_aside_code: null
+    description: Remote delivery of cloud training courses.
+  expect:
+    rejected_by: set_aside
+    reason: "deliberately outside the NAICS plan"
+
+- id: uncertified_set_aside_bid_rejected
+  notice:
+    title: Replace Carpet Tile, Building 10
+    naics: "238330"
+    set_aside_code: 8A
+    pop_state: GA
+  expect:
+    rejected_by: set_aside
+    reason: "not certified"
+
+- id: uncertified_set_aside_sources_sought_is_capture
+  notice:
+    title: Replace Carpet Tile and LVT Flooring, Building 10
+    naics: "238330"
+    psc: Z2AA
+    set_aside_code: WOSB
+    type: Sources Sought
+    base_type: Sources Sought
+    pop_state: GA
+    description: Remove carpet and install luxury vinyl tile flooring.
+  expect:
+    rejected_by: null
+    bucket: maybe            # capped: would be interested on points alone
+    pursuit: capture
+    flags: [CERTIFICATION]
+    reason: "capped at maybe"
+
+- id: uncertified_presolicitation_is_capture
+  notice:
+    title: Flooring Replacement, Clinic 2
+    naics: "238330"
+    set_aside_code: HZC
+    type: Presolicitation
+    base_type: Presolicitation
+    pop_state: AL
+  expect:
+    rejected_by: null
+    pursuit: capture
+    flags: [CERTIFICATION]
+
+- id: untargeted_set_aside_rejected
+  notice:
+    title: Replace Carpet Tile
+    naics: "238330"
+    set_aside_code: LAS
+    pop_state: GA
+  expect:
+    rejected_by: set_aside
+    reason: "not targeted"
+
+- id: sdvosb_sources_sought_is_capture_and_can_be_interested
+  notice:
+    title: Replace Flooring in Building 10
+    naics: "238330"
+    psc: Z2DA
+    type: Sources Sought
+    base_type: Sources Sought
+    pop_state: GA
+    description: Remove VCT and install luxury vinyl tile.
+  expect:
+    bucket: interested
+    pursuit: capture
+    reason: "capture lead: not a bid yet"
+
+- id: solicitation_is_a_bid
+  notice:
+    title: Replace Flooring in Building 10
+    naics: "238330"
+    pop_state: GA
+  expect:
+    pursuit: bid
+    lane: A
+
+- id: drone_east_coast_any_naics
+  notice:
+    title: Small UAS Drone Pilot Training
+    naics: "611699"
+    pop_state: NY
+  expect:
+    rejected_by: null
+    track: drone
+    lane: D
+
+- id: drone_no_place_stated
+  notice:
+    title: Counter-UAS Detection Equipment
+    set_aside_code: null
+  expect:
+    rejected_by: null
+    lane: D
+    reason: "no place of performance stated"
+
+- id: drone_outside_east_coast_rejected
+  notice:
+    title: Drone Inspection Services
+    pop_state: CA
+  expect:
+    rejected_by: geography
+    reason: "outside this lane's states"
+
+- id: drone_word_only_in_description_is_not_lane_d
+  notice:
+    title: Aerial Survey Services
+    description: The contractor will use a drone to survey the site. Drone flights twice a month.
+    pop_state: NY
+  expect:
+    rejected_by: not_relevant
+
+- id: lane_a_star_flooring_title
+  notice:
+    title: Replace VCT Flooring, Building 300
+    naics: "236220"
+    psc: Z2AA
+    pop_state: GA
+  expect:
+    rejected_by: null
+    lane: "A*"
+    reason: "flooring is the main work"
+
+- id: lane_a_star_renovation_is_not_flooring
+  notice:
+    title: Renovate Building 300 Administrative Offices
+    naics: "236220"
+    psc: Z2AA
+    pop_state: GA
+    description: >-
+      Work includes new flooring, carpet, wall finishes and casework. Flooring
+      shall be LVT. Carpet tile in offices. Install resilient base.
+  expect:
+    rejected_by: not_flooring
+
+- id: lane_a_star_description_dominant
+  notice:
+    title: Building 12 Interior Finishes
+    naics: "238390"
+    psc: Z2AA
+    pop_state: GA
+    description: >-
+      Remove existing carpet and install new carpet tile. Install LVT flooring
+      in corridors. Replace VCT in break room. Flooring transitions included.
+  expect:
+    rejected_by: null
+    lane: "A*"
+    reason: "in description"
+
+- id: lane_a_plus_construction_notice_with_flooring_title
+  notice:
+    title: Carpet Replacement, Barracks 4
+    naics: "236118"
+    psc: Z2AA
+    pop_state: SC
+  expect:
+    rejected_by: null
+    track: flooring
+    lane: "A+"
+
+- id: overseas_rejected
+  notice:
+    title: Replace Flooring in Building 10
+    naics: "238330"
+    pop_country: JPN
+  expect:
+    rejected_by: overseas
+
+- id: us_country_is_not_overseas
+  notice:
+    title: Replace Flooring in Building 10
+    naics: "238330"
+    pop_state: GA
+    pop_country: USA
+  expect:
+    rejected_by: null
+
+- id: location_from_pop_zip
+  notice:
+    title: Replace Flooring in Building 10
+    naics: "238330"
+    pop_zip: "30303"
+  expect:
+    rejected_by: null
+    resolved_state: GA
+    location_basis: zip
+    location_confidence: HIGH
+
+- id: location_from_zip_in_description
+  notice:
+    title: Replace Flooring in Building 10
+    naics: "238330"
+    description: "Site address: 1 Main Street. Zip Code: 29201."
+  expect:
+    rejected_by: null
+    resolved_state: SC
+    location_basis: zip
+    location_confidence: MEDIUM
+
+- id: location_from_description_text
+  notice:
+    title: Replace Flooring in Building 10
+    naics: "238330"
+    description: Work at the Charlie Norwood VAMC, Augusta.
+  expect:
+    resolved_state: GA
+    location_basis: text
+    location_confidence: MEDIUM
+    reason: "inferred from description"
+
+- id: location_from_contracting_office_is_low
+  notice:
+    title: Replace Flooring in Building 10
+    naics: "238330"
+    office_state: GA
+  expect:
+    rejected_by: null
+    location_basis: office
+    location_confidence: LOW
+    reason: "contracting office, verify"
+
+- id: it_out_of_state_with_remote_word_kept
+  notice:
+    title: Agency Website Software Maintenance
+    naics: "541511"
+    psc: DA01
+    pop_state: KS
+  expect:
+    rejected_by: null
+    lane: B
+    reason: "remote/nationwide work"
+
+- id: it_out_of_state_on_site_rejected
+  notice:
+    title: On-site Help Desk Services
+    naics: "541513"
+    psc: DA01
+    pop_state: KS
+    description: Help desk staff at the Topeka office.
+  expect:
+    rejected_by: geography
+
+- id: supply_delivery_ships_anywhere
+  notice:
+    title: Dell Latitude Laptops, Brand Name
+    naics: "334111"
+    set_aside_code: SBA
+    pop_state: TX
+  expect:
+    rejected_by: null
+    track: resell_supply
+    lane: C
+    reason: "delivery-only goods"
+
+- id: it_tight_deadline_is_flag_not_reject
+  notice:
+    title: AWS Cloud Migration Support
+    naics: "541512"
+    psc: DA01
+    description: Remote work.
+    deadline_days: 1
+  expect:
+    rejected_by: null
+    lane: B
+    flags: [DEADLINE]
+
+- id: flooring_tight_deadline_still_rejected
+  notice:
+    title: Replace Flooring in Building 10
+    naics: "238330"
+    pop_state: GA
+    deadline_days: 1
+  expect:
+    rejected_by: deadline_too_close
+
+- id: review_flag_large_vehicle
+  notice:
+    title: Cloud Services IDIQ
+    naics: "541512"
+    description: Remote work.
+  expect:
+    rejected_by: null
+    flags: [LARGE_VEHICLE]
+    no_flags: [SIZE]
+
+- id: review_flag_large_vehicle_on_capture_adds_size
+  notice:
+    title: Enterprise Cloud Services
+    naics: "541512"
+    type: Sources Sought
+    base_type: Sources Sought
+    description: Remote work.
+  expect:
+    rejected_by: null
+    pursuit: capture
+    flags: [LARGE_VEHICLE, SIZE]
+
+- id: review_flag_follow_on
+  notice:
+    title: Web Application Development Services III
+    naics: "541511"
+    description: Remote work.
+  expect:
+    rejected_by: null
+    flags: [INCUMBENT_FOLLOW_ON]
+
+- id: review_flag_special_program
+  notice:
+    title: Commercial Solutions Opening for Cloud Data Platforms
+    naics: "541512"
+    description: Remote work.
+  expect:
+    rejected_by: null
+    flags: [SPECIAL_PROGRAM]
+
+- id: out_of_capability_bid_rejected
+  notice:
+    title: HVAC and Flooring Replacement, Building 7
+    naics: "238330"
+    pop_state: GA
+  expect:
+    rejected_by: out_of_capability
+    reason: "hvac mechanical"
+
+- id: out_of_capability_capture_flagged
+  notice:
+    title: HVAC and Flooring Replacement, Building 7
+    naics: "238330"
+    pop_state: GA
+    type: Sources Sought
+    base_type: Sources Sought
+  expect:
+    rejected_by: null
+    pursuit: capture
+    flags: [OUT_OF_CAPABILITY]
+
+- id: out_of_capability_on_it_lane_is_only_a_flag
+  notice:
+    title: Generator Monitoring Software Licenses
+    naics: "541511"
+    psc: DA01
+  expect:
+    rejected_by: null
+    lane: B
+    flags: [OUT_OF_CAPABILITY]
+
+- id: clearance_rejects_it_bid
+  notice:
+    title: Cloud Engineering Support (TS/SCI)
+    naics: "541512"
+    description: Remote work.
+  expect:
+    rejected_by: out_of_capability
+    reason: "clearance"
+
+- id: clearance_on_capture_is_a_flag
+  notice:
+    title: Cloud Engineering Support (TS/SCI)
+    naics: "541512"
+    type: Presolicitation
+    base_type: Presolicitation
+    description: Remote work.
+  expect:
+    rejected_by: null
+    flags: [CLEARANCE]
+
+- id: wrapped_set_aside_code_normalized
+  notice:
+    title: Replace Flooring in Building 10
+    naics: "238330"
+    pop_state: GA
+    set_aside_code: '["SBA"]'
+  expect:
+    rejected_by: null
+    reason: "set-aside SBA"

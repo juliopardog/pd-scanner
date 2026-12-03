@@ -9,6 +9,7 @@ Errors make the command exit 1. Warnings are printed but pass.
 """
 from __future__ import annotations
 
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,14 +20,21 @@ import yaml
 TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
-    "tracks", "thresholds", "notify",
+    "tracks", "thresholds", "notify", "intake",
 }
 REQUIRED = ("id", "tracks", "thresholds")
-TRACK_KEYS = {"label", "remote_ok", "naics", "psc_prefixes", "keywords", "negative_keywords"}
+TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
 POINT_MAPS = ("naics", "psc_prefixes", "keywords", "negative_keywords")
 JEV_KEYS = {"enabled", "mode", "promote_at", "drop_below", "max_per_cycle", "remote_it_pass", "company"}
 DOC_KEYS = {"enabled", "weight", "min_mentions", "max_points", "negative_weight"}
 THRESHOLD_KEYS = {"interested", "maybe", "instant_alert"}
+INTAKE_KEYS = {"uncertified_set_asides", "capture_types", "lanes", "naics_lanes", "excluded_naics",
+               "flooring_rule", "review_flags", "out_of_capability"}
+LANE_KEYS = {"label", "track", "geography", "flooring_dominant", "never_no_bid", "remote_regex",
+             "delivery_regex", "title_regex", "states", "min_bucket"}
+LANE_GEOGRAPHY = {"onsite", "remote", "delivery", "states"}
+FLOORING_RULE_KEYS = {"title_regex", "exclude_title_regex", "min_description_matches",
+                      "construction_naics_prefixes", "construction_psc_prefixes"}
 
 
 def _num(v: Any) -> bool:
@@ -94,6 +102,9 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
                     errors.append(f"geography.states: '{code}' is not a 2-letter state code")
                 if not _num(pts):
                     errors.append(f"geography.states.{code} must be a number of points, got {pts!r}")
+            zip3 = geo.get("zip3")
+            if zip3 is not None:
+                errors += _check_zip3(zip3)
 
     docs = profile.get("documents")
     if docs is not None:
@@ -133,6 +144,15 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
             for tid, t in tracks.items():
                 errors += _check_track(tid, t, warnings)
 
+    intake = profile.get("intake")
+    if intake is not None:
+        errors += _check_intake(profile, intake, warnings)
+    sa = profile.get("set_asides") if isinstance(profile.get("set_asides"), dict) else {}
+    if "NONE" in sa and isinstance(tracks, dict) and not any(
+            isinstance(t, dict) and t.get("no_set_aside") for t in tracks.values()):
+        warnings.append("set_asides lists NONE but no track has no_set_aside: true, so no-set-aside "
+                        "notices are still rejected")
+
     notify = profile.get("notify")
     if isinstance(notify, dict):
         to = (notify.get("email") or {}).get("to")
@@ -154,8 +174,9 @@ def _check_track(tid: str, t: Any, warnings: list[str]) -> list[str]:
     for k in t:
         if k not in TRACK_KEYS:
             errors.append(f"unknown key tracks.{tid}.{k} (known: {', '.join(sorted(TRACK_KEYS))})")
-    if "remote_ok" in t and not isinstance(t["remote_ok"], bool):
-        errors.append(f"tracks.{tid}.remote_ok must be true or false, got {t['remote_ok']!r}")
+    for flag in ("remote_ok", "no_set_aside"):
+        if flag in t and not isinstance(t[flag], bool):
+            errors.append(f"tracks.{tid}.{flag} must be true or false, got {t[flag]!r}")
     for m in POINT_MAPS:
         v = t.get(m)
         if v is None:
@@ -180,6 +201,161 @@ def _check_track(tid: str, t: Any, warnings: list[str]) -> list[str]:
         warnings.append(f"tracks.{tid}: {', '.join(both)} is both a keyword and a negative keyword")
     if not (t.get("naics") or t.get("keywords")):
         warnings.append(f"tracks.{tid} has no NAICS codes and no keywords, so nothing can match it")
+    return errors
+
+
+def _regex_error(where: str, pattern: Any) -> list[str]:
+    if not isinstance(pattern, str) or not pattern.strip():
+        return [f"{where} must be a regular expression (quote it with single quotes)"]
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        return [f"{where} is not a valid regular expression: {e}"]
+    return []
+
+
+def _str_list(where: str, v: Any) -> list[str]:
+    if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+        return [f"{where} must be a list of strings, e.g. [\"A\", \"B\"] (quote numbers)"]
+    return []
+
+
+def _check_zip3(zip3: Any) -> list[str]:
+    if not isinstance(zip3, dict):
+        return ["geography.zip3 must be a mapping of state code: [[low, high], ...] ZIP3 ranges"]
+    errors = []
+    for code, ranges in zip3.items():
+        if not (isinstance(code, str) and len(code) == 2 and code.isalpha()):
+            errors.append(f"geography.zip3: '{code}' is not a 2-letter state code")
+        ok = isinstance(ranges, list) and all(
+            isinstance(r, list) and len(r) == 2 and all(isinstance(x, int) and not isinstance(x, bool)
+                                                         and 0 <= x <= 999 for x in r) and r[0] <= r[1]
+            for r in ranges)
+        if not ok:
+            errors.append(f"geography.zip3.{code} must be a list of [low, high] ranges of 3-digit ZIP "
+                          f"prefixes (0-999, low <= high), got {ranges!r}")
+    return errors
+
+
+def _check_intake(profile: dict, intake: Any, warnings: list[str]) -> list[str]:
+    """The intake widening rules (lanes, capture leads, review flags)."""
+    if not isinstance(intake, dict):
+        return ["'intake' must be a mapping"]
+    errors: list[str] = []
+    for k in intake:
+        if k not in INTAKE_KEYS:
+            errors.append(f"unknown key intake.{k} (known: {', '.join(sorted(INTAKE_KEYS))})")
+    tracks = profile.get("tracks") if isinstance(profile.get("tracks"), dict) else {}
+    set_asides = profile.get("set_asides") if isinstance(profile.get("set_asides"), dict) else {}
+    types = profile.get("notice_types") if isinstance(profile.get("notice_types"), dict) else {}
+
+    unc = intake.get("uncertified_set_asides")
+    if unc is not None:
+        errors += _str_list("intake.uncertified_set_asides", unc)
+        if isinstance(unc, list):
+            both = sorted({str(c) for c in unc} & {str(c) for c in set_asides})
+            if both:
+                errors.append(f"intake.uncertified_set_asides: {', '.join(both)} is also in set_asides "
+                              "(certified and not certified at once?)")
+    cap = intake.get("capture_types")
+    if cap is not None:
+        errors += _str_list("intake.capture_types", cap)
+        for t in cap if isinstance(cap, list) else []:
+            if isinstance(t, str) and t not in types:
+                errors.append(f"intake.capture_types: '{t}' is not in notice_types, so it would be rejected first")
+
+    lanes = intake.get("lanes")
+    lane_ids: set[str] = set()
+    if lanes is not None:
+        if not isinstance(lanes, dict) or not lanes:
+            errors.append("intake.lanes must be a mapping of lane id: settings")
+            lanes = {}
+        for lid, cfg in lanes.items():
+            lane_ids.add(str(lid))
+            w = f"intake.lanes.{lid}"
+            if not isinstance(cfg, dict):
+                errors.append(f"{w} must be a mapping"); continue
+            for k in cfg:
+                if k not in LANE_KEYS:
+                    errors.append(f"unknown key {w}.{k} (known: {', '.join(sorted(LANE_KEYS))})")
+            if cfg.get("track") not in tracks:
+                errors.append(f"{w}.track must name one of the tracks ({', '.join(tracks)}), got {cfg.get('track')!r}")
+            g = cfg.get("geography", "onsite")
+            if g not in LANE_GEOGRAPHY:
+                errors.append(f"{w}.geography must be one of {', '.join(sorted(LANE_GEOGRAPHY))}, got {g!r}")
+            for k in ("flooring_dominant", "never_no_bid"):
+                if k in cfg and not isinstance(cfg[k], bool):
+                    errors.append(f"{w}.{k} must be true or false, got {cfg[k]!r}")
+            for k in ("remote_regex", "delivery_regex", "title_regex"):
+                if k in cfg:
+                    errors += _regex_error(f"{w}.{k}", cfg[k])
+            if g == "states":
+                st = cfg.get("states")
+                if not isinstance(st, list) or not st or not all(
+                        isinstance(s, str) and len(s) == 2 and s.isalpha() for s in st):
+                    errors.append(f"{w}.states must be a list of 2-letter state codes (geography: states)")
+            if g == "delivery" and "delivery_regex" not in cfg:
+                warnings.append(f"{w}: geography delivery without delivery_regex acts like on-site")
+            if cfg.get("min_bucket") not in (None, "maybe"):
+                errors.append(f"{w}.min_bucket can only be 'maybe', got {cfg.get('min_bucket')!r}")
+        laned = {cfg.get("track") for cfg in lanes.values() if isinstance(cfg, dict)}
+        for tid in tracks:
+            if tid not in laned:
+                warnings.append(f"tracks.{tid} has no lane in intake.lanes (scored with its remote_ok rule)")
+
+    plan = intake.get("naics_lanes")
+    if plan is not None:
+        if not isinstance(plan, dict):
+            errors.append("intake.naics_lanes must be a mapping of NAICS code: lane")
+            plan = {}
+        for code, lane in plan.items():
+            if not (isinstance(code, str) and code.isdigit() and len(code) == 6):
+                errors.append(f"intake.naics_lanes: '{code}' is not a 6-digit NAICS code (quote it)")
+            if lanes is not None and str(lane) not in lane_ids:
+                errors.append(f"intake.naics_lanes.{code}: lane {lane!r} is not defined under intake.lanes")
+                continue
+            tid = (lanes or {}).get(lane, {}).get("track") if isinstance((lanes or {}).get(lane), dict) else None
+            if tid in tracks and str(code) not in {str(k) for k in (tracks[tid] or {}).get("naics") or {}}:
+                warnings.append(f"intake.naics_lanes.{code} is lane {lane} but tracks.{tid}.naics gives it no "
+                                "points, so it only scores on keywords")
+    excl = intake.get("excluded_naics")
+    if excl is not None:
+        errors += _str_list("intake.excluded_naics", excl)
+        clash = sorted({str(c) for c in excl or []} & {str(c) for c in (plan or {})}) if isinstance(excl, list) else []
+        if clash:
+            errors.append(f"intake.excluded_naics: {', '.join(clash)} is also in intake.naics_lanes")
+
+    rule = intake.get("flooring_rule")
+    if rule is not None:
+        if not isinstance(rule, dict):
+            errors.append("intake.flooring_rule must be a mapping")
+        else:
+            for k in rule:
+                if k not in FLOORING_RULE_KEYS:
+                    errors.append(f"unknown key intake.flooring_rule.{k} (known: {', '.join(sorted(FLOORING_RULE_KEYS))})")
+            errors += _regex_error("intake.flooring_rule.title_regex", rule.get("title_regex"))
+            if "exclude_title_regex" in rule:
+                errors += _regex_error("intake.flooring_rule.exclude_title_regex", rule["exclude_title_regex"])
+            n = rule.get("min_description_matches", 3)
+            if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+                errors.append(f"intake.flooring_rule.min_description_matches must be a whole number >= 1, got {n!r}")
+            for k in ("construction_naics_prefixes", "construction_psc_prefixes"):
+                if k in rule:
+                    errors += _str_list(f"intake.flooring_rule.{k}", rule[k])
+    elif any(isinstance(c, dict) and c.get("flooring_dominant") for c in (lanes or {}).values()):
+        warnings.append("a lane uses flooring_dominant but intake.flooring_rule is missing (defaults apply)")
+
+    for key in ("review_flags", "out_of_capability"):
+        m = intake.get(key)
+        if m is None:
+            continue
+        if not isinstance(m, dict):
+            errors.append(f"intake.{key} must be a mapping of name: regular expression")
+            continue
+        for name, rx in m.items():
+            if key == "review_flags" and not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(name)):
+                errors.append(f"intake.review_flags: flag name '{name}' must be UPPER_SNAKE_CASE")
+            errors += _regex_error(f"intake.{key}.{name}", rx)
     return errors
 
 
