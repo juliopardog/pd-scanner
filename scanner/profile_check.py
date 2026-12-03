@@ -22,6 +22,7 @@ TOP_LEVEL = {
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
     "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts", "value_ladder",
     "deadlines",
+    "gpr",   # Georgia Procurement Registry source (scanner/gpr_fit.py validates it)
 }
 # reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these
 GATE_CODES = {
@@ -202,9 +203,29 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
         if ms is not None and not _num(ms):
             errors.append(f"notify.webhook.min_score must be a number, got {ms!r}")
 
+    # ---- GPR source ----
+    if "gpr" in profile:
+        errors_gpr, warnings_gpr = _check_gpr(profile["gpr"])
+        errors += errors_gpr
+        warnings += warnings_gpr
+    # ---- end GPR ----
+
     if not errors:
         warnings += _smoke(profile)
     return errors, warnings
+
+
+# ---- GPR source (scanner/gpr_fit.py, scanner/business_days.py) ----------------
+def _check_gpr(cfg: Any) -> tuple[list[str], list[str]]:
+    from .business_days import check_file
+    from .gpr_fit import check_config
+    errors, warnings = check_config(cfg)
+    if isinstance(cfg, dict) and cfg.get("enabled"):
+        h_err, h_warn = check_file()
+        errors += h_err
+        warnings += h_warn
+    return errors, warnings
+# ---- end GPR -------------------------------------------------------------------
 
 
 def _check_track(tid: str, t: Any, warnings: list[str]) -> list[str]:

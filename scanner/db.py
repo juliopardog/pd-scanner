@@ -326,6 +326,79 @@ health_events = Table(
 )
 
 
+# ---- Georgia Procurement Registry (GPR) source: scanner/gpr*.py -------------
+# One row per GPR event ever seen open, keyed by its esourceNumber. The daily
+# run updates last_seen / last_payload_hash for every open event, so "new" =
+# first_seen today and "dropped" = open at the previous run but gone now.
+# `surfaced_at` = first time it was shown to Julio (each fit event is shown
+# once); surfaced events still open are re-read daily for changes.
+gpr_events = Table(
+    "gpr_events", metadata,
+    Column("esource_number", String(80), primary_key=True),
+    Column("source_id", String(16)),                 # gpr20 (local) | jag (state, GA@Works)
+    Column("title", Text),
+    Column("agency_code", String(32)),
+    Column("agency_name", String(255)),
+    Column("government_type", String(32), index=True),   # state | county | city | K-12 | other
+    Column("bid_process_type", String(64)),
+    Column("category_type", String(128)),
+    Column("event_type", String(64)),
+    Column("status", String(32)),
+    Column("posting_at", DateTime(timezone=True)),
+    Column("closing_at", DateTime(timezone=True), index=True),
+    Column("closing_str", String(64)),               # as GPR shows it (Eastern)
+    Column("url", Text),
+    Column("description", Text),
+    Column("nigp", JSON),                            # [{code, description}]
+    Column("attachments", JSON),                     # [{id, name, url}]
+    Column("buyer", JSON),                           # {name, email, phone} as the public page shows
+    Column("conference", JSON),                      # {attendance, mandatory, at, raw, location, address, comments}
+    Column("conference_at", DateTime(timezone=True), index=True),
+    Column("conference_mandatory", Integer, default=0),
+    Column("links", JSON),                           # external links [{url, text, portal}]
+    Column("external_url", Text),                    # Bonfire / BidNet / GA@Works ... (never logged into)
+    Column("portal", String(32)),
+    Column("detail", JSON),                          # the rest of the parsed page (fields, purchase type ...)
+    Column("detail_hash", String(64)),
+    Column("detail_fetched_at", DateTime(timezone=True)),
+    Column("detail_error", Text),
+    Column("raw_html_path", Text),                   # saved page, for audit
+    Column("last_payload_hash", String(64)),
+    Column("first_seen", DateTime(timezone=True), default=utcnow, index=True),
+    Column("last_seen", DateTime(timezone=True), default=utcnow, index=True),
+    Column("dropped_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("surfaced_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("fit", Integer, default=0, index=True),   # 1 = in Julio's lanes
+    Column("fit_points", Float),
+    Column("fit_lanes", JSON),
+    Column("fit_reasons", JSON),
+    Column("excluded_by", String(128)),
+    Column("jev_fit", Float, nullable=True),
+    Column("jev_hash", String(64)),                  # detail_hash Jev last judged
+    Column("pdf_close", JSON),                       # {time, file, snippet, checked_ids}
+    Column("close_discrepancy", Text),               # "GPR 8:00 AM ET vs PDF 1:00 PM"
+    Column("changes", JSON),                         # last detected changes (plain English)
+    Column("changed_at", DateTime(timezone=True), nullable=True),
+    Column("changes_reported_at", DateTime(timezone=True), nullable=True),
+    Column("drop_reported_at", DateTime(timezone=True), nullable=True),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# What the GPR report already sent, so a rerun the same day never repeats it
+# and a mandatory pre-bid is re-flagged once per day while in its window.
+gpr_alerts = Table(
+    "gpr_alerts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("esource_number", String(80), index=True),
+    Column("kind", String(24)),          # new | prebid | prebid_optional | changed | closed | discrepancy
+    Column("day", String(10), index=True),   # local (ET) date, YYYY-MM-DD
+    Column("channel", String(16)),       # email | webhook
+    Column("status", String(16)),        # sent | skipped | failed
+    Column("detail", Text),
+    Column("sent_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("esource_number", "kind", "day", "channel", name="uq_gpr_alert"),
+)
+# ---- end GPR -----------------------------------------------------------------
 # SAM.gov calls per UTC day, counted locally (scanner.samcalls). source:
 # sam_keyed (uses the API key: search, description) | sam_keyless (public
 # endpoints: detail, history, resources, download). failures = non-2xx/errors.

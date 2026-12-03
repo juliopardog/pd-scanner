@@ -87,14 +87,14 @@ class CallCounter:
         _bump(self.source, kind, ok, now or utcnow())
 
     @contextmanager
-    def call(self, kind: str) -> Iterator[None]:
+    def call(self, kind: str, now: Optional[datetime] = None) -> Iterator[None]:
         """Count one call; an exception inside counts as a failure (and is re-raised)."""
         try:
             yield
         except Exception:
-            self.record(kind, ok=False)
+            self.record(kind, ok=False, now=now)
             raise
-        self.record(kind, ok=True)
+        self.record(kind, ok=True, now=now)
 
     def stats(self) -> dict:
         return {"calls": dict(self.calls), "failures": dict(self.failures),

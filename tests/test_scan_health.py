@@ -81,7 +81,7 @@ def test_counter_persists_calls_and_failures_per_day():
     c.record("resources", ok=False, now=NOON)
     c.record("download", now=NOON)
     with pytest.raises(ValueError):
-        with c.call("detail"):
+        with c.call("detail", now=NOON):
             raise ValueError("boom")
     assert c.stats() == {"calls": {"resources": 2, "download": 1, "detail": 1},
                          "failures": {"resources": 1, "detail": 1}, "total": 4, "failed": 2}

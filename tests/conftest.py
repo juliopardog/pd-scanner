@@ -45,6 +45,8 @@ def _no_sam_downloads(monkeypatch):
     from scanner import awards     # nor USAspending.gov
     monkeypatch.setattr(awards.Usa, "post", blocked)
     monkeypatch.setattr(awards.Usa, "get", blocked)
+    from scanner import gpr        # nor the Georgia Procurement Registry
+    monkeypatch.setattr(gpr, "_default_client", blocked)
     # Nothing in the tests may reach a real server: any real httpx request
     # fails at once (FastAPI's TestClient uses its own transport, unaffected).
     import httpx

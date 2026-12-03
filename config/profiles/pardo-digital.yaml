@@ -543,3 +543,125 @@ notify:
     enabled: true
     min_score: 55          # only send instant-alert matches to the bot routine
     # URL + key come from .env (SCANNER_WEBHOOK_URL / SCANNER_WEBHOOK_TOKEN)
+
+# ---- Georgia Procurement Registry (GPR) daily check --------------------------
+# State, Team Georgia (GA@Works), city, county and school-district bids from
+# https://ssl.doas.state.ga.us/gpr/ (public; no login, no key). Runs weekdays
+# at schedule.time Eastern; `python -m scanner gpr` runs it now. Turn it off
+# with `enabled: false`. Holidays for business-day math: config/holidays.yaml.
+gpr:
+  enabled: true
+  schedule:
+    time: "07:40"            # Eastern (SCANNER_TZ)
+    weekdays_only: true
+  prebid_alert:
+    business_days: 3         # mandatory conference today or within the next 3 business days
+    scope: not_excluded      # all | not_excluded (skip the exclude list below) | fit
+    optional_conferences: true   # also list optional conferences (lower tier, never alone)
+  fit:
+    min_points: 15           # category + best NIGP + keywords must reach this
+    keyword_cap: 40          # keyword points max (title counts 2x, NIGP descriptions 0.5x)
+    category_types:          # GPR "Category Type": points
+      Information Technology: 15
+      Construction / Public Works: 0
+      Services / Special Projects: 0
+      Goods: 0
+    nigp:                    # 5-digit code exact, or 3-digit class: points (best one counts)
+      "91576": 15            # telephone / telecom services
+      "91577": 15
+      "92005": 20            # software / hosting / data processing services
+      "92007": 20
+      "92045": 20
+      "920": 12              # class 920: data processing, computer, programming, software services
+      "204": 12              # class 204-209: computer hardware, peripherals, software
+      "205": 12
+      "206": 8
+      "207": 8
+      "208": 12
+      "209": 12
+      "90927": 3             # building construction, educational (flooring often inside)
+    keywords:
+      flooring: 15
+      floor covering: 15
+      carpet: 12
+      luxury vinyl: 12
+      lvt: 12
+      lvp: 12
+      vct: 10
+      vinyl: 6
+      resilient: 8
+      terrazzo: 8
+      epoxy floor: 10
+      tile: 5
+      painting: 12
+      paint: 5
+      interior finishes: 10
+      finishes: 5
+      drywall: 4
+      software: 12
+      website: 12
+      web development: 12
+      web design: 12
+      information technology: 10
+      it services: 10
+      cloud: 8
+      web hosting: 8
+      cloud hosting: 8
+      cybersecurity: 8
+      network: 5
+      computers: 10
+      computer: 8
+      laptops: 10
+      desktops: 8
+      servers: 6
+      printers: 6
+      hardware: 5
+      audio visual: 12
+      audio-visual: 12
+      audiovisual: 12
+      structured cabling: 15
+      cabling: 10
+      low voltage: 8
+      fiber optic: 6
+      telecommunications: 10
+      telephone: 8
+      voip: 10
+      phone system: 10
+    exclude:                 # regular expressions matched against the TITLE: never a fit
+      - electrical contractor
+      - '\blighting\b'
+      - '\bchillers?\b'
+      - metal building
+      - land clearing
+      - '\bcdbg\b'
+      - grant admin
+      - cooperative purchas
+      - '\bhvac\b'
+      - '\bvehicles?\b|\btrucks?\b|\bfleet\b'
+      - '\bseating\b|bleachers'
+      - '\bpaving\b|resurfacing|asphalt|striping|pavement'
+      - '\bsewer\b|water main|wastewater|stormwater|storm drain|hydro ?vac'
+      - '\bmowing\b|landscap|tree (removal|trimming)'
+      - '\broof(ing)?\b'
+      - '\bfood\b|\bmeat\b|uniforms?|\bfuel\b|janitorial supplies'
+      - '\bdredg'
+      - '\bdining\b|catering|sushi|concession'
+      - pine straw
+      - '\bconcrete\b'
+      - 'water distribution|lift station|pump station|water pollution|water treatment'
+      - 'air conditioning|\bboilers?\b'
+      - 'electric(al)? (system|service|distribution|substation)'
+      - '\btraffic signal|\bsidewalk|streetscape|\bbridge\b|culvert|\bgreenway|street trail|river trail|multi-?use trail|trails? (plan|project|construction|extension)|street reconstruction|\bbus loop'
+      - 'automotive|body repair|\bcollision\b'
+      - 'transportation plan'
+    jev:                     # optional second opinion (needs JEV_API_KEY)
+      enabled: true
+      promote_at: 75         # Jev fit >= this makes an event fit even without keywords
+      drop_below: 25         # Jev fit < this drops a keyword-only match
+      min_points: 3          # only ask about events with at least this many rule points
+      max_per_run: 60
+  pdf_check:                 # compare the GPR close time with the time in the ITB/RFP file
+    enabled: true
+    max_files: 3
+    max_mb: 8
+  keep_html_days: 45         # raw event pages kept for audit (data/gpr/html/<date>/)
