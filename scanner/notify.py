@@ -151,6 +151,25 @@ def _value(notice_id: str) -> dict | None:
         return None
 
 
+# Webhook events sent when the profile's notify.webhook.events is not set. Each
+# webhook wakes the bot routine (one run each), so the default is only what it
+# acts on; site-visit and deadline alerts still go out by email.
+DEFAULT_WEBHOOK_EVENTS = ("opportunity.match", "opportunity.updated", "gpr.daily")
+WEBHOOK_EVENTS = {"opportunity.match", "opportunity.updated", "opportunity.site_visit",
+                  "opportunity.deadline", "gpr.daily", "gpr.prebid", "gpr.match", "gpr.updated",
+                  "gpr.closed"}
+
+
+def webhook_wants(notify_cfg: dict | None, event: str) -> bool:
+    """True when the webhook is on (profile + SCANNER_WEBHOOK_URL) and `event` is
+    in the profile's notify.webhook.events list (default DEFAULT_WEBHOOK_EVENTS)."""
+    hook = (notify_cfg or {}).get("webhook") or {}
+    if not (hook.get("enabled") and settings.webhook_url):
+        return False
+    events = hook.get("events")
+    return event in (DEFAULT_WEBHOOK_EVENTS if events is None else events)
+
+
 def send_webhook(body: dict) -> tuple[bool, str]:
     data = json.dumps(body, default=str).encode()
     headers = {"Content-Type": "application/json", "User-Agent": "opportunity-scanner/1.0"}
@@ -236,9 +255,12 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) 
                 else:
                     sent = failed = 0
                     for row in rows:
+                        body = payload(row, pid)
+                        if not dry_run and settings.webhook_url and not webhook_wants(cfg, body["event"]):
+                            continue   # event not in notify.webhook.events: left unsent (not a failure)
                         if dry_run:
-                            print(json.dumps(payload(row, pid), default=str)[:300]); sent += 1; continue
-                        ok, detail = send_webhook(payload(row, pid))
+                            print(json.dumps(body, default=str)[:300]); sent += 1; continue
+                        ok, detail = send_webhook(body)
                         if ok:
                             sent += 1; _record(conn, row, pid, "webhook", "sent", detail)
                         else:

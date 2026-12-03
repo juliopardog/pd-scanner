@@ -431,11 +431,15 @@ def alert_label(kind: str, e: dict) -> str:
     return "New GPR match"
 
 
+ITEM_EVENTS = {"prebid": "gpr.prebid", "prebid_optional": "gpr.prebid", "new": "gpr.match",
+               "changed": "gpr.updated", "closed": "gpr.closed"}
+DAILY_KEY = "_daily"   # gpr_alerts.esource_number for the one summary webhook per day
+
+
 def item_payload(kind: str, e: dict, profile_id: str) -> dict:
     conf = e.get("conference") or {}
     return {
-        "event": {"prebid": "gpr.prebid", "prebid_optional": "gpr.prebid", "new": "gpr.match",
-                  "changed": "gpr.updated", "closed": "gpr.closed"}[kind],
+        "event": ITEM_EVENTS[kind],
         "source": "gpr",
         "tier": {"prebid": "mandatory", "prebid_optional": "optional"}.get(kind),
         "alert_label": alert_label(kind, e),
@@ -504,6 +508,33 @@ def _item_html(kind: str, e: dict) -> str:
             + "<br>".join(escape(x.strip()) for x in rest) + "</li>")
 
 
+def summary_payload(report: dict, items: list[tuple[str, dict]], optional: list[tuple[str, dict]],
+                    profile_id: str, subject: str) -> dict:
+    """The one "gpr.daily" webhook: counts plus a short line per item."""
+    def brief(k: str, e: dict) -> dict:
+        p = item_payload(k, e, profile_id)
+        return {key: p.get(key) for key in ("esource_number", "title", "agency", "alert_label", "tier",
+                                            "closing_at", "closing_gpr", "close_discrepancy",
+                                            "gpr_link", "api_link")}
+    by = {k: [brief(kk, e) for kk, e in items if kk == k] for k in ("prebid", "new", "changed", "closed")}
+    return {
+        "event": "gpr.daily",
+        "source": "gpr",
+        "profile_id": profile_id,
+        "notice_id": f"gpr:daily:{report['day']}",
+        "day": report["day"],
+        "alert_label": subject,
+        "counts": {"mandatory_prebids": len(by["prebid"]), "optional_prebids": len(optional),
+                   "new": len(by["new"]), "changed": len(by["changed"]), "closed": len(by["closed"])},
+        "mandatory_prebids": by["prebid"],
+        "optional_prebids": [brief(k, e) for k, e in optional],
+        "new": by["new"],
+        "changed": by["changed"],
+        "closed": by["closed"],
+        "dashboard_link": f"{settings.public_base_url}/app/#/gpr",
+    }
+
+
 def render(report: dict, items: list[tuple[str, dict]], optional: list[tuple[str, dict]],
            profile_id: str) -> tuple[str, str, str]:
     counts = {k: sum(1 for kk, _ in items if kk == k) for k in ("prebid", "new", "changed", "closed")}
@@ -560,7 +591,13 @@ def send_report(conn, profile_id: str, profile: dict, cfg: dict, now: datetime, 
     email_cfg = ncfg.get("email") or {}
     to = email_cfg.get("to") or []
     email_on = bool(email_cfg.get("enabled") and to and settings.smtp_host)
-    hook_on = bool((ncfg.get("webhook") or {}).get("enabled") and settings.webhook_url)
+    mode = cfg.get("webhook", "summary")
+    if mode == "summary":
+        hook_on = notify.webhook_wants(ncfg, "gpr.daily")
+    elif mode == "per_event":
+        hook_on = any(notify.webhook_wants(ncfg, ev) for ev in ITEM_EVENTS.values())
+    else:
+        hook_on = False
 
     sent_email = _sent_today(conn, day, "email")
     items = [(k, e) for k, e in report["items"] if (e["esource_number"], k) not in sent_email]
@@ -590,20 +627,36 @@ def send_report(conn, profile_id: str, profile: dict, cfg: dict, now: datetime, 
                 _record(conn, e["esource_number"], k, day, "email", "sent", detail)
     else:
         out["email"] = "not configured (notify.email / SMTP)"
-    if hook_on:
+    if hook_on and mode == "summary":
+        # one webhook for the whole run (one bot run), not one per event
+        if (DAILY_KEY, "daily") in _sent_today(conn, day, "webhook"):
+            out["webhook"] = {"mode": "summary", "sent": 0, "failed": 0, "note": "already sent today"}
+        else:
+            ok, detail = notify.send_webhook(summary_payload(report, items, optional, profile_id, subject))
+            if ok:
+                delivered = True
+                _record(conn, DAILY_KEY, "daily", day, "webhook", "sent", detail)
+            out["webhook"] = {"mode": "summary", "sent": int(ok), "failed": int(not ok)}
+    elif hook_on:
         sent_hook = _sent_today(conn, day, "webhook")
-        ok_n = fail_n = 0
+        ok_n = fail_n = skipped = 0
         for k, e in items + optional:
             if (e["esource_number"], k) in sent_hook:
                 continue
-            ok, detail = notify.send_webhook(item_payload(k, e, profile_id))
+            body = item_payload(k, e, profile_id)
+            if not notify.webhook_wants(ncfg, body["event"]):
+                skipped += 1
+                continue
+            ok, detail = notify.send_webhook(body)
             if ok:
                 ok_n += 1
                 delivered = True
                 _record(conn, e["esource_number"], k, day, "webhook", "sent", detail)
             else:
                 fail_n += 1
-        out["webhook"] = {"sent": ok_n, "failed": fail_n}
+        out["webhook"] = {"mode": "per_event", "sent": ok_n, "failed": fail_n, "not_in_events": skipped}
+    else:
+        out["webhook"] = "off" if mode == "off" else "not sent (webhook off or gpr.daily not in notify.webhook.events)"
     if not email_on and not hook_on:
         # Nowhere to send: mark as shown so it lists in the app instead of piling up.
         delivered = True

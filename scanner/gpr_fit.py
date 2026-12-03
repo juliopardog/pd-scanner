@@ -37,7 +37,10 @@ DEFAULTS: dict[str, Any] = {
     "pdf_check": {"enabled": True, "max_files": 3, "max_mb": 8},
     "keep_html_days": 45,
     "refetch_tracked": True,
+    # summary = one "gpr.daily" webhook per run (default); per_event = one per item; off
+    "webhook": "summary",
 }
+WEBHOOK_MODES = ("summary", "per_event", "off")
 SCOPES = ("all", "not_excluded", "fit")
 GPR_KEYS = set(DEFAULTS)
 FIT_KEYS = set(DEFAULTS["fit"])
@@ -82,6 +85,8 @@ def check_config(cfg: Any) -> tuple[list[str], list[str]]:
             errors.append(f"unknown key gpr.{k} (known: {', '.join(sorted(GPR_KEYS))})")
     if "enabled" in cfg and not isinstance(cfg["enabled"], bool):
         errors.append(f"gpr.enabled must be true or false, got {cfg['enabled']!r}")
+    if "webhook" in cfg and cfg["webhook"] not in WEBHOOK_MODES:
+        errors.append(f"gpr.webhook must be one of {', '.join(WEBHOOK_MODES)}, got {cfg['webhook']!r}")
     sched = cfg.get("schedule")
     if sched is not None:
         if not isinstance(sched, dict):

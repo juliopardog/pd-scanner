@@ -496,7 +496,7 @@ def _send(profile: dict, row: dict, pid: str, diffs: list[dict], watch: dict) ->
     cfg = profile.get("notify") or {}
     details = []
     webhook_status = "off"
-    if (cfg.get("webhook") or {}).get("enabled") and settings.webhook_url:
+    if notify.webhook_wants(cfg, "opportunity.updated"):
         ok, d = notify.send_webhook(revalidation_payload(row, pid, diffs, watch))
         webhook_status = "sent" if ok else "failed"
         details.append(f"webhook {d}")

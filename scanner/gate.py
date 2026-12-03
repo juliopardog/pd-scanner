@@ -737,7 +737,7 @@ def site_visit_alerts(profiles: dict[str, dict], today: Optional[date] = None, d
         return stats
     for pid, items in by_profile.items():
         cfg = profiles[pid].get("notify") or {}
-        hook_on = bool((cfg.get("webhook") or {}).get("enabled") and settings.webhook_url)
+        hook_on = notify.webhook_wants(cfg, "opportunity.site_visit")
         email_cfg = cfg.get("email") or {}
         to = email_cfg.get("to") or []
         email_on = bool(email_cfg.get("enabled") and settings.smtp_host and to)
