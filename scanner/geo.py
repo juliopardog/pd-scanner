@@ -121,15 +121,89 @@ def is_overseas(opp: dict) -> bool:
     return bool(country) and country not in US_COUNTRIES
 
 
+# Foreign places for reading the description when SAM leaves the place of
+# performance blank (e.g. a State Dept buy "F.O.B. Destination at ..., Mexico
+# City"). "Georgia" is left out on purpose (it is also a US state) and "Mexico"
+# never matches inside "New Mexico".
+FOREIGN_PLACES = (
+    "mexico", "mexico city", "canada", "guatemala", "honduras", "el salvador", "nicaragua",
+    "costa rica", "panama", "colombia", "venezuela", "ecuador", "peru", "bolivia", "brazil",
+    "chile", "argentina", "paraguay", "uruguay", "cuba", "haiti", "dominican republic",
+    "jamaica", "bahamas", "barbados", "trinidad", "belize", "guyana", "suriname",
+    "united kingdom", "england", "scotland", "ireland", "germany", "france", "italy", "spain",
+    "portugal", "belgium", "netherlands", "luxembourg", "switzerland", "austria", "poland",
+    "czech republic", "czechia", "slovakia", "hungary", "romania", "bulgaria", "greece",
+    "turkey", "türkiye", "norway", "sweden", "denmark", "finland", "iceland", "estonia",
+    "latvia", "lithuania", "ukraine", "moldova", "serbia", "kosovo", "bosnia", "croatia",
+    "slovenia", "albania", "north macedonia", "montenegro", "cyprus", "malta", "israel",
+    "jordan", "lebanon", "syria", "iraq", "iran", "kuwait", "bahrain", "qatar",
+    "united arab emirates", "uae", "saudi arabia", "oman", "yemen", "egypt", "libya",
+    "tunisia", "algeria", "morocco", "afghanistan", "pakistan", "india", "bangladesh",
+    "sri lanka", "nepal", "kazakhstan", "uzbekistan", "kyrgyzstan", "tajikistan",
+    "turkmenistan", "azerbaijan", "armenia", "china", "hong kong", "taiwan", "japan",
+    "okinawa", "south korea", "republic of korea", "korea", "mongolia", "philippines",
+    "vietnam", "thailand", "cambodia", "laos", "myanmar", "burma", "malaysia", "singapore",
+    "indonesia", "timor-leste", "australia", "new zealand", "papua new guinea", "fiji",
+    "palau", "micronesia", "marshall islands", "kwajalein", "diego garcia", "djibouti",
+    "kenya", "ethiopia", "somalia", "uganda", "tanzania", "rwanda", "nigeria", "ghana",
+    "senegal", "mali", "niger", "chad", "cameroon", "south africa", "mozambique",
+    "zimbabwe", "zambia", "botswana", "namibia", "angola", "liberia", "sierra leone",
+    "cote d'ivoire", "ivory coast", "sudan", "south sudan", "congo", "madagascar",
+    "greenland", "bermuda",
+)
+_FOREIGN_RX = "|".join(sorted((re.escape(p) for p in FOREIGN_PLACES), key=len, reverse=True))
+# a foreign place close after a delivery / performance cue, or a foreign
+# government / US mission abroad as the customer or site
+_OVERSEAS_TEXT_RX = re.compile(
+    r"(?:f\.?\s?o\.?\s?b\.?\s+destination|deliver(?:y|ed|ies)?\s+(?:to|at|address|location)"
+    r"|ship(?:ped|ping)?\s+to|place\s+of\s+performance|performed\s+(?:at|in)|install(?:ed|ation)\s+(?:at|in)"
+    r"|work\s+site|job\s+site|u\.?s\.?\s+(?:embassy|consulate|mission)|embassy|consulate)"
+    r"[^.;\n]{0,120}?(?<!new )\b(" + _FOREIGN_RX + r")\b"
+    r"|\bgovernment\s+of\s+(?:the\s+)?(" + _FOREIGN_RX + r")\b",
+    re.I)
+
+
+def overseas_from_text(text: str) -> dict | None:
+    """Foreign delivery / performance site stated in free text, or None.
+
+    Returns {"place", "snippet"}. Used only when SAM gives no place of
+    performance, so a stated US POP always wins.
+    """
+    text = re.sub(r"<[^>]+>", " ", text or "")
+    for m in _OVERSEAS_TEXT_RX.finditer(text):
+        place = (m.group(1) or m.group(2)).strip()
+        after = text[m.end():m.end() + 30]
+        # a US town with a foreign name: "Panama City, FL", "Lebanon, PA", "Peru, Indiana"
+        if _US_STATE_AFTER_RX.match(after):
+            continue
+        s = max(0, m.start() - 40)
+        return {"place": place.title(), "snippet": re.sub(r"\s+", " ", text[s:m.end() + 40]).strip()}
+    return None
+
+
+_US_STATE_AFTER_RX = re.compile(
+    r"(?:\s+(?:city|beach))?\s*,?\s*(?-i:" + "|".join(STATES) + r")\b(?!\w)"   # "FL", never "in"
+    r"|(?:\s+(?:city|beach))?\s*,\s*(?:" + "|".join(re.escape(n) for n in STATES.values()) + r")\b",
+    re.I)
+
+
 def resolve(opp: dict, targets: set[str], zip3: dict | None = None) -> dict:
     """Return {state, basis, confidence, note, remote, mentioned, overseas} for one notice."""
     text = f"{opp.get('title') or ''}\n{opp.get('description') or ''}"
     remote = bool(REMOTE_RX.search(text))
     overseas = is_overseas(opp)
+    overseas_note = f"place of performance country {opp.get('pop_country')}" if overseas else None
+    if (not overseas and not (opp.get("pop_country") or "").strip()
+            and opp.get("pop_state") not in STATES and not opp.get("pop_zip")):
+        hit = overseas_from_text(text)
+        if hit:
+            overseas = True
+            overseas_note = f"{hit['place']} (inferred from description: \"{hit['snippet']}\")"
 
     def out(state, basis, confidence, note, mentioned):
         return {"state": state, "basis": basis, "confidence": confidence, "note": note,
-                "remote": remote, "mentioned": mentioned, "overseas": overseas}
+                "remote": remote, "mentioned": mentioned, "overseas": overseas,
+                "overseas_note": overseas_note}
 
     pop = opp.get("pop_state")
     if pop in STATES:

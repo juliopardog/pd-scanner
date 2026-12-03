@@ -372,3 +372,53 @@ def test_schema_upgrade_adds_intake_columns(fresh_db):
         assert set(new_score_cols) <= {c["name"] for c in insp.get_columns("scores")}
         assert "pop_country" in {c["name"] for c in insp.get_columns("opportunities")}
     scoring.score_all(load_profiles())   # the upgraded table takes the new fields
+
+
+# ---- overseas inferred from the description when SAM leaves POP blank ----
+
+MEXICO_DESC = (
+    "The U.S. Department of State requires an IT solution including workstations, monitors, and "
+    "geospatial analysis software licenses, along with installation services for the Government "
+    "of Mexico's Secretariat of the Navy, Naval Intelligence Unit (MARINA-UIN). (iv) Delivery and "
+    "Acceptance: F.O.B. Destination at MARINA-UIN, Coyoacán, Mexico City. Quotations are due "
+    "no later than 5:00 p.m. CST (Mexico City) on December 11, 2026.")
+
+
+@pytest.mark.parametrize("text,place", [
+    (MEXICO_DESC, "Mexico"),
+    ("Delivery to U.S. Embassy Tokyo, Japan within 30 days.", "Japan"),
+    ("Place of performance: Camp Lemonnier, Djibouti.", "Djibouti"),
+    ("Ship to: USAG Ansbach, Germany", "Germany"),
+    ("Work will be performed at Kadena Air Base, Okinawa.", "Okinawa"),
+])
+def test_overseas_from_text_finds_foreign_site(text, place):
+    hit = geo.overseas_from_text(text)
+    assert hit and hit["place"] == place
+
+
+@pytest.mark.parametrize("text", [
+    "Delivery to Kirtland AFB, Albuquerque, New Mexico 87117.",
+    "F.O.B. Destination: Naval Support Activity Panama City, FL 32407.",
+    "Deliver to VA Medical Center, Lebanon, PA 17042.",
+    "Place of performance: Grissom ARB, Peru, Indiana.",
+    "Quotes due 5:00 PM (Mexico City time) by email.",          # a time zone, not a site
+    "Delivery to Fort Moore, Georgia 31905.",
+    "Vendor must be registered; equipment made in China is prohibited under Section 889.",
+])
+def test_overseas_from_text_ignores_us_sites_and_mentions(text):
+    assert geo.overseas_from_text(text) is None
+
+
+def test_blank_pop_with_mexico_delivery_is_rejected_overseas(profile):
+    s = score_notice(notice(title="IT Solution for UIN", naics="334111", psc="7E20",
+                            set_aside_code="SBA", office_state="DC",
+                            type="Combined Synopsis/Solicitation",
+                            base_type="Combined Synopsis/Solicitation",
+                            description=MEXICO_DESC), profile, NOW)
+    assert s["rejected_by"] == "overseas", s["reasons"]
+    assert "Mexico" in s["reasons"][-1] and "inferred from description" in s["reasons"][-1]
+
+
+def test_stated_us_pop_wins_over_foreign_text(profile):
+    loc = geo.resolve({"pop_state": "GA", "description": MEXICO_DESC}, {"GA"})
+    assert loc["overseas"] is False
