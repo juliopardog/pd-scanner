@@ -625,6 +625,9 @@ def run(profiles: Optional[dict[str, dict]] = None, notice_ids: Optional[list[st
                 docs = documents.run(profiles, notice_ids=list(reread), client=client, sam_ids=reread)
                 stats["attachments_reread"] = docs.get("files_read", 0)
                 stats["documents"] = {k: docs.get(k) for k in ("checked", "files_read", "errors", "keyless")}
+                from . import gate     # re-run the document gate on the amended text (Gap 4)
+                g = gate.run(profiles, notice_ids=list(reread))
+                stats["gate"] = {k: g.get(k) for k in ("evaluated", "PASS", "REVIEW", "FAIL")}
             except Exception as e:     # attachments are a bonus; the diff is already recorded
                 stats["documents"] = f"error: {type(e).__name__}: {e}"[:300]
     finally:

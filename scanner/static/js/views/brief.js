@@ -17,6 +17,16 @@ function watchLine(w) {
   return html`<div><span class="label">SAM amendment watch</span> ${w.last_daily_run_at ? `checked ${fmtWhen(w.last_daily_run_at)}` : "not run yet"}${parts.length ? ` · ${parts.join(" · ")}` : ""}</div>`;
 }
 
+/** Site visits / pre-bids inside the alert window (Gap 4), mandatory first. */
+function siteVisitLines(items) {
+  if (!items || !items.length) return "";
+  return html`<div><span class="label">Site visits</span></div>
+    ${items.slice(0, 6).map((a) => html`<div class="${a.tier === "mandatory" ? "warn" : "muted"}">
+      ${a.tier === "mandatory" ? "MANDATORY" : "optional"} ${a.visit_date}${a.time ? " " + a.time : ""}
+      (${a.business_days_until === 0 ? "today" : `${a.business_days_until} business day(s)`}) ·
+      <a href="#/opp/${encodeURIComponent(a.notice_id)}">${a.title || a.notice_id}</a></div>`)}`;
+}
+
 /** Scan coverage (Gap 6): SAM key, calls used, the SAM file, UNKNOWN amendments, tallies. */
 function scanHealth(sys) {
   const k = sys.sam_key;
@@ -35,6 +45,7 @@ function scanHealth(sys) {
         · ${num(k.calls_used_today)}/${num(k.allowance)} keyed calls today (key cap ${num(k.cap)}) · ${num(keyless)} keyless</div>
       <div><span class="label">SAM file</span> ${csv ? html`${fmtWhen(csv.date)} · ${(csv.size_bytes / 1e6).toFixed(0)} MB · newest posting ${fmtWhen(csv.newest_posted_at)}` : "not pulled yet"}</div>
       ${watchLine(sys.watch)}
+      ${siteVisitLines(sys.site_visits)}
       <div><span class="label">Kept by lane</span> ${lanes || "—"}</div>
       <div class="muted"><span class="label">Screened out</span> ${out || "—"}${t.no_deadline ? ` · ${num(t.no_deadline)} kept with no deadline` : ""}</div>
     </div>`;

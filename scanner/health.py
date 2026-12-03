@@ -44,7 +44,8 @@ from .db import (
 
 STEPS = {"documents": "Reading attachments", "jev": "Jev second opinion",
          "summaries": "Plain-English summaries", "ingest_api": "Same-day SAM.gov API check",
-         "watch": "SAM amendment watcher"}
+         "watch": "SAM amendment watcher", "gate": "Document gate",
+         "site_visits": "Site-visit alerts"}
 STREAK = 3
 SAM_STALE_HOURS = 36
 NO_NEW_DAYS = 3

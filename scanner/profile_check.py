@@ -20,8 +20,26 @@ import yaml
 TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
-    "tracks", "thresholds", "notify", "intake", "watch",
+    "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts",
 }
+# reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these
+GATE_CODES = {
+    "SITE_VISIT_CONFLICT", "SITE_VISIT_MISSED", "SITE_VISIT_MULTIPLE_DATES", "SITE_VISIT_MANDATORY",
+    "SITE_VISIT_OPTIONAL", "SITE_VISIT_UNCLEAR", "QUESTIONS_DEADLINE", "TOO_LARGE", "SIZE", "SMALL",
+    "DAVIS_BACON", "DAVIS_BACON_AMBIGUOUS", "DAVIS_BACON_NOT_APPLICABLE", "SCA", "SCA_AMBIGUOUS",
+    "SCA_NOT_APPLICABLE", "TOO_MANY_TRADES", "TEAMING_LEAD", "MULTI_TRADE", "DEADLINE", "DEADLINE_TIGHT",
+}
+GATE_SECTIONS = {
+    "site_visit": ({"keyword", "optional", "mandatory", "stop_at"},
+                   {"borrow_sentences": 0, "date_forward_chars": 1, "date_backward_chars": 0}),
+    "magnitude": ({"context"}, {"context_chars": 1, "ignore_below": 0, "too_large": 1, "size": 1, "small": 0}),
+    "labor_standards": ({"davis_bacon", "sca", "not_applicable", "applies"}, {}),
+    "multi_trade": ({"new_building"}, {"doc_min_mentions": 1, "trades_with_size": 1, "min_sf": 0,
+                                       "trades_any": 1, "review_at": 1}),
+    "deadline": (set(), {"fail_days": 0, "flag_days": 0}),
+}
+GATE_KEYS = set(GATE_SECTIONS) | {"enabled", "questions", "flags", "fail", "review", "jev_second_opinion"}
+SV_ALERT_KEYS = {"enabled", "business_days", "optional"}
 WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "grace_days", "max_notices"}
 WATCH_LABELS = {"interested", "not_interested", "bid", "no_bid", "won", "lost"}
 REQUIRED = ("id", "tracks", "thresholds")
@@ -158,6 +176,12 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
     watch = profile.get("watch")
     if watch is not None:
         errors += _check_watch(watch)
+    if profile.get("document_gate") is not None:
+        errors += _check_document_gate(profile["document_gate"])
+    if profile.get("site_visit_alerts") is not None:
+        e, w = _check_site_visit_alerts(profile["site_visit_alerts"])
+        errors += e
+        warnings += w
 
     notify = profile.get("notify")
     if isinstance(notify, dict):
@@ -433,6 +457,98 @@ def main(paths: list[Path] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main([Path(p) for p in sys.argv[1:]] or None))
+
+
+def _rx(where: str, v: Any) -> list[str]:
+    if not isinstance(v, str) or not v.strip():
+        return [f"{where} must be a non-empty regex string"]
+    try:
+        re.compile(v)
+    except re.error as e:
+        return [f"{where}: bad regex ({e})"]
+    return []
+
+
+def _check_document_gate(g: Any) -> list[str]:
+    """The solicitation-document gate block (Gap 4): regexes compile, thresholds are numbers, codes known."""
+    if not isinstance(g, dict):
+        return ["'document_gate' must be a mapping"]
+    errors = [f"document_gate: unknown key '{k}' (known: {', '.join(sorted(GATE_KEYS))})"
+              for k in g if k not in GATE_KEYS]
+    for key in ("enabled", "jev_second_opinion"):
+        if key in g and not isinstance(g[key], bool):
+            errors.append(f"document_gate.{key} must be true or false")
+    if not g.get("enabled", True):
+        return errors
+    for sec, (rxs, nums) in GATE_SECTIONS.items():
+        block = g.get(sec)
+        if not isinstance(block, dict):
+            errors.append(f"document_gate.{sec} is required and must be a mapping")
+            continue
+        for k in rxs:
+            errors += _rx(f"document_gate.{sec}.{k}", block.get(k))
+        for k, lo in nums.items():
+            v = block.get(k)
+            if not _num(v) or v < lo:
+                errors.append(f"document_gate.{sec}.{k} must be a number >= {lo}, got {v!r}")
+    mag = g.get("magnitude") if isinstance(g.get("magnitude"), dict) else {}
+    if all(_num(mag.get(k)) for k in ("small", "size", "too_large")) and not (
+            mag["small"] < mag["size"] < mag["too_large"]):
+        errors.append("document_gate.magnitude: need small < size < too_large")
+    dl = g.get("deadline") if isinstance(g.get("deadline"), dict) else {}
+    if _num(dl.get("fail_days")) and _num(dl.get("flag_days")) and dl["fail_days"] > dl["flag_days"]:
+        errors.append("document_gate.deadline.fail_days must be <= flag_days")
+    mt = g.get("multi_trade") if isinstance(g.get("multi_trade"), dict) else {}
+    trades = mt.get("trades")
+    if not isinstance(trades, dict) or not trades:
+        errors.append("document_gate.multi_trade.trades must be a mapping of trade name -> regex")
+    else:
+        for name, rx in trades.items():
+            errors += _rx(f"document_gate.multi_trade.trades.{name}", rx)
+    errors += _rx("document_gate.questions", g.get("questions"))
+    flags = g.get("flags") or {}
+    if not isinstance(flags, dict):
+        errors.append("document_gate.flags must be a mapping of CODE -> regex")
+        flags = {}
+    for code, rx in flags.items():
+        if not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(code)):
+            errors.append(f"document_gate.flags: code '{code}' must be UPPER_SNAKE_CASE")
+        errors += _rx(f"document_gate.flags.{code}", rx)
+    known = GATE_CODES | set(flags)
+    for key in ("fail", "review"):
+        v = g.get(key) or []
+        if not isinstance(v, list):
+            errors.append(f"document_gate.{key} must be a list of reason codes")
+            continue
+        bad = [c for c in v if c not in known]
+        if bad:
+            errors.append(f"document_gate.{key}: unknown code(s) {bad} (known: {', '.join(sorted(known))})")
+    both = set(g.get("fail") or []) & set(g.get("review") or []) if all(
+        isinstance(g.get(k) or [], list) for k in ("fail", "review")) else set()
+    if both:
+        errors.append(f"document_gate: code(s) {sorted(both)} are in both fail and review")
+    return errors
+
+
+def _check_site_visit_alerts(c: Any) -> tuple[list[str], list[str]]:
+    """Site-visit alert block; when enabled the business-day holiday table must be valid too."""
+    if not isinstance(c, dict):
+        return ["'site_visit_alerts' must be a mapping (enabled, business_days, optional)"], []
+    errors = [f"site_visit_alerts: unknown key '{k}' (known: {', '.join(sorted(SV_ALERT_KEYS))})"
+              for k in c if k not in SV_ALERT_KEYS]
+    for key in ("enabled", "optional"):
+        if key in c and not isinstance(c[key], bool):
+            errors.append(f"site_visit_alerts.{key} must be true or false")
+    n = c.get("business_days", 3)
+    if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n <= 15:
+        errors.append("site_visit_alerts.business_days must be a whole number 0-15")
+    warnings: list[str] = []
+    if c.get("enabled", True):
+        from . import business_days
+        e, w = business_days.check_file()
+        errors += [f"holidays: {x}" for x in e]
+        warnings += [f"holidays: {x}" for x in w]
+    return errors, warnings
 
 
 def _check_watch(w: Any) -> list[str]:
