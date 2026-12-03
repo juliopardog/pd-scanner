@@ -112,9 +112,23 @@ reinstall it as pure Python:
 `set DISABLE_SQLALCHEMY_CEXT=1` and then
 `pip install --force-reinstall --no-binary sqlalchemy sqlalchemy`.
 
-Commands: `init`, `ingest [--force] [--file PATH] [--api]`, `score [--rescore]`,
-`notify [--digest] [--dry-run]`, `run [--api] [--digest]`, `top`, `explain`,
+Commands: `init`, `ingest [--force] [--file PATH] [--api] [--retry-key]`, `score [--rescore]`,
+`notify [--digest] [--dry-run]`, `run [--api] [--digest] [--retry-key]`, `top`, `explain`,
 `serve [--docs]`, `dashboard-password [--write-env FILE]`, `check-profile [FILE ...]`.
+
+**SAM API key and scan health.** The daily CSV is the backbone; the keyed search only adds
+same-day postings. A personal key gets 10 calls a day (resets 00:00 UTC). The scanner counts
+every keyed call locally, makes at most `SAM_API_MAX_PER_RUN` (2) broad searches per scan
+(`ptype=o,k,p,r`, posted today, no NAICS filter: filtering is local) and never more than
+`SAM_API_DAILY_CALLS` (4, leaving the rest for the bots) or `SAM_API_KEY_DAILY_CAP` (10). A 429
+pauses keyed calls until SAM's Retry-After (else 00:00 UTC). A 401/403 means the key expired or
+was revoked: keyed calls stop for the rest of the UTC day, a "SAM.gov API key rejected" health
+problem opens, and `--retry-key` tries again after you update `SAM_API_KEY`. Whenever the
+same-day search can't run, /system, the Brief and the digest say
+"SCAN INCOMPLETE: same-day keyed search skipped — <reason>; postings arrive with next CSV".
+The Brief's *Scan coverage* card also shows keyless SAM calls (attachments), the SAM file's
+date/size/newest posting, notices with amendment status UNKNOWN, rows kept by lane and rows
+screened out by reason.
 Run the tests with `.\.venv\Scripts\python.exe -m pytest tests`. After editing a profile,
 run `python -m scanner check-profile`: it catches typos (`treshold:`), words where numbers go,
 `maybe` above `interested`, and settings so strict a textbook notice can't match.

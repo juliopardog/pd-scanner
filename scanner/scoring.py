@@ -327,6 +327,11 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     effective = base_type if current_type.startswith("Modification") else current_type
     if effective not in types:
         return reject("notice_type", f"type '{effective}' not targeted")
+    if opp.get("award_date"):
+        # the bulk CSV keeps the original type on some awarded notices; an
+        # award date means the contract went out already
+        return reject("awarded", f"already awarded ({str(opp['award_date'])[:10]}); "
+                                 f"the type still says {effective}")
     base_type = effective
     capture_types = intake.get("capture_types") or []
     pursuit = "capture" if base_type in capture_types else "bid"

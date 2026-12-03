@@ -101,6 +101,7 @@ export const REJECT = {
   duplicate: "older duplicate of the same solicitation", no_tracks: "no tracks configured",
   jev: "Jev: not Pardo's work", overseas: "work is outside the US",
   out_of_capability: "outside your capability (title)", not_flooring: "flooring is not the main work",
+  awarded: "already awarded (type not updated in the SAM file)",
 };
 export const BASIS = {
   pop: "from the notice's place of performance",
@@ -235,9 +236,14 @@ export function describeApi(a) {
     if (s.includes("ago")) return "Same-day SAM.gov check waiting (calls are spaced out)";
     if (s.includes("allowance")) return "Same-day SAM.gov checks used up for today";
     if (s.includes("KEY")) return "Same-day SAM.gov check off (no API key)";
+    if (a.skip_kind === "invalid") return "Same-day SAM.gov check halted: API key rejected";
+    if (a.skip_kind === "throttled") return "Same-day SAM.gov check paused: key throttled";
     return `Same-day SAM.gov check skipped: ${s}`;
   }
-  return `Same-day SAM.gov check: ${plural(a.requests || 0, "API call")}, ${num(a.new || 0)} new`;
+  const why = a.outcome === "rate_limited" ? " (stopped: rate limited)"
+    : a.outcome === "key_invalid" ? " (stopped: key rejected)"
+    : a.outcome && a.outcome.startsWith("error") ? ` (stopped: ${a.outcome.slice(7)})` : "";
+  return `Same-day SAM.gov check: ${plural(a.requests || 0, "API call")}, ${num(a.new || 0)} new${why}`;
 }
 export function describeNotify(n) {
   if (!n || typeof n !== "object") return null;

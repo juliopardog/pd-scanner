@@ -40,6 +40,13 @@ class Settings:
     # Max SAM.gov API calls the scanner may use per UTC day. The key may be shared
     # with the bots (a key with no entity role gets only 10/day), so keep headroom.
     sam_api_daily_calls: int = int(os.getenv("SAM_API_DAILY_CALLS", "4") or 0)
+    # SAM.gov's own cap for the key (10/day for a personal key without an entity
+    # role, resets 00:00 UTC). Shown as "calls used today of cap"; the scanner
+    # never goes past min(SAM_API_DAILY_CALLS, this).
+    sam_api_key_daily_cap: int = int(os.getenv("SAM_API_KEY_DAILY_CAP", "10") or 0)
+    # Broad keyed searches per run (no NAICS filter, ptype below, 1000 rows each).
+    sam_api_max_per_run: int = int(os.getenv("SAM_API_MAX_PER_RUN", "2") or 0)
+    sam_api_ptype: str = os.getenv("SAM_API_PTYPE", "o,k,p,r").strip()
     # "name:token,name2:token2" — each bot gets its own token so actions are attributable.
     api_tokens: dict[str, str] = field(default_factory=dict)
     smtp_host: str = os.getenv("SMTP_HOST", "")
