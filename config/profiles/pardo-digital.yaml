@@ -441,6 +441,10 @@ document_gate:
     BONDING: 'performance and payment bonds?|payment bonds?|bid bonds?|bid guarantee'
     PAST_PERFORMANCE: 'past performance|minimum (of )?\d+ years|\d+\+? years of (relevant )?experience|similar (projects|contracts) (completed|performed)'
     LIMITATIONS_ON_SUBCONTRACTING: '52\.219-14\b|limitations on subcontracting'
+    # VAAR 852.219-75 (services/construction) and 852.219-76 (supplies): the signed
+    # limitations-on-subcontracting certification goes in WITH the offer, or the bid can
+    # be found ineligible. Match the bare clause number (any dash, optional spaces) too.
+    VA_SUBCONTRACTING_CERT: '852\.219\s*[-‐‑‒–—―]\s*7[56]\b|VA notice of limitations on subcontracting'
     LICENSING: 'contractor.?s licen[cs]e|licen[cs]ed (in|by) the state|state licen[cs]e|license (is )?required|must be licen[cs]ed'
     IDIQ_MINIMUM: '(guaranteed minimum|minimum guarantee|minimum order)[^.]{0,80}\$\s?[\d,]+'
   multi_trade:
@@ -468,7 +472,7 @@ document_gate:
   # what each reason code does to the result (codes not listed are notes only)
   fail: [TOO_LARGE, TOO_MANY_TRADES, SITE_VISIT_MISSED, DEADLINE]
   review: [SITE_VISIT_CONFLICT, SITE_VISIT_MULTIPLE_DATES, SITE_VISIT_UNCLEAR, DAVIS_BACON_AMBIGUOUS, SCA_AMBIGUOUS,
-           SIZE, MULTI_TRADE, TEAMING_LEAD, BONDING, IDIQ_MINIMUM, DEADLINE_TIGHT]
+           SIZE, MULTI_TRADE, TEAMING_LEAD, BONDING, IDIQ_MINIMUM, DEADLINE_TIGHT, VA_SUBCONTRACTING_CERT]
   jev_second_opinion: true    # ask Jev when the regex is ambiguous (needs JEV_API_KEY)
 
 # SAM site-visit / pre-bid alerts: mandatory ones today or within the next N
