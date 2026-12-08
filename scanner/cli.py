@@ -64,12 +64,14 @@ def cmd_explain(notice_id: str) -> None:
     opp = dict(opp._mapping)
     print(f"{opp['title']}\n{opp['link']}\n")
     from .documents import document_text
+    from .gate import _latest_labels
     with engine.connect() as conn:
         docs = document_text(conn, notice_id)
+        labels = {pid: _latest_labels(conn, pid).get(notice_id) for pid in profiles}
     if docs:
         print(f"(includes {len(docs):,} characters of attachment text)\n")
     for pid, p in profiles.items():
-        s = scoring.score_notice(opp, p, doc_text=docs)
+        s = scoring.score_notice(opp, p, doc_text=docs, label=labels[pid])
         print(f"[{pid}] score={s['score']} bucket={s['bucket']} track={s['track']} "
               f"state={s['resolved_state']} ({s['location_basis']})")
         for reason in s["reasons"]:

@@ -274,8 +274,15 @@ def _geography(mode: str, lane_cfg: dict, loc: dict, targets: dict, title: str, 
     return 0, None, why
 
 
+# Your latest label on a notice beats the judgement filters (relevance, flooring,
+# geography, capability, short deadline, Jev): it is flagged, never dropped.
+# Facts still reject: ineligible set-aside, inactive, awarded, cancelled,
+# overseas, deadline passed, duplicate.
+KEEP_LABELS = ("interested", "bid")
+
+
 def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text: str = "",
-                 jev: dict | None = None) -> dict:
+                 jev: dict | None = None, label: str | None = None) -> dict:
     """jev: the notice's latest Jev answers {fit, it_remote, line} (optional).
 
     Result keys: score, bucket (interested|maybe|not_useful), track, lane,
@@ -286,6 +293,7 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     now = now or datetime.now(timezone.utc)
     jev = jev or {}
     jev_it_remote, jev_fit = jev.get("it_remote"), jev.get("fit")
+    keep = label in KEEP_LABELS
     reasons: list[str] = []
     flags: list[str] = []
     intake = _intake(profile)
@@ -414,10 +422,15 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     never_no_bid = bool(lane_cfg.get("never_no_bid"))
     reasons.extend(best["why"])
     if best["rel"] < min_relevance and not promoted_track:
-        result["lane"] = None           # no lane for work that is not in any track
-        return reject("not_relevant", f"relevance {best['rel']:g} < {min_relevance} for best track '{best['track']}'")
+        why = f"relevance {best['rel']:g} < {min_relevance} for best track '{best['track']}'"
+        if not keep:
+            result["lane"] = None       # no lane for work that is not in any track
+            return reject("not_relevant", why)
+        flag("KEPT_BY_LABEL", f"{why}; kept because you labelled it {label}")
     if best["block"]:
-        return reject(*best["block"])
+        if not keep:
+            return reject(*best["block"])
+        flag("KEPT_BY_LABEL", f"{best['block'][1]}; kept because you labelled it {label}")
     if best["lane"]:
         reasons.append(f"lane {best['lane']}: {lane_cfg.get('label') or best['lane']}")
     if best["dominant_why"]:
@@ -427,7 +440,7 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     hits = [(name, m.group(0)) for name, rx in (intake.get("out_of_capability") or {}).items()
             if (m := _rx(str(rx)).search(title))]
     hard = [(n, w) for n, w in hits if n == "clearance" or not never_no_bid]
-    if hard and pursuit == "bid":
+    if hard and pursuit == "bid" and not keep:
         return reject("out_of_capability", "title looks like work outside your capability: "
                       + ", ".join(f"{n.replace('_', ' ')} ('{w}')" for n, w in hard))
     for name, word in hits:
@@ -440,9 +453,10 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
             if pursuit == "capture" and name == "LARGE_VEHICLE":
                 flag("SIZE", "may be large; capture leads are never rejected for size")
     if days_left is not None and days_left < profile.get("min_days_to_respond", 0):
-        if not never_no_bid:
+        if not never_no_bid and not keep:
             return reject("deadline_too_close", f"only {days_left:.1f} days to respond")
-        flag("DEADLINE", f"only {days_left:.1f} days to respond (kept: lane {best['lane']} is never auto-no-bid)")
+        kept = f"you labelled it {label}" if keep else f"lane {best['lane']} is never auto-no-bid"
+        flag("DEADLINE", f"only {days_left:.1f} days to respond (kept: {kept})")
 
     # ---- context bonuses ----------------------------------------------
     total = best["rel"]
@@ -478,13 +492,24 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     if floor == "maybe" and bucket == "not_useful":
         reasons.append(f"kept as maybe: lane {best['lane']} is never auto-no-bid (score {total:g})")
         bucket = "maybe"
+    if keep and bucket == "not_useful":
+        reasons.append(f"kept as maybe: you labelled it {label} (score {total:g})")
+        bucket = "maybe"
     if "CERTIFICATION" in flags and bucket == "interested":
         reasons.append("capped at maybe: set-aside you are not certified for")
         bucket = "maybe"
     result["bucket"] = bucket
     if (drop_below is not None and jev_fit is not None and jev_fit < drop_below
             and result["bucket"] != "not_useful"):
-        if never_no_bid:
+        protected = {normalize_set_aside(c) for c in (profile.get("jev") or {}).get("never_drop_set_asides") or []}
+        if keep:
+            flag("JEV_LOW_FIT", f"Jev rates it not Pardo's work (fit {jev_fit:.0f} < {drop_below:g}); "
+                                f"kept because you labelled it {label}")
+        elif code is not None and code in protected:
+            flag("JEV_LOW_FIT", f"Jev rates it not Pardo's work (fit {jev_fit:.0f} < {drop_below:g}); "
+                                f"kept for review because Jev may not drop {code} set-asides")
+            result["bucket"] = "maybe"
+        elif never_no_bid:
             flag("JEV_LOW_FIT", f"Jev rates it not Pardo's work (fit {jev_fit:.0f} < {drop_below:g}); "
                                 f"kept for review because lane {best['lane']} is never auto-no-bid")
             result["bucket"] = "maybe"
@@ -497,6 +522,7 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
 def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
     """Score every stored notice for every profile; skip ones already current."""
     from .documents import document_text  # local: documents imports db only
+    from .gate import _latest_labels
     stats = {}
     with engine.begin() as conn:
         opps = [dict(r._mapping) for r in conn.execute(select(opportunities))]
@@ -528,6 +554,7 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                       if (s := (o.get("solicitation_number") or "").strip().upper()) and newest[s]["notice_id"] != o["notice_id"]}
         for pid, profile in profiles.items():
             phash = profile_hash(profile)
+            labels = _latest_labels(conn, pid)
             current = {
                 r.notice_id: (r.id, r.notice_version, r.profile_hash, r.bucket, r.score)
                 for r in conn.execute(select(scores.c.id, scores.c.notice_id, scores.c.notice_version,
@@ -539,14 +566,16 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
             for opp in opps:
                 prev = current.get(opp["notice_id"])
                 # Live matches are always re-checked (deadlines move); rejected,
-                # unchanged notices under an unchanged profile are skipped.
+                # unchanged notices under an unchanged profile are skipped, unless
+                # you labelled one since: the label can bring it back.
+                label = labels.get(opp["notice_id"])
                 if (not rescore and prev and prev[1] == opp["version"] and prev[2] == phash
-                        and prev[3] == "not_useful"):
+                        and prev[3] == "not_useful" and label not in KEEP_LABELS):
                     counts["skipped"] += 1
                     continue
                 s = score_notice(opp, profile, doc_text=docs_for(opp["notice_id"])
                                  if _doc_settings(profile) else "",
-                                 jev=jev_by_id.get(opp["notice_id"]))
+                                 jev=jev_by_id.get(opp["notice_id"]), label=label)
                 if opp["notice_id"] in superseded and s["bucket"] != "not_useful":
                     s.update(bucket="not_useful", rejected_by="duplicate")
                     s["reasons"] = s["reasons"] + [f"REJECTED (duplicate): newer notice {superseded[opp['notice_id']]} for same solicitation"]

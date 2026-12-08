@@ -131,7 +131,7 @@ def test_jev_low_fit_never_drops_it_lane(profile):
     it = notice(title="AWS Cloud Migration Support", naics="541512", psc="DA01", description="Remote work.")
     s = score_notice(it, p, NOW, jev={"fit": 10})
     assert s["rejected_by"] is None and s["bucket"] == "maybe" and "JEV_LOW_FIT" in s["flags"], s["reasons"]
-    fl = notice(title="Replace Flooring in Building 10", naics="238330", pop_state="GA")
+    fl = notice(title="Replace Flooring in Building 10", naics="238330", pop_state="GA", set_aside_code="SBA")
     assert score_notice(fl, p, NOW, jev={"fit": 10})["rejected_by"] == "jev"
 
 
@@ -422,3 +422,37 @@ def test_blank_pop_with_mexico_delivery_is_rejected_overseas(profile):
 def test_stated_us_pop_wins_over_foreign_text(profile):
     loc = geo.resolve({"pop_state": "GA", "description": MEXICO_DESC}, {"GA"})
     assert loc["overseas"] is False
+
+
+# ------------------------------------------------- your labels beat the filters ---
+
+FLOOR = dict(title="Replace Flooring in Building 10", naics="238330", pop_state="GA")
+
+
+@pytest.mark.parametrize("label", ["bid", "interested"])
+@pytest.mark.parametrize("kw,jev,rule", [
+    (dict(FLOOR, deadline_days=2.7), None, "deadline_too_close"),          # NOAA 1305M327Q0043
+    (dict(title="Grounds Maintenance", pop_state="GA"), None, "not_relevant"),
+    (dict(FLOOR, pop_state="KS"), None, "geography"),
+    (dict(FLOOR, set_aside_code="SBA"), {"fit": 10}, "jev"),
+])
+def test_label_keeps_what_the_filters_would_drop(profile, label, kw, jev, rule):
+    assert score_notice(notice(**kw), profile, NOW, jev=jev)["rejected_by"] == rule
+    assert score_notice(notice(**kw), profile, NOW, jev=jev, label="no_bid")["rejected_by"] == rule
+    s = score_notice(notice(**kw), profile, NOW, jev=jev, label=label)
+    assert s["rejected_by"] is None and s["bucket"] in ("maybe", "interested"), s["reasons"]
+    assert any(f"labelled it {label}" in r for r in s["reasons"])
+
+
+@pytest.mark.parametrize("kw,rule", [
+    (dict(FLOOR, deadline_days=-1), "deadline_passed"), (dict(FLOOR, active="No"), "inactive"),
+    (dict(FLOOR, award_date="2026-12-01"), "awarded"), (dict(FLOOR, set_aside_code="8A"), "set_aside"),
+])
+def test_label_does_not_beat_facts(profile, kw, rule):
+    assert score_notice(notice(**kw), profile, NOW, label="bid")["rejected_by"] == rule
+
+
+@pytest.mark.parametrize("code", ["SDVOSBC", "SDVOSBS"])
+def test_jev_never_drops_sdvosb(profile, code):
+    s = score_notice(notice(**FLOOR, set_aside_code=code), profile, NOW, jev={"fit": 10})
+    assert s["rejected_by"] is None and s["bucket"] == "maybe" and "JEV_LOW_FIT" in s["flags"], s["reasons"]

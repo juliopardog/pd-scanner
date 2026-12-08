@@ -5,7 +5,8 @@ documents.py already extracted (nothing is downloaded here). For each open,
 useful notice it stores structured fields in `document_gates`:
 
 * site visit / pre-bid: per-sentence class (optional beats mandatory; a
-  sentence with neither borrows the next classified sentence's class), the
+  sentence with neither borrows the next classified sentence's class;
+  "mandatory" only counts next to words about the visit or attending it), the
   nearest date (forward N chars, else backward M chars; dates inside a
   "bids are due ..." sentence are skipped), and an outcome:
   none | unknown (no text read) | mandatory (+date) | optional | CONFLICT |
@@ -131,6 +132,13 @@ def _snip(text: str, s: int, e: int) -> str:
 
 # ------------------------------------------------------------- site visit ---
 
+# "mandatory" / "is required" must be about the visit, not e.g. "the mandatory
+# email subject format": a visit/attendance word this close, or "This is mandatory."
+ATTEND_RX = re.compile(r"\battend|\bparticipat", re.I)
+PRONOUN_RX = re.compile(r"\s*(this|it|these|they)\s+(is|are)\s+(a\s+)?(mandatory|required)\b", re.I)
+ABOUT_BEFORE, ABOUT_AFTER = 120, 60
+
+
 def site_visit(text: str, cfg: dict, today: date, text_read: bool) -> dict:
     """Outcome for site visits / pre-bid conferences. See module doc."""
     if not text_read:
@@ -148,8 +156,10 @@ def site_visit(text: str, cfg: dict, today: date, text_read: bool) -> dict:
         t = _focus(text, s, e, pos if pos is not None else s)
         if opt.search(t):
             return "optional"
-        if man.search(t):
-            return "mandatory"
+        for m in man.finditer(t):
+            near = t[max(0, m.start() - ABOUT_BEFORE):m.end() + ABOUT_AFTER]
+            if kw.search(near) or ATTEND_RX.search(near) or PRONOUN_RX.match(t):
+                return "mandatory"
         return None
 
     stop_spans = [(s, e) for (s, e) in spans if stop.search(text[s:e]) and not kw.search(text[s:e])]
@@ -678,9 +688,9 @@ def upcoming_site_visits(profiles: dict[str, dict], today: Optional[date] = None
             if not in_win:
                 continue
             st = r.site_visit_status
-            if st == "mentioned":
-                continue                      # attendance not stated: shown on the notice, not alerted
-            tier = "optional" if st == "optional" else "mandatory"
+            if st == "mentioned" and labels.get(r.notice_id) not in ("interested", "bid"):
+                continue                      # attendance not stated: only alerted on notices you labelled
+            tier = "optional" if st in ("optional", "mentioned") else "mandatory"
             if tier == "optional" and not acfg["optional"]:
                 continue
             d = date.fromisoformat(in_win[0])
@@ -697,7 +707,8 @@ def _sv_line(a: dict, opp: dict) -> str:
     when = f"{d:%a %b} {d.day}" + (f" {a['time']}" if a.get("time") else "")
     days = "TODAY" if a["business_days_until"] == 0 else f"in {a['business_days_until']} business day(s)"
     extra = {"CONFLICT": " (wording conflicts: mandatory AND optional)",
-             "multiple": " (several dates listed)"}.get(a["status"], "")
+             "multiple": " (several dates listed)",
+             "mentioned": " (attendance not stated: check the notice)"}.get(a["status"], "")
     due = as_utc(opp.get("response_deadline"))
     lines = [f"{a['tier'].upper()} site visit {when} ({days}){extra}: {opp.get('title')}",
              f"    {opp.get('solicitation_number') or ''} · " + (f"offers due {due:%Y-%m-%d}" if due else "no deadline")]

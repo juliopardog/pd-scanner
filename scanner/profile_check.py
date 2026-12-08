@@ -52,7 +52,8 @@ WATCH_LABELS = {"interested", "not_interested", "bid", "no_bid", "won", "lost"}
 REQUIRED = ("id", "tracks", "thresholds")
 TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
 POINT_MAPS = ("naics", "psc_prefixes", "keywords", "negative_keywords")
-JEV_KEYS = {"enabled", "mode", "promote_at", "drop_below", "max_per_cycle", "remote_it_pass", "company"}
+JEV_KEYS = {"enabled", "mode", "promote_at", "drop_below", "max_per_cycle", "remote_it_pass", "company",
+            "never_drop_set_asides"}
 DOC_KEYS = {"enabled", "weight", "min_mentions", "max_points", "negative_weight"}
 THRESHOLD_KEYS = {"interested", "maybe", "instant_alert"}
 INTAKE_KEYS = {"uncertified_set_asides", "capture_types", "lanes", "naics_lanes", "excluded_naics",
@@ -159,6 +160,9 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
                     errors.append(f"jev.{k} must be a number from 0 to 100, got {jev[k]!r}")
             if _num(jev.get("promote_at")) and _num(jev.get("drop_below")) and jev["drop_below"] >= jev["promote_at"]:
                 errors.append(f"jev.drop_below ({jev['drop_below']}) must be below jev.promote_at ({jev['promote_at']})")
+            nd = jev.get("never_drop_set_asides")
+            if nd is not None and not (isinstance(nd, list) and all(isinstance(c, str) for c in nd)):
+                errors.append(f"jev.never_drop_set_asides must be a list of set-aside codes, got {nd!r}")
             rp = jev.get("remote_it_pass")
             if rp is not None and (not _num(rp) or not 0 <= rp <= 1):
                 errors.append(f"jev.remote_it_pass is a probability from 0 to 1, got {rp!r}")

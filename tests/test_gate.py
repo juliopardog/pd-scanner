@@ -484,3 +484,50 @@ def test_check_profile_site_visit_alerts():
     assert e == []
     e, _ = profile_check._check_site_visit_alerts({"business_days": -1, "bogus": 1})
     assert any("business_days" in x for x in e) and any("unknown key" in x for x in e)
+
+
+# ------------------------------------------ "mandatory" must be about the visit ---
+
+CORTEZ = ("2. Key Procurement Schedule & Contacts\n\nOrganized Site Visit\n\nDecember 08, 2026 @ 9:00 AM EST\n\n"
+          "Location: USCG Station Cortez, Bradenton, FL.\n\n(Prior coordination required for gate access and escort).\n\n"
+          "Questions Deadline\n\nDecember 15, 2026 @ 1:00 PM EST\n\nSubmit via email to the Contracting Officer and "
+          "EPO using the mandatory email subject format below.")
+
+
+@pytest.mark.parametrize("sep", ["\n\n", "\n", " "])
+def test_mandatory_email_subject_does_not_make_the_visit_mandatory(cfg, sep):
+    sv = ev(cfg, CORTEZ.replace("\n\n", sep))["site_visit"]        # 30326PR270000001 (Cortez)
+    assert sv["status"] == "mentioned", sv
+    assert "2026-12-08" in sv["dates"]
+
+
+@pytest.mark.parametrize("text", [
+    "A site visit will be held on December 8, 2026. Past performance references are mandatory.",
+    "A site visit will be held on December 8, 2026. A completed price schedule is required.",
+])
+def test_other_requirements_are_not_borrowed(cfg, text):
+    assert ev(cfg, text)["site_visit"]["status"] == "mentioned"
+
+
+@pytest.mark.parametrize("text", [
+    "A site visit will be held on December 8, 2026. This is mandatory for all offerors.",
+    "A site visit will be held on December 8, 2026. All offerors are required to attend.",
+    "It is mandatory that all offerors take part in the site visit on December 8, 2026.",
+    "Pre-bid conference: December 8, 2026 at 10:00 AM, Building 5, is required.",
+])
+def test_real_mandatory_wording_still_counts(cfg, text):
+    assert ev(cfg, text)["site_visit"]["status"] == "mandatory"
+
+
+@pytest.mark.parametrize("label,n", [("bid", 1), ("interested", 1), (None, 0), ("no_bid", 0)])
+def test_unclear_visit_is_listed_only_for_notices_you_labelled(db, label, n):
+    add_notice("u1", desc="Replace carpet.")
+    with engine.begin() as conn:
+        conn.execute(insert(document_gates).values(
+            notice_id="u1", profile_id=PID, result="PASS", reasons=[], notes=[], confidence="MEDIUM", text_read=True,
+            site_visit={"status": "mentioned", "date": "2026-12-10", "dates": ["2026-12-10"], "time": "10:00 AM"},
+            site_visit_status="mentioned"))
+        if label:
+            conn.execute(insert(feedback).values(notice_id="u1", profile_id=PID, label=label, author="julio"))
+    got = gate.upcoming_site_visits(load_profiles(), date(2026, 12, 8))
+    assert len(got) == n and all(a["tier"] == "optional" for a in got)

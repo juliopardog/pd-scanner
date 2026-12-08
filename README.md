@@ -298,7 +298,7 @@ the public URL.
 | `GET /jev` | Jev test results: notices the rules rejected but Jev rates 60+ (`rescues`), matches Jev rates under 40 (`doubts`), fit vs your labels, cost |
 | `GET /opportunities/{id}/documents?max_chars=100000` | The attachments' extracted text (statement of work etc.), newest files first |
 | `POST /opportunities/{id}/annotations` `{kind, fit_score, body, data}` | Bot analysis: summary, fit assessment, risks, action items |
-| `POST /opportunities/{id}/feedback` `{label, note}` | `interested`, `not_interested`, `bid`, `no_bid`, `won`, `lost` |
+| `POST /opportunities/{id}/feedback` `{label, note}` | `interested`, `not_interested`, `bid`, `no_bid`, `won`, `lost`. `interested` and `bid` keep a notice on the list: relevance, flooring, geography, capability, short-deadline and Jev filters only flag it (facts such as a passed deadline or an ineligible set-aside still reject) |
 | `GET /tuning/{profile}` | Where the labels disagree with the rules: missed good notices and false positives |
 | `POST /profiles/{profile}/proposals` `{summary, change, evidence}` | Propose a rule change, e.g. `{"tracks.cloud_it.negative_keywords.training device": 20}` |
 | `GET /stats`, `GET /profiles` | Monitoring |
