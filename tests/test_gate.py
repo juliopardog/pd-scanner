@@ -180,6 +180,24 @@ def test_other_flags(cfg):
     assert g["result"] == "REVIEW"
 
 
+@pytest.mark.parametrize("clause", [
+    "852.219-75", "852.219-76",            # bare clause numbers, nothing else
+    "852.219–75", "852.219—76",  # en / em dash as pasted from PDFs
+    "852.219 - 75", "VAAR852.219-76",
+])
+def test_bare_vaar_subcontracting_clause_flags_signed_cert(cfg, clause):
+    g = ev(cfg, f"Clauses incorporated: 52.212-4, {clause}, 52.204-7.")
+    assert "VA_SUBCONTRACTING_CERT" in g["flags"]
+    assert "VA_SUBCONTRACTING_CERT" in g["reasons"]
+    assert any("signed certification due with offer" in n for n in g["notes"])
+    assert g["result"] == "REVIEW"
+
+
+@pytest.mark.parametrize("text", ["852.219-10", "852.219-750", "52.219-75", "852.219-7"])
+def test_vaar_cert_flag_ignores_other_clauses(cfg, text):
+    assert "VA_SUBCONTRACTING_CERT" not in ev(cfg, f"Clauses: {text}.")["flags"]
+
+
 # ------------------------------------------------------------ multi-trade ---
 
 WHOLE_BUILDING = ("Construct a new 24,000 SF administration building including concrete foundations, "

@@ -15,7 +15,7 @@ useful notice it stores structured fields in `document_gates`:
   TOO_LARGE (low end >= 1M on a bid) / SIZE (> 150K) / SMALL (< 5K)
 * Davis-Bacon and Service Contract Act: an explicit "does not apply" wins over
   clause references; an explicit "applies" plus "does not apply" = AMBIGUOUS
-* other flags: bonding, past performance, 52.219-14, licensing, IDIQ minimum
+* other flags: bonding, past performance, 52.219-14, VAAR 852.219-75/-76, licensing, IDIQ minimum
 * multi-trade / whole-building detector (construction/facility notices only)
 * response-deadline rules (< 2 days on a bid = DEADLINE fail, < 7 = flag)
 
@@ -404,6 +404,7 @@ def evaluate(opp: dict, docs: str, cfg: dict, pursuit: str = "bid", lane: Option
     flags = other_flags(text, cfg.get("flags"))
     labels = {"BONDING": "bonds required", "PAST_PERFORMANCE": "past performance / experience required",
               "LIMITATIONS_ON_SUBCONTRACTING": "limitations on subcontracting (52.219-14)",
+              "VA_SUBCONTRACTING_CERT": "VAAR 852.219-75/-76: signed certification due with offer",
               "LICENSING": "license required", "IDIQ_MINIMUM": "IDIQ/BPA minimum stated"}
     for code in flags:
         add(code, labels.get(code, code.lower().replace("_", " ")))
