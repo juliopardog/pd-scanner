@@ -60,7 +60,8 @@ DEFAULTS: dict[str, Any] = {
 SITE_VISIT_STATUSES = {"mandatory": "Mandatory site visit", "optional": "Optional site visit",
                        "CONFLICT": "Site visit (wording says mandatory AND optional)",
                        "multiple": "Mandatory site visit (several dates)",
-                       "SITE_VISIT_MISSED": "Mandatory site visit (missed)"}
+                       "SITE_VISIT_MISSED": "Mandatory site visit (missed)",
+                       "mentioned": "Site visit (attendance not stated)"}
 LABEL = {"DUE": "Offers due", "QUESTIONS": "Questions due", "SITE_VISIT": "Site visit",
          "AMENDMENT_ACK": "Acknowledge amendments", "ORAL": "Oral presentation", "OTHER": "Other deadline"}
 
@@ -142,7 +143,7 @@ def _text_dates(text: str, rx: str, cfg: dict) -> Optional[tuple[datetime, str, 
     return None
 
 
-def scanned(conn, notice_id: str, cfg: dict) -> dict[tuple[str, str], Optional[dict]]:
+def scanned(conn, notice_id: str, cfg: dict, now: Optional[datetime] = None) -> dict[tuple[str, str], Optional[dict]]:
     """{(kind, slot): deadline or None} from SAM, the watcher, the gate and the text.
 
     None means "this source has nothing (any more)"; keys not present are not
@@ -166,9 +167,14 @@ def scanned(conn, notice_id: str, cfg: dict) -> dict[tuple[str, str], Optional[d
              "label": LABEL["QUESTIONS"], "note": note, "text": g.get("questions_text")}
     out[("QUESTIONS", "")] = q
     sv, s = g.get("site_visit") or {}, None
-    day = sv.get("date") or (sorted(sv.get("dates") or []) or [None])[0]
+    days = sorted(sv.get("dates") or [])
+    today = (now or utcnow()).astimezone(ET).date().isoformat()
+    # several dates: the next one still ahead, else the first
+    day = sv.get("date") or next((d for d in days if d >= today), days[0] if days else None)
     if g and sv.get("status") in SITE_VISIT_STATUSES and day:
-        at, conf, note = _at(date.fromisoformat(day), sv.get("time") if sv.get("date") == day else None, cfg)
+        at, conf, note = _at(date.fromisoformat(day), sv.get("time") if sv.get("date") == day else
+                             next((h["time"] for h in sv.get("hits") or [] if h.get("date") == day and h.get("time")),
+                                  None), cfg)
         s = {"kind": "SITE_VISIT", "slot": "", "at": at, "confidence": conf, "source": "gate",
              "label": SITE_VISIT_STATUSES[sv["status"]], "note": note,
              "text": next((h.get("snippet") for h in sv.get("hits") or [] if h.get("date") == day), None)}
@@ -236,7 +242,7 @@ def sync_notice(notice_id: str, cfg: dict, now: Optional[datetime] = None) -> di
     now = now or utcnow()
     st = {"added": 0, "superseded": 0, "removed": 0, "reported": 0}
     with engine.begin() as conn:
-        found = scanned(conn, notice_id, cfg)
+        found = scanned(conn, notice_id, cfg, now)
         active = _active(conn, notice_id)
         # your hand-entered due date (the watcher's "Your own values") is the manual DUE
         w = conn.execute(select(notice_watch.c.manual_deadline, notice_watch.c.manual_by)

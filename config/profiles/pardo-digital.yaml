@@ -69,12 +69,15 @@ documents:
 #     notice type, deadline, and on-site flooring only in your states.
 #   drop_below: fit under this moves a keyword match to "not useful" (shown
 #     with the reason when you turn on "Include not useful").
+#   never_drop_set_asides: Jev can flag these (JEV_LOW_FIT, kept as maybe) but
+#     never drop them.
 # Back to test mode: change `mode: active` to `mode: shadow`.
 jev:
   enabled: true
   mode: active
   promote_at: 75
   drop_below: 25
+  never_drop_set_asides: [SDVOSBC, SDVOSBS]
   max_per_cycle: 400
   remote_it_pass: 0.6
   # company: "..."   # optional: override how Pardo Digital is described to Jev

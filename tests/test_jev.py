@@ -249,7 +249,7 @@ def fit_answer(score):
 
 
 def test_active_mode_drops_match_jev_rates_low(monkeypatch):
-    seed(notice("m1"))
+    seed(notice("m1", set_aside_code="SBA"))
     assert bucket_of("m1").bucket != "not_useful"
     stats = jev.run(load_profiles(), client=fake_jev([], answer=fit_answer(0.3)), notice_ids=["m1"])
     assert stats["rescore"] == 1
@@ -285,7 +285,7 @@ def test_shadow_mode_ignores_fit(monkeypatch):
     profiles = load_profiles()
     prof = json.loads(json.dumps(profiles["pardo-digital"], default=str))
     prof["jev"]["mode"] = "shadow"
-    opp = notice("s1")
+    opp = notice("s1", set_aside_code="SBA")
     opp["version"] = 1
     assert scoring.score_notice(opp, prof, jev={"fit": 5})["bucket"] != "not_useful"
     prof["jev"]["mode"] = "active"
@@ -305,3 +305,12 @@ def test_list_can_hide_notices_i_passed_on():
         ids = lambda **p: sorted(i["notice_id"] for i in c.get("/opportunities", params=p, headers=BOT).json()["items"])
         assert ids() == ["keep", "later", "nobid"]
         assert ids(exclude_labels=["no_bid", "not_interested", "lost"]) == ["keep", "later"]
+
+
+def test_labelling_a_rejected_notice_brings_it_back_on_the_next_scan():
+    seed(notice("late", response_deadline=NOW + timedelta(days=2)))
+    assert bucket_of("late")[0] == "not_useful"
+    with engine.begin() as conn:
+        conn.execute(insert(feedback).values(notice_id="late", profile_id="pardo-digital", label="bid", author="julio"))
+    scoring.score_all(load_profiles())                  # unchanged notice, unchanged profile
+    assert bucket_of("late")[0] != "not_useful"

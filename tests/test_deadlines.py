@@ -389,3 +389,25 @@ def test_disabled():
     for prof in p.values():
         prof["deadlines"] = {"enabled": False}
     assert deadlines.run(p, now=NOW) == {"disabled": True}
+
+
+def test_visit_with_unstated_attendance_gets_a_reminder():
+    add(label="bid")
+    gate_row(site_visit={"status": "mentioned", "date": "2026-12-10", "dates": ["2026-12-10"], "time": "10:00 AM"},
+             site_visit_status="mentioned")
+    deadlines.sync_notice("d1", CFG, NOW)
+    d = active()["SITE_VISIT"]
+    assert d["label"] == "Site visit (attendance not stated)"
+    assert d["at"] == iso(datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc))
+    due = deadlines.due_alerts({PID: {}}, datetime(2026, 12, 9, 16, 0, tzinfo=timezone.utc))
+    assert [(a["deadline"]["kind"], a["threshold"]) for a in due if a["deadline"]["kind"] == "SITE_VISIT"] \
+        == [("SITE_VISIT", "24h")]
+
+
+def test_several_visit_dates_use_the_next_one_ahead():
+    add(label="bid")
+    gate_row(site_visit={"status": "multiple", "date": None, "dates": ["2026-12-01", "2026-12-03"],
+                         "hits": [{"date": "2026-12-03", "time": "1:00 PM", "snippet": "x"}]},
+             site_visit_status="multiple")
+    deadlines.sync_notice("d1", CFG, NOW)
+    assert active()["SITE_VISIT"]["at"] == iso(datetime(2026, 12, 3, 18, 0, tzinfo=timezone.utc))
