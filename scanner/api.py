@@ -747,7 +747,13 @@ def list_opportunities(
         conds.append(scores.c.track == track)
     if lane:
         conds.append(scores.c.lane.in_(lane))
-    if pursuit:
+    if pursuit == "bid":
+        # Early hard filters (untargeted set-aside, inactive, unsupported type,
+        # awarded) return before a pursuit is chosen. Those rows stay on the
+        # Bids list so Include not useful and a solicitation search still show
+        # the rejection. Capture stays an exact match.
+        conds.append(or_(scores.c.pursuit == "bid", scores.c.pursuit.is_(None)))
+    elif pursuit:
         conds.append(scores.c.pursuit == pursuit)
     if state:
         conds.append(scores.c.resolved_state == state.upper())

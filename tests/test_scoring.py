@@ -104,6 +104,18 @@ def test_rfi_worded_solicitation_is_capture(profile):
     assert s["pursuit"] == "capture"
 
 
+@pytest.mark.parametrize("description", [
+    "Request&nbsp;for Information # 36C10B27Q0168. National Cemetery Administration.",
+    "Request&#160;for Information # 36C10B27Q0168. National Cemetery Administration.",
+])
+def test_rfi_phrase_matches_when_the_space_is_an_html_entity(profile, description):
+    s = score_notice(notice(
+        title="National Cemetery Administration nationwide IT support",
+        type="Solicitation", base_type="Solicitation", description=description,
+    ), profile, NOW)
+    assert s["pursuit"] == "capture"
+
+
 def test_white_paper_and_cso_wording_are_capture_prototype_and_ota_are_not(profile):
     paper = score_notice(notice(
         title="BES Marketplace white paper", type="Solicitation", base_type="Solicitation",

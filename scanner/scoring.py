@@ -19,6 +19,7 @@ almost everything somewhere, and real-data trials dropped good notices.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 from datetime import datetime, timezone
@@ -173,8 +174,12 @@ def _marked_capture(opp: dict, intake: dict) -> bool:
         opening = 800
     if opening < 1:
         opening = 800
-    title = (opp.get("title") or "").casefold()
-    desc = _HTML_TAG.sub(" ", opp.get("description") or "")
+    title = html.unescape(opp.get("title") or "").casefold()
+    # CSV descriptions keep entities such as &nbsp; and &#160;. Decode them
+    # before the whitespace collapse, or the opening window is spent on the
+    # entity text and "request for information" never matches.
+    desc = html.unescape(opp.get("description") or "")
+    desc = _HTML_TAG.sub(" ", desc)
     desc = re.sub(r"\s+", " ", desc).strip().casefold()[:opening]
     return any(p in title or p in desc for p in phrases)
 
