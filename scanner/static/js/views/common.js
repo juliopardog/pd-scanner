@@ -2,7 +2,7 @@
 import { post } from "../api.js";
 import {
   agency, bidCallTag, CHANNEL, describeCycle, due, fmtWhen, html, LABELS, labelBadge, place, plural, reasonList,
-  scoreRing, setAsideBadge, toast, topReasons, trackName,
+  REJECT_REASONS, scoreRing, setAsideBadge, toast, topReasons, trackName,
 } from "../ui.js";
 
 export function pickCard(o, { actions = true } = {}) {
@@ -35,12 +35,48 @@ export function quickActions(o) {
   return html`<div class="actions" role="group" aria-label="Decision">
     <button class="btn sm" data-quick="interested" data-id="${o.notice_id}">Interested</button>
     <button class="btn sm primary" data-quick="bid" data-id="${o.notice_id}">Bid</button>
-    <button class="btn sm ghost" data-quick="not_interested" data-id="${o.notice_id}">Pass</button>
-  </div>`;
+    <button class="btn sm ghost" type="button" data-reject="${o.notice_id}">Reject</button>
+  </div>
+  <form class="reject-box" hidden data-reject-form="${o.notice_id}">
+    <label class="label" for="rej-${o.notice_id}">Reason</label>
+    <select class="input" id="rej-${o.notice_id}" name="reason">
+      ${REJECT_REASONS.map(([k, t]) => html`<option value="${k}">${t}</option>`)}
+    </select>
+    <label class="label" for="rej-note-${o.notice_id}">Why</label>
+    <textarea class="input" id="rej-note-${o.notice_id}" name="note" maxlength="4000" placeholder="What should we remember about this pass?"></textarea>
+    <button class="btn sm" type="submit">Save rejection</button>
+  </form>`;
 }
 
 /** Wire up [data-quick] buttons inside `el`. */
 export function bindQuickActions(el, { onDone } = {}) {
+  el.addEventListener("click", (e) => {
+    const open = e.target.closest("[data-reject]");
+    if (!open) return;
+    const box = el.querySelector(`[data-reject-form="${CSS.escape(open.dataset.reject)}"]`);
+    if (box) box.hidden = !box.hidden;
+  });
+  el.addEventListener("submit", async (e) => {
+    const form = e.target.closest("[data-reject-form]");
+    if (!form) return;
+    e.preventDefault();
+    const id = form.dataset.rejectForm;
+    const label = form.reason.value;
+    const note = form.note.value.trim();
+    const btn = form.querySelector("button");
+    btn.disabled = true;
+    try {
+      await post(`/opportunities/${encodeURIComponent(id)}/feedback`, { label, note: note || null });
+      toast(`Rejected: ${LABELS[label].toLowerCase()}.`);
+      const card = form.closest("[data-notice]");
+      const slot = card && card.querySelector("[data-label-slot]");
+      if (slot) slot.innerHTML = String(labelBadge(label));
+      form.hidden = true;
+      onDone && onDone(id, label);
+    } catch (err) {
+      toast(err.message, { error: true });
+    } finally { btn.disabled = false; }
+  });
   el.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-quick]");
     if (!b) return;

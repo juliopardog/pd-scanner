@@ -404,6 +404,8 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
 @keyframes sk { to { background-position: -200% 0; } }
 .toast { position: fixed; z-index: 50; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--card); border: 1px solid var(--primary); color: var(--foreground); padding: 10px 16px; border-radius: var(--radius); box-shadow: var(--shadow-glow); font-size: 14px; max-width: calc(100vw - 32px); }
 .toast.error { border-color: var(--destructive); box-shadow: none; }
+.reject-box { margin-top: 10px; display: grid; gap: 6px; }
+.reject-box[hidden] { display: none; }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; overflow-x: auto; }
 .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 12px; color: var(--muted-foreground); font-weight: 600; cursor: pointer; white-space: nowrap; }
 .tabs button[aria-selected="true"] { color: var(--foreground); border-bottom-color: var(--primary); }

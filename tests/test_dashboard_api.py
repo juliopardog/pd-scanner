@@ -338,6 +338,49 @@ def test_rejected_notice_with_no_pursuit_stays_on_the_bid_list(client):
     assert hidden["items"] == []
 
 
+def test_manual_rejection_is_stored_and_survives_rescore(client):
+    """Julio's rejection, including Not useful and his note, stays put when the scorer runs again."""
+    seed(notice("keep", solicitation_number="36C24726Q0999"))
+    note = "Too much concrete for a flooring crew."
+    assert client.post("/opportunities/keep/feedback", headers=BOT,
+                       json={"label": "not_useful", "note": note}).status_code == 201
+    params = {"rejected": "true", "bucket": ["interested", "maybe", "not_useful"], "open_only": "false"}
+    item = client.get("/opportunities", params=params, headers=BOT).json()["items"][0]
+    assert item["notice_id"] == "keep"
+    assert item["rejection_reason"] == "not_useful"
+    assert item["rejection_note"] == note
+    assert item["rejection_author"]
+    assert item["rejection_notice_type"] == "Solicitation"
+    assert item["rejection_score"] is not None
+    assert item["rejection_profile_hash"]
+    before = {k: item[k] for k in (
+        "rejection_reason", "rejection_note", "rejection_author", "rejection_notice_type",
+        "rejection_score", "rejection_profile_hash", "rejection_at")}
+    scoring.score_all(load_profiles(), rescore=True)
+    item2 = client.get("/opportunities", params=params, headers=BOT).json()["items"][0]
+    assert {k: item2[k] for k in before} == before
+    detail = client.get("/opportunities/keep", headers=BOT).json()
+    assert detail["feedback"][-1]["label"] == "not_useful"
+    assert detail["feedback"][-1]["note"] == note
+    bids = client.get("/opportunities", params={
+        "pursuit": "bid", "bucket": "interested",
+        "exclude_labels": ["no_bid", "not_interested", "lost", "not_useful"],
+    }, headers=BOT).json()
+    assert "keep" not in {i["notice_id"] for i in bids["items"]}
+
+
+@pytest.mark.parametrize("reason", ["not_interested", "no_bid", "lost", "not_useful"])
+def test_rejection_reasons_include_not_useful(client, reason):
+    seed(notice(reason))
+    assert client.post(f"/opportunities/{reason}/feedback", headers=BOT,
+                       json={"label": reason, "note": f"because {reason}"}).status_code == 201
+    items = client.get("/opportunities", params={
+        "rejected": "true", "bucket": ["interested", "maybe", "not_useful"], "open_only": "false",
+    }, headers=BOT).json()["items"]
+    assert items[0]["rejection_reason"] == reason
+    assert items[0]["rejection_note"] == f"because {reason}"
+
+
 def test_morning_counts_leave_out_market_research(client):
     """Top-of-page counts are bids only. The activity log still lists both."""
     soon = NOW + timedelta(days=4)

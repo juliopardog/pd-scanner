@@ -434,7 +434,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
           <h2 id="dec-h">Your decision</h2>
           <p class="small muted" style="margin:6px 0 12px">${latest ? html`Currently ${labelBadge(latest.label)} by ${latest.author}, ${fmtWhen(latest.created_at)}` : "No decision yet."}</p>
           <div class="opts" role="group" aria-label="Label">
-            ${Object.entries(LABELS).map(([k, t]) => html`<button type="button" class="btn sm ${k === "not_interested" || k === "no_bid" || k === "lost" ? "ghost" : ""}" data-label="${k}" aria-pressed="false">${t}</button>`)}
+            ${Object.entries(LABELS).map(([k, t]) => html`<button type="button" class="btn sm ${k === "not_interested" || k === "no_bid" || k === "lost" || k === "not_useful" ? "ghost" : ""}" data-label="${k}" aria-pressed="false">${t}</button>`)}
           </div>
           <div class="field" style="margin-top:12px"><label class="label" for="note">Note (optional)</label>
             <textarea class="input" id="note" maxlength="4000" placeholder="Why? e.g. site visit required, teaming partner needed"></textarea></div>

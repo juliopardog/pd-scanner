@@ -105,6 +105,24 @@ scores = Table(
     UniqueConstraint("notice_id", "profile_id", name="uq_score"),
 )
 
+# Julio's own rejection, separate from the scorer's automatic not_useful bucket.
+# Append-only. A rescore updates `scores` and does not touch these rows.
+# reason: not_interested | no_bid | lost | not_useful (his choice, not the scorer's).
+rejections = Table(
+    "rejections", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("reason", String(32), index=True),
+    Column("note", Text),
+    Column("author", String(64)),
+    Column("notice_type", String(64)),
+    Column("score", Float),
+    Column("pursuit", String(16)),
+    Column("profile_hash", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
 # Human or bot judgement. This is the training signal for tuning the profile.
 feedback = Table(
     "feedback", metadata,
@@ -638,6 +656,8 @@ def ensure_schema() -> None:
         conn.execute(text(
             "CREATE INDEX IF NOT EXISTS ix_opportunities_sam_notice_id "
             "ON opportunities (sam_notice_id)"))
+        if "rejections" not in inspect(conn).get_table_names():
+            rejections.create(conn)
 
 
 def init_db() -> None:
