@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 import mimetypes
 import secrets
+import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -229,6 +230,7 @@ TZ = ZoneInfo(settings.tz)
 
 SUMMARY_COLS = [
     opportunities.c.notice_id, opportunities.c.title, opportunities.c.solicitation_number,
+    opportunities.c.source,
     opportunities.c.department, opportunities.c.subtier, opportunities.c.office,
     opportunities.c.type, opportunities.c.set_aside_code, opportunities.c.naics, opportunities.c.psc,
     opportunities.c.posted_at, opportunities.c.response_deadline, opportunities.c.pop_city,
@@ -1146,6 +1148,31 @@ def get_documents(notice_id: str, include_text: bool = True,
     `check` is null until the scanner has read this notice's files."""
     notice_id = _require_notice(notice_id)
     return {"notice_id": notice_id, **_documents(notice_id, include_text, max_chars)}
+
+
+class ManualLead(BaseModel):
+    title: str = Field(min_length=1, max_length=4000)
+    notice_id: Optional[str] = Field(default=None, max_length=64)
+    agency: Optional[str] = Field(default=None, max_length=255)
+    deadline: Optional[datetime] = None
+    url: Optional[str] = None
+    notice_type: Optional[str] = Field(default=None, max_length=64)
+    solicitation_number: Optional[str] = Field(default=None, max_length=128)
+
+
+@app.post("/opportunities", status_code=201)
+def create_lead(body: ManualLead, who: str = Depends(caller)) -> dict:
+    """Add a lead that did not come from SAM.gov. Safe to repeat for the same id."""
+    from .leads import upsert_lead
+    notice_id = (body.notice_id or "").strip() or f"lead-{uuid.uuid4().hex[:12]}"
+    try:
+        return upsert_lead(
+            notice_id, title=body.title, source="manual", department=body.agency,
+            deadline=body.deadline, url=body.url, notice_type=body.notice_type,
+            solicitation_number=body.solicitation_number,
+        )
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
 
 
 class FeedbackIn(BaseModel):

@@ -165,10 +165,13 @@ def _merge(conn) -> dict:
     cols = (
         opportunities.c.notice_id, opportunities.c.solicitation_number,
         opportunities.c.department, opportunities.c.subtier, opportunities.c.first_seen_at,
-        opportunities.c.posted_at, opportunities.c.updated_at,
+        opportunities.c.posted_at, opportunities.c.updated_at, opportunities.c.source,
     )
+    from .leads import is_lead_source
     groups: dict[tuple, list] = {}
     for row in conn.execute(select(*cols)):
+        if is_lead_source(row.source):
+            continue
         key = key_for_row(dict(row._mapping))
         if key is not None:
             groups.setdefault(key, []).append(row.notice_id)

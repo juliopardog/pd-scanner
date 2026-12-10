@@ -259,8 +259,13 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
     stats = {"seen": 0, "kept": 0, "new": 0, "updated": 0, "unchanged": 0, "linked": 0}
     with engine.begin() as conn:
         stored = {r.notice_id: dict(r._mapping) for r in conn.execute(select(opportunities))}
+        from .leads import is_lead_source
         sol_index: dict[tuple, str] = {}
         for rec in stored.values():
+            # A GPR or hand-entered lead must not absorb a SAM posting that
+            # happens to share its solicitation number.
+            if is_lead_source(rec.get("source")):
+                continue
             key = key_for_row(rec)
             if key is None:
                 continue

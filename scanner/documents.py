@@ -257,13 +257,16 @@ def eligible(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[
             select(scores.c.notice_id, scores.c.profile_id, scores.c.bucket, scores.c.score,
                    scores.c.rejected_by, scores.c.reasons, scores.c.track, scores.c.resolved_state,
                    scores.c.location_basis, opportunities.c.version, opportunities.c.response_deadline,
-                   opportunities.c.posted_at, opportunities.c.set_aside_code)
+                   opportunities.c.posted_at, opportunities.c.set_aside_code, opportunities.c.source)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)))
             .where((scores.c.bucket != "not_useful")
                    | scores.c.rejected_by.in_(["not_relevant", "geography"]))
         ).all()
+    from .leads import is_lead_source
     for r in rows:
+        if is_lead_source(r.source):
+            continue
         dl = as_utc(r.response_deadline)
         if dl is not None and dl < now:
             continue
@@ -323,13 +326,17 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
                                     headers={"User-Agent": USER_AGENT})
     started = time.monotonic()
     try:
+        from .leads import is_lead_source
         for notice_id in todo:
             if time.monotonic() - started > budget_seconds:
                 stats["stopped_early"] = True
                 break
             with engine.connect() as conn:
-                found = conn.execute(select(opportunities.c.version, opportunities.c.sam_notice_id)
+                found = conn.execute(select(opportunities.c.version, opportunities.c.sam_notice_id,
+                                            opportunities.c.source)
                                      .where(opportunities.c.notice_id == notice_id)).first()
+                if found is not None and is_lead_source(found.source):
+                    continue
                 version = found.version if found else None
                 sam_id = ((sam_ids or {}).get(notice_id)
                           or (found.sam_notice_id if found and found.sam_notice_id else notice_id))
