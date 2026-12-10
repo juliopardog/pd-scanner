@@ -18,6 +18,12 @@ from .db import engine, gpr_events, opportunities, scores, utcnow
 from .scoring import profile_hash
 
 LEAD_SOURCES = ("gpr", "manual")
+# bulk_csv and api are SAM. A blank source is an older SAM row from before the
+# column existed, so it stays in the SAM checks.
+
+
+def is_lead_source(source: Optional[str]) -> bool:
+    return (source or "") in LEAD_SOURCES
 
 
 def _profile_id(profile_id: Optional[str] = None) -> str:

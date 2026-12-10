@@ -50,6 +50,8 @@ from zoneinfo import ZoneInfo
 import httpx
 from sqlalchemy import and_, func, insert, or_, select, update
 
+from .leads import LEAD_SOURCES, is_lead_source
+
 from . import documents, notify
 from .config import load_profiles, settings
 from .db import (
@@ -377,7 +379,9 @@ def tracked(profiles: dict[str, dict], now: Optional[datetime] = None,
                         scores.c.rejected_by, scores.c.score, notice_watch.c.manual_deadline,
                         notice_watch.c.status)
                  .join(scores, and_(scores.c.notice_id == opportunities.c.notice_id, scores.c.profile_id == pid))
-                 .outerjoin(notice_watch, notice_watch.c.notice_id == opportunities.c.notice_id))
+                 .outerjoin(notice_watch, notice_watch.c.notice_id == opportunities.c.notice_id)
+                 .where(or_(opportunities.c.source.is_(None),
+                            opportunities.c.source.notin_(LEAD_SOURCES))))
             if notice_ids is not None:
                 q = q.where(opportunities.c.notice_id.in_(notice_ids))
             rows = []
@@ -420,9 +424,13 @@ def check_notice(sam: SamClient, notice_id: str, now: Optional[datetime] = None)
     """Check one notice. Returns {status, diffs, snapshot?, detail}; stores the outcome."""
     now = now or utcnow()
     with engine.connect() as conn:
-        opp = conn.execute(select(opportunities.c.sam_notice_id, opportunities.c.solicitation_number)
+        opp = conn.execute(select(opportunities.c.sam_notice_id, opportunities.c.solicitation_number,
+                                  opportunities.c.source)
                            .where(opportunities.c.notice_id == notice_id)).first()
         prev = _watch_row(conn, notice_id) or {}
+    if opp is not None and is_lead_source(opp.source):
+        return {"status": "OK", "diffs": [], "detail": "not a SAM notice; not checked",
+                "snapshot": prev.get("snapshot")}
     sam_id = prev.get("sam_latest_id") or (opp.sam_notice_id if opp else None) or notice_id
     sol = (opp.solicitation_number if opp else None) or ""
     try:

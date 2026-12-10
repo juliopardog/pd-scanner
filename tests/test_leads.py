@@ -100,6 +100,29 @@ def test_manual_lead_can_be_labeled_bid():
     assert found["items"][0]["department"] == "City of Atlanta"
 
 
+def test_promoted_gpr_bid_is_not_sent_to_sam():
+    from scanner import documents, watcher
+    gpr_event()
+    with client() as c:
+        assert c.post(f"/gpr/events/{EVENT}/promote", headers=BOT).status_code == 200
+        assert c.post(f"/opportunities/{EVENT}/feedback", headers=BOT, json={"label": "bid"}).status_code == 201
+    profiles = load_profiles()
+    assert EVENT not in {t["notice_id"] for t in watcher.tracked(profiles)}
+    assert EVENT not in documents.candidates(profiles)
+    assert EVENT not in {nid for nid, *_rest in documents.eligible(profiles)}
+
+    class Boom:
+        def get_json(self, *_a, **_k):
+            raise AssertionError("SAM was called for a GPR lead")
+
+    out = watcher.check_notice(Boom(), EVENT)
+    assert out["status"] != "UNKNOWN"
+    with engine.connect() as conn:
+        status = conn.execute(select(opportunities.c.amendment_status)
+                              .where(opportunities.c.notice_id == EVENT)).scalar()
+    assert status is None
+
+
 def test_feedback_on_an_unknown_gpr_id_is_still_404():
     with client() as c:
         assert c.post(f"/opportunities/{EVENT}/feedback", headers=BOT, json={"label": "bid"}).status_code == 404
