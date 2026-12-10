@@ -93,7 +93,8 @@ scores = Table(
     Column("profile_hash", String(64)),
     Column("scored_at", DateTime(timezone=True), default=utcnow),
     # Intake widening (Gap 1). lane: A | A* | A+ | B | C | D (profile intake.lanes).
-    # pursuit: bid | capture (Sources Sought / Presolicitation = "not a bid yet").
+    # pursuit: bid | capture (market research = "not a bid yet": Sources Sought,
+    # Presolicitation, Special Notice, or RFI / white-paper / CSO wording).
     # flags: review flags, e.g. ["NO_SET_ASIDE", "CERTIFICATION", "LARGE_VEHICLE"].
     # location_confidence: HIGH | MEDIUM | LOW; location_note: how the state was found.
     Column("lane", String(8), index=True),

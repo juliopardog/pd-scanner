@@ -314,6 +314,53 @@ def test_activity_lists_everything_since(client, monkeypatch):
     assert len(n) == 1 and n[0]["status"] == "failed" and n[0]["detail"] == "SMTP down"
 
 
+def test_rejected_notice_with_no_pursuit_stays_on_the_bid_list(client):
+    """Early hard-filter rejects never get a pursuit. Include-not-useful and a
+    solicitation search still have to show them, with the reason."""
+    sol = "W912HQ27R9999"
+    profiles = load_profiles()
+    from scanner.config import ingest_notice_types, ingest_set_asides
+    ingest.upsert(
+        [notice("rej", solicitation_number=sol, set_aside_code="LAS", title="Flooring under an untargeted set-aside")],
+        ingest_set_asides(profiles), ingest_notice_types(profiles))
+    scoring.score_all(profiles)
+    with engine.connect() as conn:
+        row = conn.execute(select(scores).where(scores.c.notice_id == "rej")).one()
+    assert row.pursuit is None and row.rejected_by == "set_aside" and row.bucket == "not_useful"
+    found = client.get("/opportunities", params={
+        "bucket": ["interested", "maybe", "not_useful"], "pursuit": "bid", "q": sol,
+    }, headers=BOT).json()
+    assert [i["notice_id"] for i in found["items"]] == ["rej"]
+    assert found["items"][0]["rejected_by"] == "set_aside"
+    assert any("REJECTED" in r for r in found["items"][0]["reasons"])
+    hidden = client.get("/opportunities", params={"pursuit": "capture", "bucket": "not_useful", "q": sol},
+                        headers=BOT).json()
+    assert hidden["items"] == []
+
+
+def test_morning_counts_leave_out_market_research(client):
+    """Top-of-page counts are bids only. The activity log still lists both."""
+    soon = NOW + timedelta(days=4)
+    seed(
+        notice("bid1", title="Replace Flooring in Building 10", response_deadline=soon),
+        notice("cap1", title="Replace Flooring in Building 10", type="Sources Sought",
+               base_type="Sources Sought", response_deadline=soon),
+    )
+    a = client.get("/activity", params={"since": (NOW - timedelta(hours=1)).isoformat()}, headers=BOT).json()
+    assert {m["notice_id"] for m in a["new_matches"]} == {"bid1", "cap1"}
+    assert a["summary"]["new_interested"] == 1
+    assert a["summary"]["due_7_days"] == 1
+    # A research item he already marked Bid stays on the labeled list (Due soon, Pipeline).
+    client.post("/opportunities/cap1/feedback", json={"label": "bid"}, headers=BOT)
+    labeled = client.get("/opportunities", params={
+        "bucket": ["interested", "maybe", "not_useful"], "labels": "bid", "sort": "deadline",
+    }, headers=BOT).json()
+    assert "cap1" in {i["notice_id"] for i in labeled["items"]}
+    bids = client.get("/opportunities", params={"pursuit": "bid", "bucket": "interested"}, headers=BOT).json()
+    assert "cap1" not in {i["notice_id"] for i in bids["items"]}
+    assert "bid1" in {i["notice_id"] for i in bids["items"]}
+
+
 def test_activity_since_last_visit(client):
     login(client)
     assert client.get("/activity").json()["since_source"] == "default"

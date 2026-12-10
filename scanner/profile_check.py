@@ -56,7 +56,8 @@ JEV_KEYS = {"enabled", "mode", "promote_at", "drop_below", "max_per_cycle", "rem
             "never_drop_set_asides"}
 DOC_KEYS = {"enabled", "weight", "min_mentions", "max_points", "negative_weight"}
 THRESHOLD_KEYS = {"interested", "maybe", "instant_alert"}
-INTAKE_KEYS = {"uncertified_set_asides", "capture_types", "lanes", "naics_lanes", "excluded_naics",
+INTAKE_KEYS = {"uncertified_set_asides", "capture_types", "capture_phrases",
+               "capture_phrase_opening_chars", "lanes", "naics_lanes", "excluded_naics",
                "flooring_rule", "review_flags", "out_of_capability"}
 LANE_KEYS = {"label", "track", "geography", "flooring_dominant", "never_no_bid", "remote_regex",
              "delivery_regex", "title_regex", "states", "min_bucket"}
@@ -338,6 +339,12 @@ def _check_intake(profile: dict, intake: Any, warnings: list[str]) -> list[str]:
         for t in cap if isinstance(cap, list) else []:
             if isinstance(t, str) and t not in types:
                 errors.append(f"intake.capture_types: '{t}' is not in notice_types, so it would be rejected first")
+    phrases = intake.get("capture_phrases")
+    if phrases is not None:
+        errors += _str_list("intake.capture_phrases", phrases)
+    opening = intake.get("capture_phrase_opening_chars")
+    if opening is not None and (not _num(opening) or int(opening) < 1):
+        errors.append("intake.capture_phrase_opening_chars must be a positive number")
 
     lanes = intake.get("lanes")
     lane_ids: set[str] = set()

@@ -577,8 +577,11 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
             item["change_summary"] = summary
             amended.append(item)
         dropped_rows = conn.execute(
-            select(score_history, opportunities.c.title, opportunities.c.response_deadline)
+            select(score_history, opportunities.c.title, opportunities.c.response_deadline,
+                   scores.c.pursuit)
             .join(opportunities, opportunities.c.notice_id == score_history.c.notice_id)
+            .join(scores, and_(scores.c.notice_id == score_history.c.notice_id,
+                               scores.c.profile_id == score_history.c.profile_id))
             .where(score_history.c.profile_id == pid, score_history.c.scored_at >= since,
                    score_history.c.prev_bucket.in_(USEFUL), score_history.c.bucket == "not_useful")
             .order_by(score_history.c.id.desc()).limit(200)).all()
@@ -608,21 +611,30 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
                              .order_by(proposals.c.id.desc()).limit(100)).all()
         reviews = conn.execute(select(proposal_reviews).where(proposal_reviews.c.decided_at >= since)
                                .order_by(proposal_reviews.c.id.desc()).limit(100)).all()
+        # Morning KPI counts are bids only. The match lists returned below stay
+        # complete, including capture leads, so the activity log still shows them.
+        bids_only = or_(scores.c.pursuit.is_(None), scores.c.pursuit != "capture")
         due_soon = conn.execute(select(func.count()).select_from(join).where(
-            scores.c.profile_id == pid, scores.c.bucket.in_(USEFUL),
+            scores.c.profile_id == pid, scores.c.bucket.in_(USEFUL), bids_only,
             opportunities.c.response_deadline >= now,
             opportunities.c.response_deadline <= now + timedelta(days=7))).scalar() or 0
 
     cycles = [_row(r) for r in cyc]
     new_items = [_row(r) for r in new]
+
+    def _bid(row: dict) -> bool:
+        return row.get("pursuit") != "capture"
+
     return {
         "since": since.isoformat(), "since_source": source, "now": now.isoformat(), "profile": pid,
         "summary": {
             "cycles": sum(1 for c in cycles if c["job"] == "cycle"),
             "cycles_failed": sum(1 for c in cycles if c["job"] == "cycle" and c["status"] == "failed"),
-            "new_interested": sum(1 for r in new_items if r["bucket"] == "interested"),
-            "new_maybe": sum(1 for r in new_items if r["bucket"] == "maybe"),
-            "amended": len(amended), "dropped": len(dropped), "due_7_days": due_soon,
+            "new_interested": sum(1 for r in new_items if r["bucket"] == "interested" and _bid(r)),
+            "new_maybe": sum(1 for r in new_items if r["bucket"] == "maybe" and _bid(r)),
+            "amended": sum(1 for a in amended if _bid(a)),
+            "dropped": sum(1 for d in dropped if _bid(d)),
+            "due_7_days": due_soon,
             "emails_sent": sum(1 for r in sent if r.channel in ("email", "digest")),
             "webhooks_sent": sum(1 for r in sent if r.channel == "webhook" and r.status == "sent"),
             "alerts_failed": len(failed), "feedback": len(fb), "annotations": len(an),
@@ -735,7 +747,13 @@ def list_opportunities(
         conds.append(scores.c.track == track)
     if lane:
         conds.append(scores.c.lane.in_(lane))
-    if pursuit:
+    if pursuit == "bid":
+        # Early hard filters (untargeted set-aside, inactive, unsupported type,
+        # awarded) return before a pursuit is chosen. Those rows stay on the
+        # Bids list so Include not useful and a solicitation search still show
+        # the rejection. Capture stays an exact match.
+        conds.append(or_(scores.c.pursuit == "bid", scores.c.pursuit.is_(None)))
+    elif pursuit:
         conds.append(scores.c.pursuit == pursuit)
     if state:
         conds.append(scores.c.resolved_state == state.upper())

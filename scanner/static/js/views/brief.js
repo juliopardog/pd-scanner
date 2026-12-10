@@ -1,7 +1,7 @@
 import { get, post } from "../api.js";
 import {
-  agency, ago, due, empty, errorBox, fmtWhen, greeting, html, labelBadge, mount, noteBody, noteLabel, num, plural,
-  scoreRing, skeleton, todayLong, untilText,
+  agency, ago, captureBadge, due, empty, errorBox, fmtWhen, greeting, html, labelBadge, mount, noteBody, noteLabel,
+  num, plural, scoreRing, skeleton, todayLong, untilText,
 } from "../ui.js";
 import { bindQuickActions, pickCard, timeline, timelineEvents } from "./common.js";
 
@@ -73,16 +73,21 @@ function summarySentence(s) {
 // Decided "no": kept out of Top picks / Worth a look (still in Opportunities with "Show ones I passed on").
 const PASSED = ["no_bid", "not_interested", "lost"];
 
-export async function render(el, { ctx, isCurrent }) {
+const RESEARCH_TAB = "Market Research - Review Later";
+
+export async function render(el, { params = {}, ctx, isCurrent }) {
   mount(el, html`<div class="hero">${skeleton()}</div><div class="section">${skeleton(2)}</div>`);
-  let sys, act, picks, maybes, dueSoon;
+  let sys, act, picks, maybes, dueSoon, research;
   try {
-    [sys, act, picks, maybes, dueSoon] = await Promise.all([
+    [sys, act, picks, maybes, dueSoon, research] = await Promise.all([
       ctx.refreshSystem(),
       get("/activity"),
-      get("/opportunities", { bucket: "interested", limit: 12, exclude_labels: PASSED }),
-      get("/opportunities", { bucket: "maybe", limit: 6, exclude_labels: PASSED }),
+      get("/opportunities", { bucket: "interested", limit: 12, exclude_labels: PASSED, pursuit: "bid" }),
+      get("/opportunities", { bucket: "maybe", limit: 6, exclude_labels: PASSED, pursuit: "bid" }),
+      // Marked Interested or Bid stays here even when the notice is market research.
       get("/opportunities", { bucket: ALL_BUCKETS, labels: ["interested", "bid"], sort: "deadline", limit: 8 }),
+      get("/opportunities", { bucket: ["interested", "maybe"], limit: 20, exclude_labels: PASSED,
+                              pursuit: "capture", sort: "deadline" }),
     ]);
   } catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
   if (!isCurrent()) return;
@@ -112,16 +117,21 @@ export async function render(el, { ctx, isCurrent }) {
       ${(sys.scan_warnings || []).map((w) => html`<div class="label warn" style="margin-top:6px">${w}</div>`)}
     </section>
     <div class="kpis">
-      ${tile("New interested", s.new_interested, { hot: true, href: "#/opportunities?bucket=interested&sort=posted", sub: `${num(sys.buckets?.interested)} open in total` })}
-      ${tile("New maybe", s.new_maybe, { href: "#/opportunities?bucket=maybe&sort=posted", sub: `${num(sys.buckets?.maybe)} open in total` })}
+      ${tile("New interested", s.new_interested, { hot: true, href: "#/opportunities?bucket=interested&sort=posted", sub: `${num(picks.total)} open bid${picks.total === 1 ? "" : "s"}` })}
+      ${tile("New maybe", s.new_maybe, { href: "#/opportunities?bucket=maybe&sort=posted", sub: `${num(maybes.total)} open bid${maybes.total === 1 ? "" : "s"}` })}
       ${tile("Amended", s.amended, { href: "#/activity", sub: s.dropped ? `${s.dropped} dropped off` : "deadline or text changed" })}
-      ${tile("Due in 7 days", s.due_7_days, { hot: true, href: "#/opportunities?due=7&sort=deadline", sub: "interested + maybe" })}
+      ${tile("Due in 7 days", s.due_7_days, { hot: true, href: "#/opportunities?due=7&sort=deadline", sub: "bids only" })}
       ${tile("Alerts sent", s.emails_sent + s.webhooks_sent, {
         href: "#/activity?tab=alerts", sub: s.alerts_failed ? `${s.alerts_failed} failed` : "none failed",
         subClass: s.alerts_failed ? "danger" : "" })}
     </div>
 
-    <div class="grid-2 section">
+    <div class="tabs section" role="tablist" aria-label="Bids or market research">
+      <button type="button" role="tab" data-brief-tab="bids" aria-selected="${params.tab !== "research"}">Bids</button>
+      <button type="button" role="tab" data-brief-tab="research" aria-selected="${params.tab === "research"}">${RESEARCH_TAB} <span class="tabular">${num(research.total)}</span></button>
+    </div>
+    <div id="brief-bids" ${params.tab === "research" ? "hidden" : ""}>
+    <div class="grid-2">
       <div>
         <div class="section-head"><h2>Top picks</h2><a class="small" href="#/opportunities?bucket=interested">All interested →</a></div>
         <div class="picks" id="picks">
@@ -146,7 +156,7 @@ export async function render(el, { ctx, isCurrent }) {
         <div class="card flush list">
           ${dueSoon.items.length ? dueSoon.items.map((o) => html`
             <a class="list-item" href="#/opp/${encodeURIComponent(o.notice_id)}">
-              <div class="grow"><div class="t">${o.title}</div><div class="s">${labelBadge(o.label)} ${agency(o)}</div></div>
+              <div class="grow"><div class="t">${o.title}</div><div class="s">${labelBadge(o.label)} ${captureBadge(o.pursuit)} ${agency(o)}</div></div>
               ${due(o.response_deadline)}
             </a>`) : html`<div style="padding:16px">${empty("Nothing marked yet.", "Mark a notice Interested or Bid and it shows here, soonest deadline first.")}</div>`}
         </div>
@@ -170,7 +180,39 @@ export async function render(el, { ctx, isCurrent }) {
         </div>
         ${scanHealth(sys)}
       </div>
+    </div>
+    </div>
+    <div id="brief-research" ${params.tab === "research" ? "" : "hidden"}>
+      <div class="section-head">
+        <h2>${RESEARCH_TAB}</h2>
+        <a class="small" href="#/opportunities?pursuit=capture">All ${num(research.total)} →</a>
+      </div>
+      <p class="small muted" style="margin-top:0">Not a bid yet. Sources sought, requests for information, presolicitations, special notices, and white-paper calls. Look at these after the bids.</p>
+      <div class="card flush list">
+        ${research.items.length ? research.items.map((o) => html`
+          <a class="list-item" href="#/opp/${encodeURIComponent(o.notice_id)}">
+            ${scoreRing(o.score, { size: "sm", bucket: o.bucket })}
+            <div class="grow"><div class="t">${o.title}</div>
+              <div class="s">${captureBadge(o.pursuit)} <span class="badge">${o.type || "Notice"}</span> ${agency(o)}</div></div>
+            ${due(o.response_deadline)}
+          </a>`) : html`<div style="padding:16px">${empty("No market research waiting.", "Sources sought, RFIs, presolicitations, special notices, and white-paper calls land here.")}</div>`}
+      </div>
     </div>`);
+
+  function showBriefTab(name) {
+    const researchOn = name === "research";
+    el.querySelector("#brief-bids").hidden = researchOn;
+    el.querySelector("#brief-research").hidden = !researchOn;
+    el.querySelectorAll("[data-brief-tab]").forEach((b) => {
+      b.setAttribute("aria-selected", String(b.dataset.briefTab === name));
+    });
+    const hash = researchOn ? "#/brief?tab=research" : "#/brief";
+    if (location.hash !== hash) history.replaceState(null, "", hash);
+  }
+  el.querySelector(".tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-brief-tab]");
+    if (b) showBriefTab(b.dataset.briefTab);
+  });
 
   bindQuickActions(el.querySelector("#picks"));
   post("/auth/seen").catch(() => {});
