@@ -20,6 +20,19 @@ def _names(src: str) -> list[str]:
     return names
 
 
+def test_market_research_tab_name():
+    """The morning screen and the opportunities list use Julio's exact tab name."""
+    label = "Market Research - Review Later"
+    for name in ("views/brief.js", "views/opportunities.js"):
+        text = (JS / name).read_text(encoding="utf-8")
+        assert label in text, name
+    brief = (JS / "views/brief.js").read_text(encoding="utf-8")
+    assert 'pursuit: "bid"' in brief
+    assert 'pursuit: "capture"' in brief
+    opps = (JS / "views/opportunities.js").read_text(encoding="utf-8")
+    assert 'pursuit: params.pursuit === "capture" ? "capture" : "bid"' in opps
+
+
 def test_no_duplicate_top_level_declarations():
     files = sorted(JS.rglob("*.js"))
     assert files

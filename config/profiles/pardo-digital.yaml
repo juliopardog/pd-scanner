@@ -26,7 +26,8 @@ set_asides:
   # listed under intake.uncertified_set_asides.
   NONE: 0
 
-notice_types:   # matched against the notice's ORIGINAL (base) type
+notice_types:   # current Type. A Modification/Amendment is judged by BaseType,
+                # so a presolicitation that becomes a Solicitation is a bid on the next score.
   Solicitation: 5
   Combined Synopsis/Solicitation: 5
   Presolicitation: 3
@@ -302,7 +303,19 @@ intake:
   # the CERTIFICATION flag (teaming angle?), never above "maybe".
   uncertified_set_asides: [8A, 8AN, HZC, HZS, WOSB, WOSBSS, EDWOSB, EDWOSBSS, IEE, ISBEE, BICiv, VSBCiv]
   # Notice types that are capture leads, not bids yet ("pursuit: capture").
-  capture_types: [Sources Sought, Presolicitation]
+  # Special Notice is always market research, whatever the text says.
+  capture_types: [Sources Sought, Presolicitation, Special Notice]
+  # SAM has no RFI type, and a white-paper / CSO call may be typed Solicitation.
+  # These phrases (case-insensitive) are checked against the title and the
+  # opening of the description. A mention later in the statement of work does
+  # not pull a real Combined Synopsis/Solicitation into market research.
+  # Prototype and OTA are review flags only; they are not in this list.
+  # Add a line here to widen the net. The abbreviation "CSO" alone is not enough.
+  capture_phrases:
+    - request for information
+    - white paper
+    - commercial solutions opening
+  capture_phrase_opening_chars: 800
 
   # Lanes. Every track maps to a lane family; the NAICS plan below picks the
   # exact lane. geography: onsite = target states only; remote = IT that can be

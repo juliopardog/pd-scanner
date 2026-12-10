@@ -6,13 +6,14 @@ import {
 
 const SET_ASIDES = { sdvosb: ["SDVOSBC", "SDVOSBS"], va: ["VSA", "VSS"], sb: ["SBA", "SBP"] };
 const PAGE = 50;
+const RESEARCH_TAB = "Market Research - Review Later";
 
 function readFilters(params) {
   return {
     q: params.q || "", bucket: (params.bucket || "interested,maybe").split(",").filter(Boolean),
     nu: params.nu === "1", passed: params.passed === "1", track: params.track || "", state: params.state || "", sa: params.sa || "",
     due: params.due || "", label: params.label || "", sort: params.sort || "score",
-    lane: params.lane || "", pursuit: params.pursuit || "",
+    lane: params.lane || "", pursuit: params.pursuit === "capture" ? "capture" : "bid",
   };
 }
 
@@ -21,7 +22,8 @@ function toHash(f) {
   if (f.q) p.set("q", f.q);
   const b = f.bucket.join(",");
   if (b && b !== "interested,maybe") p.set("bucket", b);
-  for (const k of ["track", "state", "sa", "due", "label", "lane", "pursuit"]) if (f[k]) p.set(k, f[k]);
+  for (const k of ["track", "state", "sa", "due", "label", "lane"]) if (f[k]) p.set(k, f[k]);
+  if (f.pursuit === "capture") p.set("pursuit", "capture");
   if (f.nu) p.set("nu", "1");
   if (f.passed) p.set("passed", "1");
   if (f.sort !== "score") p.set("sort", f.sort);
@@ -83,13 +85,16 @@ export async function render(el, { params, ctx, isCurrent }) {
   mount(el, html`
     <div class="page-head"><div><div class="label primary">02 / Opportunities</div><h1>Opportunities</h1></div>
       <div class="muted small" id="total"></div></div>
+    <div class="tabs" role="tablist" id="pursuit-tabs" aria-label="Bids or market research">
+      <button type="button" role="tab" data-pursuit="bid" aria-selected="${f.pursuit !== "capture"}">Bids</button>
+      <button type="button" role="tab" data-pursuit="capture" aria-selected="${f.pursuit === "capture"}">${RESEARCH_TAB} <span class="tabular" id="research-count"></span></button>
+    </div>
     <form class="card" id="filters" role="search">
       <div class="filters">
         <div class="field search"><label class="label" for="f-q">Search</label>
           <input class="input" id="f-q" name="q" type="search" placeholder="Title, description or solicitation #" value="${f.q}"></div>
         ${sel("track", "Track", f.track, [["", "Any track"], ...(tracks.length ? tracks : [["cloud_it", "Cloud & IT"], ["flooring", "Commercial Flooring"]])])}
         ${sel("lane", "Lane", f.lane, [["", "Any lane"], ...Object.entries(LANES).map(([k, t]) => [k, `${k} · ${t}`])])}
-        ${sel("pursuit", "Bid or capture", f.pursuit, [["", "Bids & capture leads"], ["bid", "Bids only"], ["capture", "Capture leads (not a bid yet)"]])}
         ${sel("state", "State", f.state, [["", "Any state"], ...states.map((s) => [s, s])])}
         ${sel("sa", "Set-aside", f.sa, [["", "Any set-aside"], ["sdvosb", "SDVOSB"], ["va", "VA veteran"], ["sb", "Small business"]])}
         ${sel("due", "Due within", f.due, [["", "Any time"], ["7", "7 days"], ["14", "14 days"], ["30", "30 days"]])}
@@ -112,15 +117,30 @@ export async function render(el, { params, ctx, isCurrent }) {
     <div class="load-more"><button class="btn ghost" id="more" hidden>Load more</button></div>`);
 
   const rowsEl = el.querySelector("#rows"), moreBtn = el.querySelector("#more"), totalEl = el.querySelector("#total");
+  const countEl = el.querySelector("#research-count");
   let offset = 0, loadToken = 0;
+
+  function paintTabs() {
+    el.querySelectorAll("[data-pursuit]").forEach((b) => {
+      b.setAttribute("aria-selected", String(b.dataset.pursuit === f.pursuit));
+    });
+  }
 
   async function load(reset) {
     const token = ++loadToken;
     if (reset) { offset = 0; rowsEl.innerHTML = String(skeleton(1)); }
-    let data;
-    try { data = await get("/opportunities", apiParams(f, offset)); }
+    const countParams = apiParams({ ...f, pursuit: "capture" }, 0);
+    countParams.limit = 1;
+    let data, research;
+    try {
+      [data, research] = await Promise.all([
+        get("/opportunities", apiParams(f, offset)),
+        reset ? get("/opportunities", countParams) : null,
+      ]);
+    }
     catch (err) { if (token === loadToken) mount(rowsEl, html`<div style="padding:16px">${errorBox(err)}</div>`); return; }
     if (token !== loadToken || !isCurrent()) return;
+    if (research) countEl.textContent = `(${num(research.total)})`;
     const items = data.items.map(row).join("");
     if (reset) rowsEl.innerHTML = items; else rowsEl.insertAdjacentHTML("beforeend", items);
     offset += data.items.length;
@@ -157,5 +177,12 @@ export async function render(el, { params, ctx, isCurrent }) {
     apply();
   });
   moreBtn.addEventListener("click", () => load(false));
+  el.querySelector("#pursuit-tabs").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-pursuit]");
+    if (!b || b.dataset.pursuit === f.pursuit) return;
+    f.pursuit = b.dataset.pursuit;
+    paintTabs();
+    apply();
+  });
   load(true);
 }

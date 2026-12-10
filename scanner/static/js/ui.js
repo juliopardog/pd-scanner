@@ -157,7 +157,7 @@ export const FLAGS = {
   DEADLINE: "Very short deadline", JEV_LOW_FIT: "Jev doubts the fit",
 };
 export const laneBadge = (l) => (l ? html`<span class="badge lane" title="Lane ${l}: ${LANES[l] || ""}">Lane ${l}</span>` : "");
-export const captureBadge = (p) => (p === "capture" ? html`<span class="badge warnb" title="Sources Sought / Presolicitation: a capture lead, not a bid yet">Capture lead</span>` : "");
+export const captureBadge = (p) => (p === "capture" ? html`<span class="badge warnb" title="Market research: sources sought, RFI, presolicitation, special notice, or a white-paper call. Not a bid yet.">Capture lead</span>` : "");
 export const flagBadges = (flags) => (flags || []).map((f) => html`<span class="badge muted" title="${FLAGS[f] || f}">⚑ ${f.replace(/_/g, " ").toLowerCase()}</span> `);
 export const bucketBadge = (b) => html`<span class="badge bucket-${b}">${b === "not_useful" ? "not useful" : b}</span>`;
 

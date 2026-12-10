@@ -153,6 +153,32 @@ def _intake(profile: dict) -> dict:
     return v if isinstance(v, dict) else {}
 
 
+_HTML_TAG = re.compile(r"<[^>]+>")
+
+
+def _marked_capture(opp: dict, intake: dict) -> bool:
+    """True when the title or the opening of the description uses a market-research
+    phrase from the profile (RFI, white paper, commercial solutions opening).
+
+    SAM has no RFI type, so a notice typed Solicitation can still be research.
+    A mention past the opening stays a bid: real solicitations often refer to an
+    earlier RFI deep in the statement of work. Prototype / OTA are not phrases.
+    """
+    phrases = [str(p).strip().casefold() for p in (intake.get("capture_phrases") or []) if str(p).strip()]
+    if not phrases:
+        return False
+    try:
+        opening = int(intake.get("capture_phrase_opening_chars") or 800)
+    except (TypeError, ValueError):
+        opening = 800
+    if opening < 1:
+        opening = 800
+    title = (opp.get("title") or "").casefold()
+    desc = _HTML_TAG.sub(" ", opp.get("description") or "")
+    desc = re.sub(r"\s+", " ", desc).strip().casefold()[:opening]
+    return any(p in title or p in desc for p in phrases)
+
+
 def _set_aside_status(code: str | None, profile: dict) -> str:
     """eligible | none | uncertified | untargeted"""
     set_asides = profile.get("set_asides") or {}
@@ -286,8 +312,9 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     """jev: the notice's latest Jev answers {fit, it_remote, line} (optional).
 
     Result keys: score, bucket (interested|maybe|not_useful), track, lane,
-    pursuit (bid|capture: a Sources Sought/Presolicitation is a capture lead,
-    "not a bid yet"), flags (review flags such as CERTIFICATION, LARGE_VEHICLE),
+    pursuit (bid|capture: Sources Sought, Presolicitation, Special Notice, and
+    RFI / white-paper / CSO wording are capture leads, "not a bid yet"),
+    flags (review flags such as CERTIFICATION, LARGE_VEHICLE),
     reasons, rejected_by, resolved_state, location_basis, location_confidence,
     location_note."""
     now = now or datetime.now(timezone.utc)
@@ -342,7 +369,11 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
                                  f"the type still says {effective}")
     base_type = effective
     capture_types = intake.get("capture_types") or []
-    pursuit = "capture" if base_type in capture_types else "bid"
+    # Type first (Special Notice is always capture). Phrases catch an RFI or
+    # white-paper call that SAM typed as a solicitation. A later amendment whose
+    # current type is Solicitation, and whose opening does not use those phrases,
+    # scores as a bid again.
+    pursuit = "capture" if base_type in capture_types or _marked_capture(opp, intake) else "bid"
     result["pursuit"] = pursuit
     if sa_status == "uncertified":
         if pursuit == "bid":
