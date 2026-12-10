@@ -575,10 +575,14 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
             # every notice's attachment text in memory at once
             return document_text(conn, notice_id) if notice_id in with_docs else ""
 
+        # Hand-added and GPR leads are not SAM notices. Leave their score and
+        # label alone, and don't let their solicitation number win a SAM duplicate.
+        from .leads import LEAD_SOURCES
+        sam_opps = [o for o in opps if (o.get("source") or "") not in LEAD_SOURCES]
         # Agencies often post one solicitation as several notices (pre-sol,
         # solicitation, re-posts). Keep the newest per solicitation number.
         newest: dict[str, dict] = {}
-        for o in opps:
+        for o in sam_opps:
             sol = (o.get("solicitation_number") or "").strip().upper()
             if not sol:
                 continue
@@ -586,7 +590,7 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
             key = (o.get("posted_at") or datetime.min.replace(tzinfo=timezone.utc), o["notice_id"])
             if cur is None or key > (cur.get("posted_at") or datetime.min.replace(tzinfo=timezone.utc), cur["notice_id"]):
                 newest[sol] = o
-        superseded = {o["notice_id"]: newest[s]["notice_id"] for o in opps
+        superseded = {o["notice_id"]: newest[s]["notice_id"] for o in sam_opps
                       if (s := (o.get("solicitation_number") or "").strip().upper()) and newest[s]["notice_id"] != o["notice_id"]}
         for pid, profile in profiles.items():
             phash = profile_hash(profile)
@@ -600,6 +604,9 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
             counts = {"interested": 0, "maybe": 0, "not_useful": 0, "skipped": 0}
             inserts, history = [], []
             for opp in opps:
+                if (opp.get("source") or "") in LEAD_SOURCES:
+                    counts["skipped"] += 1
+                    continue
                 prev = current.get(opp["notice_id"])
                 # Live matches are always re-checked (deadlines move); rejected,
                 # unchanged notices under an unchanged profile are skipped, unless

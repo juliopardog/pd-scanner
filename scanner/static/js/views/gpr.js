@@ -1,6 +1,6 @@
 // Georgia Procurement Registry: pre-bid conferences in the window + open events that fit.
-import { get } from "../api.js";
-import { empty, errorBox, fmtWhen, html, icon, mount, num, skeleton } from "../ui.js";
+import { get, post } from "../api.js";
+import { empty, errorBox, fmtWhen, html, icon, mount, num, skeleton, toast } from "../ui.js";
 
 function eventItem(e) {
   const c = e.conference || {};
@@ -18,6 +18,7 @@ function eventItem(e) {
     ${c.comments ? html`<span class="s" style="display:block;white-space:pre-line">Comments: ${c.comments}</span>` : ""}
     ${e.close_discrepancy ? html`<span class="s danger" style="display:block">${e.close_discrepancy}</span>` : ""}
     ${e.external_url ? html`<span class="s" style="display:block">Bid portal (${e.portal || "agency site"}, view only): <a href="${e.external_url}" target="_blank" rel="noopener">${e.external_url}</a></span>` : ""}
+    <div style="margin-top:8px"><button type="button" class="btn sm primary" data-pipeline="${e.esource_number}">Add to pipeline</button></div>
   </article>`;
 }
 
@@ -41,4 +42,19 @@ export async function render(el, { isCurrent }) {
       ${pre.items.length ? pre.items.map(eventItem) : empty("No conference in the window.", "Mandatory pre-bids show here and in the morning email.")}</section>
     <section class="section"><h3>Open events that fit (${num(fit.total)})</h3>
       ${fit.items.length ? fit.items.map(eventItem) : empty("No open GPR event fits right now.", "Tune gpr.fit in the profile YAML.")}</section>`);
+  box.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-pipeline]");
+    if (!b) return;
+    const id = b.dataset.pipeline;
+    b.disabled = true;
+    try {
+      await post(`/gpr/events/${encodeURIComponent(id)}/promote`);
+      await post(`/opportunities/${encodeURIComponent(id)}/feedback`, { label: "bid" });
+      b.textContent = "On pipeline";
+      toast("Added to the bid pipeline.");
+    } catch (err) {
+      toast(err.message, { error: true });
+      b.disabled = false;
+    }
+  });
 }

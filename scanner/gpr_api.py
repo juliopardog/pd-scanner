@@ -14,6 +14,7 @@ from typing import Callable, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from . import gpr_run
+from .leads import promote_gpr
 
 
 def make_router(caller: Callable) -> APIRouter:
@@ -32,6 +33,16 @@ def make_router(caller: Callable) -> APIRouter:
         if e is None:
             raise HTTPException(404, "GPR event not found")
         return e
+
+    @router.post("/events/{esource_number}/promote")
+    def gpr_promote(esource_number: str, who: str = Depends(caller)) -> dict:
+        """Copy one GPR event onto the bid pipeline. Safe to call again."""
+        try:
+            return promote_gpr(esource_number)
+        except KeyError:
+            raise HTTPException(404, "GPR event not found") from None
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from None
 
     @router.get("/prebids")
     def gpr_prebids(fit: Optional[bool] = None, who: str = Depends(caller)) -> dict:
