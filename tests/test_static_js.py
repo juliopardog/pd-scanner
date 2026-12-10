@@ -20,6 +20,14 @@ def _names(src: str) -> list[str]:
     return names
 
 
+def test_rejected_notices_tab_name():
+    label = "Rejected Notices"
+    for name in ("views/brief.js", "views/opportunities.js"):
+        assert label in (JS / name).read_text(encoding="utf-8")
+    labels = (JS / "ui.js").read_text(encoding="utf-8")
+    assert 'not_useful: "Not useful"' in labels
+
+
 def test_market_research_tab_name():
     """The morning screen and the opportunities list use Julio's exact tab name."""
     label = "Market Research - Review Later"
@@ -30,7 +38,8 @@ def test_market_research_tab_name():
     assert 'pursuit: "bid"' in brief
     assert 'pursuit: "capture"' in brief
     opps = (JS / "views/opportunities.js").read_text(encoding="utf-8")
-    assert 'pursuit: params.pursuit === "capture" ? "capture" : "bid"' in opps
+    assert 'params.pursuit === "capture" ? "capture" : "bid"' in opps
+    assert 'f.view === "capture" ? "capture" : "bid"' in opps
 
 
 def test_no_duplicate_top_level_declarations():

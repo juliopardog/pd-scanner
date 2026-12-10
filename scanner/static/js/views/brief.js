@@ -71,15 +71,16 @@ function summarySentence(s) {
 }
 
 // Decided "no": kept out of Top picks / Worth a look (still in Opportunities with "Show ones I passed on").
-const PASSED = ["no_bid", "not_interested", "lost"];
+const PASSED = ["no_bid", "not_interested", "lost", "not_useful"];
+const REJECTED_TAB = "Rejected Notices";
 
 const RESEARCH_TAB = "Market Research - Review Later";
 
 export async function render(el, { params = {}, ctx, isCurrent }) {
   mount(el, html`<div class="hero">${skeleton()}</div><div class="section">${skeleton(2)}</div>`);
-  let sys, act, picks, maybes, dueSoon, research;
+  let sys, act, picks, maybes, dueSoon, research, rejected;
   try {
-    [sys, act, picks, maybes, dueSoon, research] = await Promise.all([
+    [sys, act, picks, maybes, dueSoon, research, rejected] = await Promise.all([
       ctx.refreshSystem(),
       get("/activity"),
       get("/opportunities", { bucket: "interested", limit: 12, exclude_labels: PASSED, pursuit: "bid" }),
@@ -88,6 +89,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       get("/opportunities", { bucket: ALL_BUCKETS, labels: ["interested", "bid"], sort: "deadline", limit: 8 }),
       get("/opportunities", { bucket: ["interested", "maybe"], limit: 20, exclude_labels: PASSED,
                               pursuit: "capture", sort: "deadline" }),
+      get("/opportunities", { rejected: true, sort: "updated", limit: 20 }),
     ]);
   } catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
   if (!isCurrent()) return;
@@ -127,10 +129,11 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     </div>
 
     <div class="tabs section" role="tablist" aria-label="Bids or market research">
-      <button type="button" role="tab" data-brief-tab="bids" aria-selected="${params.tab !== "research"}">Bids</button>
+      <button type="button" role="tab" data-brief-tab="bids" aria-selected="${!params.tab}">Bids</button>
       <button type="button" role="tab" data-brief-tab="research" aria-selected="${params.tab === "research"}">${RESEARCH_TAB} <span class="tabular">${num(research.total)}</span></button>
+      <button type="button" role="tab" data-brief-tab="rejected" aria-selected="${params.tab === "rejected"}">${REJECTED_TAB} <span class="tabular">${num(rejected.total)}</span></button>
     </div>
-    <div id="brief-bids" ${params.tab === "research" ? "hidden" : ""}>
+    <div id="brief-bids" ${params.tab ? "hidden" : ""}>
     <div class="grid-2">
       <div>
         <div class="section-head"><h2>Top picks</h2><a class="small" href="#/opportunities?bucket=interested">All interested →</a></div>
@@ -197,16 +200,34 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
             ${due(o.response_deadline)}
           </a>`) : html`<div style="padding:16px">${empty("No market research waiting.", "Sources sought, RFIs, presolicitations, special notices, and white-paper calls land here.")}</div>`}
       </div>
+    </div>
+    <div id="brief-rejected" ${params.tab === "rejected" ? "" : "hidden"}>
+      <div class="section-head">
+        <h2>${REJECTED_TAB}</h2>
+        <a class="small" href="#/opportunities?tab=rejected">All ${num(rejected.total)} →</a>
+      </div>
+      <p class="small muted" style="margin-top:0">Notices you rejected, with the reason and what you wrote. They stay here. The scorer's automatic drops are a different list.</p>
+      <div class="card flush list">
+        ${rejected.items.length ? rejected.items.map((o) => html`
+          <a class="list-item" href="#/opp/${encodeURIComponent(o.notice_id)}">
+            ${scoreRing(o.rejection_score != null ? o.rejection_score : o.score, { size: "sm", bucket: o.bucket })}
+            <div class="grow"><div class="t">${o.title}</div>
+              <div class="s">${labelBadge(o.rejection_reason)} ${captureBadge(o.pursuit)} <span class="badge">${o.rejection_notice_type || o.type || "Notice"}</span></div>
+              ${o.rejection_note ? html`<div class="s">${o.rejection_note}</div>` : ""}</div>
+            ${due(o.response_deadline)}
+          </a>`) : html`<div style="padding:16px">${empty("You have not rejected anything.", "Reject a notice and say why. Not interested, no-bid, lost, and not useful all stay on this list.")}</div>`}
+      </div>
     </div>`);
 
   function showBriefTab(name) {
     const researchOn = name === "research";
-    el.querySelector("#brief-bids").hidden = researchOn;
+    el.querySelector("#brief-bids").hidden = name !== "bids";
     el.querySelector("#brief-research").hidden = !researchOn;
+    el.querySelector("#brief-rejected").hidden = name !== "rejected";
     el.querySelectorAll("[data-brief-tab]").forEach((b) => {
       b.setAttribute("aria-selected", String(b.dataset.briefTab === name));
     });
-    const hash = researchOn ? "#/brief?tab=research" : "#/brief";
+    const hash = name === "bids" ? "#/brief" : `#/brief?tab=${name}`;
     if (location.hash !== hash) history.replaceState(null, "", hash);
   }
   el.querySelector(".tabs").addEventListener("click", (e) => {

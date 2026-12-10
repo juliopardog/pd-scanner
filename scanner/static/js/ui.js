@@ -92,8 +92,16 @@ export const TRACKS = {
 };
 export const trackName = (t) => TRACKS[t] || (t ? t.replace(/_/g, " ") : "—");
 export const LABELS = {
-  interested: "Interested", bid: "Bid", won: "Won", lost: "Lost", no_bid: "No-bid", not_interested: "Not interested",
+  interested: "Interested", bid: "Bid", won: "Won", lost: "Lost", no_bid: "No-bid",
+  not_interested: "Not interested", not_useful: "Not useful",
 };
+/** Julio's own rejections. Not useful sits with the older pass labels. */
+export const REJECT_REASONS = [
+  ["not_interested", "Not interested"],
+  ["no_bid", "No-bid"],
+  ["lost", "Lost"],
+  ["not_useful", "Not useful"],
+];
 export const REJECT = {
   set_aside: "set-aside not targeted", inactive: "notice inactive/archived", notice_type: "notice type not targeted",
   cancelled: "cancelled", deadline_passed: "deadline passed", deadline_too_close: "deadline too close to bid",

@@ -37,8 +37,11 @@ from .db import (
     annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_aliases,
     notice_documents, notification_failures, notifications,
     opportunities, opportunity_versions, proposal_reviews, proposals, runs, score_history,
-    scores, user_visits, utcnow, notice_watch, watch_events,
+    rejections, scores, user_visits, utcnow, notice_watch, watch_events,
 )
+
+# Julio's pass. Distinct from scores.rejected_by, which is the scorer's automatic drop.
+MANUAL_REJECTIONS = ("not_interested", "no_bid", "lost", "not_useful")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 # Windows' registry can map .js to text/plain, which breaks ES modules.
@@ -729,15 +732,28 @@ def list_opportunities(
     sort: Literal["score", "deadline", "posted", "updated", "jev"] = "score",
     labels: Optional[list[str]] = Query(default=None, description="latest feedback label, e.g. bid"),
     exclude_labels: Optional[list[str]] = Query(default=None, description="hide notices whose latest label is one of these, e.g. no_bid"),
+    rejected: bool = Query(default=False, description="Julio's manual rejections only (every one, including closed)"),
     limit: int = Query(default=50, le=500),
     offset: int = 0,
 ) -> dict:
     pid = _profile_id(profile)
+    # A manual rejection stays listed after the score drops and after the deadline.
+    if rejected:
+        bucket = ["interested", "maybe", "not_useful"]
+        open_only = False
+        pursuit = None
     buckets = bucket or ["interested", "maybe"]
     latest, fbl = _latest_label(pid)
+    latest_rej = (select(rejections.c.notice_id, func.max(rejections.c.id).label("rid"))
+                  .where(rejections.c.profile_id == pid).group_by(rejections.c.notice_id).subquery("latest_rej"))
+    rej = rejections.alias("rej")
     cols = (SUMMARY_COLS + EXTRA_COLS
             + [fbl.c.label.label("label"), fbl.c.created_at.label("label_at"),
                fbl.c.author.label("label_author")]
+            + [rej.c.reason.label("rejection_reason"), rej.c.note.label("rejection_note"),
+               rej.c.author.label("rejection_author"), rej.c.created_at.label("rejection_at"),
+               rej.c.notice_type.label("rejection_notice_type"), rej.c.score.label("rejection_score"),
+               rej.c.profile_hash.label("rejection_profile_hash")]
             + _annotation_cols()
             + [jev_assessments.c.fit.label("jev_fit"), jev_assessments.c.flooring_main.label("jev_flooring_main"),
                jev_assessments.c.it_remote.label("jev_it_remote"), jev_assessments.c.line.label("jev_line")]
@@ -747,7 +763,9 @@ def list_opportunities(
         conds.append(scores.c.track == track)
     if lane:
         conds.append(scores.c.lane.in_(lane))
-    if pursuit == "bid":
+    if rejected:
+        conds.append(fbl.c.label.in_(MANUAL_REJECTIONS))
+    elif pursuit == "bid":
         # Early hard filters (untargeted set-aside, inactive, unsupported type,
         # awarded) return before a pursuit is chosen. Those rows stay on the
         # Bids list so Include not useful and a solicitation search still show
@@ -781,6 +799,8 @@ def list_opportunities(
     joined = (scores.join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
               .outerjoin(latest, latest.c.notice_id == scores.c.notice_id)
               .outerjoin(fbl, fbl.c.id == latest.c.fid)
+              .outerjoin(latest_rej, latest_rej.c.notice_id == scores.c.notice_id)
+              .outerjoin(rej, rej.c.id == latest_rej.c.rid)
               .outerjoin(jev_assessments, jev_assessments.c.notice_id == scores.c.notice_id))
     dl = opportunities.c.response_deadline
     order = {
@@ -1130,7 +1150,7 @@ def get_documents(notice_id: str, include_text: bool = True,
 
 class FeedbackIn(BaseModel):
     profile_id: Optional[str] = None
-    label: Literal["interested", "not_interested", "bid", "no_bid", "won", "lost"]
+    label: Literal["interested", "not_interested", "bid", "no_bid", "won", "lost", "not_useful"]
     note: Optional[str] = Field(default=None, max_length=4000)
 
 
@@ -1141,6 +1161,17 @@ def add_feedback(notice_id: str, body: FeedbackIn, who: str = Depends(caller)) -
     with engine.begin() as conn:
         conn.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid,
                                              label=body.label, note=body.note, author=who))
+        if body.label in MANUAL_REJECTIONS:
+            opp = conn.execute(select(opportunities.c.type)
+                               .where(opportunities.c.notice_id == notice_id)).first()
+            sc = conn.execute(select(scores.c.score, scores.c.pursuit)
+                              .where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
+            from .scoring import profile_hash
+            conn.execute(insert(rejections).values(
+                notice_id=notice_id, profile_id=pid, reason=body.label, note=body.note, author=who,
+                notice_type=opp.type if opp else None,
+                score=sc.score if sc else None, pursuit=sc.pursuit if sc else None,
+                profile_hash=profile_hash(load_profiles()[pid])))
     return {"ok": True}
 
 

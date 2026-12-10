@@ -10,7 +10,7 @@ from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from .db import (
-    annotations, document_checks, engine, feedback, jev_assessments, notice_aliases,
+    annotations, document_checks, engine, feedback, jev_assessments, notice_aliases, rejections,
     notice_documents, notification_failures, notifications, opportunities,
     opportunity_versions, score_history, scores, utcnow,
 )
@@ -91,7 +91,7 @@ def _move_pk(conn, table, dup_id: str, canonical_id: str) -> None:
 
 
 def _repoint(conn, dup_id: str, canonical_id: str) -> None:
-    for table in (feedback, annotations, notification_failures, opportunity_versions, score_history):
+    for table in (feedback, rejections, annotations, notification_failures, opportunity_versions, score_history):
         conn.execute(update(table).where(table.c.notice_id == dup_id).values(notice_id=canonical_id))
     _move_scores(conn, dup_id, canonical_id)
     _move_unique(conn, notifications, dup_id, canonical_id,
