@@ -43,13 +43,25 @@ class DecisionIn(BaseModel):
 class StatusIn(BaseModel):
     status: Literal["bid", "no_bid", "research", "interested", "not_interested", "won", "lost", "not_useful"]
     note: Optional[str] = Field(default=None, max_length=4000)
-    julio_said: Optional[str] = Field(default=None, max_length=1000)   # bots: what Julio told you
+    approval: Optional[str] = Field(default=None, max_length=200)       # bots: Julio's one-time code
+    julio_said: Optional[str] = Field(default=None, max_length=1000)   # bots: what Julio told you (context)
+
+
+class ApprovalIn(BaseModel):
+    label: Literal["bid", "no_bid", "research", "interested", "not_interested", "won", "lost", "not_useful"]
+    ttl_minutes: Optional[int] = Field(default=None, ge=1, le=24 * 60,
+                                       description="default SCANNER_APPROVAL_TTL_MINUTES (60)")
 
 
 class SubscriptionIn(BaseModel):
     url: str = Field(max_length=2000)
     events: list[str]
     kinds: Optional[list[str]] = None
+    # Your webhook endpoint's own secret (16-256 printable ASCII, no spaces).
+    # Omit it and the scanner makes one and shows it once. Checked in
+    # subscriptions.subscribe so a refusal never echoes the value back.
+    secret: Optional[str] = None
+    send_bearer: bool = Field(default=False, description="also send Authorization: Bearer <secret> (opt-in)")
 
 
 class SubscriptionPatch(BaseModel):
@@ -146,17 +158,40 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
 
     @r.post("/opportunities/{notice_id}/status", status_code=201)
     def set_status(notice_id: str, body: StatusIn, tasks: BackgroundTasks, who=Depends(auth)) -> dict:
-        """Set the bid's real status: Julio, or a bot he told to (send his words in julio_said)."""
+        """Set the bid's real status: Julio, or a bot with his one-time approval code
+        for this notice and status (`approval`)."""
         nid = canonical(notice_id)
+        out = {"ok": True, "notice_id": nid, "status": body.status}
         try:
             if who.is_owner:
                 rec.set_status(nid, body.status, who.name, body.note)
             else:
-                rec.set_status_for_julio(nid, body.status, who.name, body.julio_said, body.note)
+                out |= rec.set_status_for_julio(nid, body.status, who.name, body.approval, body.julio_said,
+                                                body.note)
         except Exception as e:
             fail(e)
         tasks.add_task(_deliver)
-        return {"ok": True, "notice_id": nid, "status": body.status}
+        return out
+
+    @r.post("/opportunities/{notice_id}/status-approvals", status_code=201)
+    def mint_approval(notice_id: str, body: ApprovalIn, who=Depends(owner)) -> dict:
+        """Julio only: a one-time code that lets a bot set exactly this status on
+        exactly this notice, until it expires. Give the `code` to the bot."""
+        from . import approvals
+        try:
+            row = approvals.mint(canonical(notice_id), body.label, who.name, body.ttl_minutes)
+        except Exception as e:
+            fail(e)
+        row["how"] = ("Give this code to the bot. It works once, for this lead and status only, "
+                      f"until {row['expires_at']}.")
+        return row
+
+    @r.get("/opportunities/{notice_id}/status-approvals")
+    def list_approvals(notice_id: str, who=Depends(owner)) -> dict:
+        """Julio only: codes minted for this notice and who used them (codes not shown)."""
+        from . import approvals
+        nid = canonical(notice_id)
+        return {"notice_id": nid, "items": approvals.list_for(nid)}
 
     @r.get("/needs-julio")
     def needs_julio(who=Depends(auth)) -> dict:
@@ -165,9 +200,10 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
 
     @r.post("/subscriptions", status_code=201)
     def subscribe(body: SubscriptionIn, who=Depends(auth)) -> dict:
-        """Wake this bot only for these events (and fact kinds). The secret is shown once."""
+        """Wake this bot only for these events (and fact kinds). Send your endpoint's
+        own `secret`, or omit it and use the generated one (shown once)."""
         try:
-            return subs.subscribe(who.name, body.url, body.events, body.kinds)
+            return subs.subscribe(who.name, body.url, body.events, body.kinds, body.secret, body.send_bearer)
         except Exception as e:
             fail(e)
 

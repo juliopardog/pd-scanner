@@ -286,12 +286,52 @@ edit; it does **not** edit the profile. Apply it by hand in `config/profiles/*.y
 ## For the bots
 
 **Shared bid record:** bots read a one-page brief per bid, add short facts, propose
-statuses (only Julio sets them, or a bot he told to) and subscribe to the changes they care about. See
-[docs/bots.md](docs/bots.md). Per-bot tokens: `python -m scanner credentials create NAME`.
+statuses (only Julio sets them, or a bot holding his one-time approval code) and subscribe to the changes they care about. See
+[docs/bots.md](docs/bots.md).
 
-Auth is `Authorization: Bearer <token>`, with one token per bot set in `.env` under
-`SCANNER_API_TOKENS`. The token name is recorded as the author of everything the bot
-writes. Every endpoint also accepts the dashboard's session cookie. The full schema is
+**The four bots.** Each is a `role: bot` account with its own token, kept in its own
+variable on the bot box:
+
+| Bot | Token env var on the bot box | Lane |
+|---|---|---|
+| `bidsculper` | `SCANNER_API_TOKEN` | Scoping/triage: rates and comments on leads, judges fit and bid / no-bid (proposes, never finalizes) |
+| `bid-writer` | `SCANNER_API_TOKEN_BID_WRITER` | Live bids: prepares and tracks bids/proposals for leads Julio approved |
+| `board-keeper` | `SCANNER_API_TOKEN_BOARD_KEEPER` | Status logging: logs status and milestones, keeps team tracking in sync |
+| `partner-finder` | `SCANNER_API_TOKEN_TEAM` | Capture & relationships: prior awards, incumbents, teaming partners |
+
+Make each account on the scanner box (the token is printed once, stored only as a hash):
+
+```bash
+docker compose -p sam-scanner exec api python -m scanner credentials create bidsculper
+docker compose -p sam-scanner exec api python -m scanner credentials create bid-writer
+docker compose -p sam-scanner exec api python -m scanner credentials create board-keeper
+docker compose -p sam-scanner exec api python -m scanner credentials create partner-finder
+```
+
+`credentials list`, `credentials create NAME --rotate` (lost token) and
+`credentials revoke NAME` manage them. Duties per bot: [docs/BOT_INSTRUCTIONS.md](docs/BOT_INSTRUCTIONS.md#the-four-bots).
+
+**Julio's approval codes.** A bot may set a lead's status only with a one-time code
+from Julio, so a bot can't misquote him (or apply his words to the wrong lead) in a
+group chat. On a lead's page, pick the status under *Your decision* and press **Code
+for a bot**, or call `POST /opportunities/{id}/status-approvals {"label": "bid",
+"ttl_minutes": 60}` (dashboard login or an owner token; bot tokens get 403). Paste the
+code to the bot; it sends it as `approval` with the status. The code is
+`pda1.<expiry>.<nonce>.<HMAC-SHA256>` over the notice id and label: it works once,
+for that lead and status only, until it expires. Each code is a row in
+`status_approvals` (who made it, who used it, and the feedback row it produced);
+`GET /opportunities/{id}/status-approvals` lists them for Julio. Bot words alone
+(`julio_said`) no longer change a status; they are kept as context.
+Settings: `SCANNER_APPROVAL_SECRET` (signing key; blank = derived from
+`SCANNER_SESSION_SECRET`, or if that is blank too, a random key made once and kept in
+the database's `server_secrets` table) and `SCANNER_APPROVAL_TTL_MINUTES` (default 60,
+up to 1440). The two new tables (and two new nullable `bot_subscriptions` columns,
+`signing_secret` and `send_bearer`) are created on start; rebuild and restart the api
+(`docker compose -p sam-scanner up -d --build api worker`) to pick this up.
+
+Auth is `Authorization: Bearer <token>`, one token per bot: the per-bot credentials
+above (preferred), or `name:token` pairs in `.env` under `SCANNER_API_TOKENS`. The
+token name is recorded as the author of everything the bot writes. Every endpoint also accepts the dashboard's session cookie. The full schema is
 at `/docs` when started with `serve --docs` (or `SCANNER_PUBLIC_DOCS=1`); it is off on
 the public URL.
 
@@ -302,7 +342,7 @@ the public URL.
 | `GET /jev` | Jev test results: notices the rules rejected but Jev rates 60+ (`rescues`), matches Jev rates under 40 (`doubts`), fit vs your labels, cost |
 | `GET /opportunities/{id}/documents?max_chars=100000` | The attachments' extracted text (statement of work etc.), newest files first |
 | `POST /opportunities/{id}/annotations` `{kind, fit_score, body, data}` | Bot analysis: summary, fit assessment, risks, action items |
-| `POST /opportunities/{id}/feedback` `{label, note}` | `interested`, `not_interested`, `bid`, `no_bid`, `won`, `lost`. `interested` and `bid` keep a notice on the list: relevance, flooring, geography, capability, short-deadline and Jev filters only flag it (facts such as a passed deadline or an ineligible set-aside still reject) |
+| `POST /opportunities/{id}/feedback` `{label, note}` (bots also send `approval`) | `interested`, `not_interested`, `bid`, `no_bid`, `won`, `lost`. `interested` and `bid` keep a notice on the list: relevance, flooring, geography, capability, short-deadline and Jev filters only flag it (facts such as a passed deadline or an ineligible set-aside still reject) |
 | `GET /tuning/{profile}` | Where the labels disagree with the rules: missed good notices and false positives |
 | `POST /profiles/{profile}/proposals` `{summary, change, evidence}` | Propose a rule change, e.g. `{"tracks.cloud_it.negative_keywords.training device": 20}` |
 | `GET /stats`, `GET /profiles` | Monitoring |
@@ -314,6 +354,8 @@ the public URL.
 | `GET /opportunities?...&set_aside=SDVOSBC&due_within_days=7&sort=deadline&labels=bid` | Extra filters; each item now also carries `label`, `annotation_count` and the latest `fit_score` |
 | `GET /proposals?status=pending` / `PATCH /proposals/{id}` `{status, note}` | List proposals with the YAML edit; accept/reject is **human only** (bots get 403) |
 | `GET /bots`, `GET /settings` | Per-author activity; read-only setup (no secrets) |
+| `GET /command-center?needs_limit=25&bids_limit=25&research_limit=10` | One read-only call for a command-center page: Needs Julio (pending proposals, open questions), open bids he marked bid (soonest deadline first), newest award/competitor/partner facts and award lookups. Limits capped at 100/100/50. Writes nothing, not even the token's last-used time |
+| `POST /subscriptions` `{url, events, kinds, secret?, send_bearer?}` | Targeted webhooks for a bot (docs/bots.md). Signed with `X-Scanner-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>." + body)>` (Stripe style) and `X-Hub-Signature-256: sha256=<hex HMAC-SHA256(secret, body)>` (GitHub style; the old `sha256=` value of `X-Scanner-Signature` moved here). Verification: docs/bots.md. `secret` = the endpoint's own (else one is generated and shown once; never listed). `send_bearer` (default off) also sends `Authorization: Bearer <secret>` |
 
 History is kept from now on: `opportunity_versions` stores a notice's content before
 each amendment, and `score_history` records every score/bucket change. Older amendments
@@ -324,7 +366,8 @@ This keeps a bad bot from silently hiding opportunities.
 
 **Webhook:** each new or updated `interested`/`maybe` match is POSTed as JSON
 (`event`, `score`, `reasons`, `sam_link`, `api_link`, …). To verify it came from the
-scanner:
+scanner (this main webhook keeps the plain `sha256=<hex>` format; bot subscriptions
+use `t=…,v1=…`, see docs/bots.md):
 
 ```python
 expected = "sha256=" + hmac.new(SECRET, raw_body, hashlib.sha256).hexdigest()
@@ -335,7 +378,9 @@ A suggested loop for the bots: on each webhook, read `/opportunities/{id}`, post
 `fit_assessment` annotation, and once a week read `/tuning` and post proposals.
 
 **`newtab.backlog`.** After each SAM scan and each successful GPR check, the scanner looks
-at open leads that still have no `fit_assessment` from `grok-analyst`. A lead is
+at open leads that still have no `fit_assessment` from the analyst bot
+(`SCANNER_ANALYST_BOTS`, default `bidsculper,grok-analyst`: notes under the old
+name still count). A lead is
 open when it is active, its deadline has not passed, and Julio has not rejected
 it (`not_interested`, `no_bid`, `lost`, `not_useful`) or marked it won. That
 includes `interested` / `maybe` matches and anything he labeled `interested` or

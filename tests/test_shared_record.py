@@ -7,15 +7,17 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import insert, inspect, select, text
+from sqlalchemy import func, insert, inspect, select, text
 
-from conftest import BOT_TOKEN, OWNER_TOKEN
+from conftest import BOT_TOKEN, OWNER_TOKEN, TEST_PASSWORD
 from scanner import api as api_mod
 from scanner import credentials, ingest, scoring, subscriptions
 from scanner.config import load_profiles
 from scanner.db import (
-    api_credentials, award_lookups, bid_briefs, bid_facts, engine, feedback, init_db, metadata, status_proposals,
+    api_credentials, award_lookups, bid_briefs, bid_facts, engine, feedback, init_db, metadata, opportunities, scores,
+    status_proposals,
 )
+from scanner.db import status_approvals as status_approvals_t
 
 ORIGIN = "https://testserver"
 BOT = {"Authorization": f"Bearer {BOT_TOKEN}"}          # env token "grok-test", role bot
@@ -254,7 +256,7 @@ def test_subscriptions_wake_only_the_bots_that_care(client, monkeypatch):
     client.post("/opportunities/n1/facts", headers=BOT, json={"kind": "award_history", "summary": "2 awards."})
     assert [u for u, _, _ in sent] == ["https://partner.example/hook"]
     url, body, headers = sent[0]
-    assert headers["X-Scanner-Signature"] == "sha256=" + hmac.new(sub["secret"].encode(), body, hashlib.sha256).hexdigest()
+    check_signatures(headers, body, sub["secret"])
     payload = json.loads(body)
     assert payload["event"] == "fact.added" and payload["kind"] == "award_history" and payload["notice_id"] == "n1"
     assert payload["brief_url"].endswith("/opportunities/n1/brief")
@@ -283,7 +285,7 @@ def test_failed_delivery_is_retried_by_the_worker(client, monkeypatch):
 
 def test_init_db_adds_the_new_tables_to_an_existing_database():
     new = ("api_credentials", "bid_facts", "status_proposals", "bid_briefs", "bot_subscriptions",
-           "bot_events", "bot_deliveries", "market_awards", "import_log")
+           "bot_events", "bot_deliveries", "market_awards", "import_log", "status_approvals", "server_secrets")
     with engine.begin() as conn:
         for t in new:
             conn.execute(text(f"DROP TABLE {t}"))
@@ -294,23 +296,51 @@ def test_init_db_adds_the_new_tables_to_an_existing_database():
 
 # ------------------------------------------------- bots on Julio's say-so ---
 
-def test_bot_sets_status_only_when_julio_told_it(client):
-    seed(notice("n1"), notice("n2"))
-    for blank in ({}, {"julio_said": ""}, {"julio_said": "  "}):
-        r = client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "bid", **blank})
-        assert r.status_code == 403 and "julio_said" in r.json()["detail"]
-    r = client.post("/opportunities/n1/feedback", headers=BOT,
-                    json={"label": "bid", "julio_said": "mark the Atlanta flooring one bid"})
-    assert r.status_code == 201
-    r = client.post("/opportunities/n2/status", headers=BOT,
-                    json={"status": "no_bid", "julio_said": "no-bid n2, too far", "note": "300 mi"})
-    assert r.status_code == 201
+def approval(client, nid, label, headers=OWNER, **kw):
+    return client.post(f"/opportunities/{nid}/status-approvals", headers=headers, json={"label": label, **kw})
+
+
+def code(client, nid, label, **kw):
+    r = approval(client, nid, label, **kw)
+    assert r.status_code == 201, r.text
+    return r.json()["code"]
+
+
+def lead_rows():
+    """Everything a status change could touch on a lead, to show nothing is removed."""
     with engine.connect() as conn:
-        rows = conn.execute(select(feedback.c.notice_id, feedback.c.label, feedback.c.author,
+        return {t.name: conn.execute(select(func.count()).select_from(t)).scalar()
+                for t in (opportunities, scores, bid_facts, status_proposals)}
+
+
+def test_bot_sets_status_only_with_julios_approval_code(client):
+    seed(notice("n1"), notice("n2"))
+    # Julio's words alone no longer set anything (old unverified path).
+    for body in ({}, {"julio_said": "mark the Atlanta flooring one bid"}, {"approval": "  "}):
+        r = client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "bid", **body})
+        assert r.status_code == 403 and "approval" in r.json()["detail"]
+        assert client.post("/opportunities/n1/status", headers=BOT,
+                           json={"status": "bid", **body}).status_code == 403
+    with engine.connect() as conn:
+        assert conn.execute(select(feedback)).all() == []
+    c1 = code(client, "n1", "bid")
+    assert c1.startswith("pda1.") and len(c1) < 100
+    r = client.post("/opportunities/n1/feedback", headers=BOT,
+                    json={"label": "bid", "approval": c1, "julio_said": "mark the Atlanta flooring one bid"})
+    assert r.status_code == 201 and r.json()["approved_by"] == "julio"
+    r = client.post("/opportunities/n2/status", headers=BOT,
+                    json={"status": "no_bid", "approval": code(client, "n2", "no_bid"), "note": "300 mi"})
+    assert r.status_code == 201 and r.json()["status"] == "no_bid"
+    with engine.connect() as conn:
+        rows = conn.execute(select(feedback.c.id, feedback.c.notice_id, feedback.c.label, feedback.c.author,
                                    feedback.c.on_behalf_of, feedback.c.note).order_by(feedback.c.id)).all()
+        used = conn.execute(select(status_approvals_t).order_by(status_approvals_t.c.id)).all()
     assert [(r.notice_id, r.label, r.author, r.on_behalf_of) for r in rows] == \
         [("n1", "bid", "grok-test", "julio"), ("n2", "no_bid", "grok-test", "julio")]
-    assert rows[1].note == 'Julio said: "no-bid n2, too far" | 300 mi'
+    assert rows[0].note == f'Approved by julio (approval #{used[0].id}) | Julio said: "mark the Atlanta flooring one bid"'
+    assert rows[1].note == f"Approved by julio (approval #{used[1].id}) | 300 mi"
+    # Traceable: each code records who used it and the status row it made.
+    assert [(u.used_by, u.feedback_id) for u in used] == [("grok-test", rows[0].id), ("grok-test", rows[1].id)]
     # It counts as Julio's answer: off the New inbox, onto Pursuing, and the brief's status.
     new = client.get("/opportunities", headers=OWNER, params={"mine": "true", "unanswered": "true"}).json()
     assert not {o["notice_id"] for o in new["items"]} & {"n1", "n2"}
@@ -318,16 +348,304 @@ def test_bot_sets_status_only_when_julio_told_it(client):
                           params={"mine": "true", "labels": ["bid"], "open_only": "false"}).json()
     assert {o["notice_id"] for o in pursuing["items"]} == {"n1"}
     st = client.get("/opportunities/n1/brief", headers=BOT).json()["status"]
-    assert st["status"] == "bid" and st["by"] == "grok-test" and "Atlanta" in st["note"]
+    assert st["status"] == "bid" and st["by"] == "grok-test" and "Approved by julio" in st["note"]
+    listed = client.get("/opportunities/n1/status-approvals", headers=OWNER).json()["items"]
+    assert listed[0]["used_by"] == "grok-test" and "code" not in listed[0] and "nonce" not in listed[0]
+    assert client.get("/opportunities/n1/status-approvals", headers=BOT).status_code == 403
+
+
+def test_only_julio_can_mint_an_approval_code(client):
+    seed(notice("n1"))
+    for h in (BOT, bot("bidsculper")):
+        r = approval(client, "n1", "bid", headers=h)
+        assert r.status_code == 403
+    assert approval(client, "n1", "bid", headers=bot_owner()).status_code == 201     # an owner token
+    with TestClient(api_mod.app, base_url=ORIGIN) as human:                             # his dashboard login
+        assert human.post("/auth/login", json={"password": TEST_PASSWORD},
+                          headers={"Origin": ORIGIN}).status_code == 200
+        r = human.post("/opportunities/n1/status-approvals", json={"label": "research"}, headers={"Origin": ORIGIN})
+        assert r.status_code == 201 and r.json()["minted_by"] == "julio" and r.json()["label"] == "research"
+    assert approval(client, "nope", "bid").status_code == 404
+    assert approval(client, "n1", "delete").status_code == 422
+    assert approval(client, "n1", "bid", ttl_minutes=0).status_code == 422
+    r = approval(client, "n1", "bid")
+    exp = datetime.fromisoformat(r.json()["expires_at"])
+    assert timedelta(minutes=59) < exp - datetime.now(timezone.utc) <= timedelta(minutes=60)
+
+
+def bot_owner():
+    return {"Authorization": f"Bearer {credentials.create('julio-phone', role='owner')}"}
+
+
+def _send(client, nid, label, c):
+    return client.post(f"/opportunities/{nid}/feedback", headers=BOT, json={"label": label, "approval": c})
+
+
+def test_approval_code_must_match_the_lead_and_label(client):
+    seed(notice("n1"), notice("n2"))
+    c = code(client, "n1", "bid")
+    r = _send(client, "n2", "bid", c)                       # another lead
+    assert r.status_code == 403 and "'bid' on n1" in r.json()["detail"]
+    r = _send(client, "n1", "no_bid", c)                    # another status
+    assert r.status_code == 403 and "'bid' on n1, not 'no_bid'" in r.json()["detail"]
+    assert _send(client, "n1", "bid", c).status_code == 201     # still unused, so it works here
+
+
+def test_tampered_forged_or_garbled_codes_are_refused(client):
+    seed(notice("n1"))
+    c = code(client, "n1", "bid")
+    pre, exp, nonce, sig = c.split(".")
+    flip = sig[:-2] + ("A" if sig[-2] != "A" else "B") + sig[-1]
+    later = str(int(exp) + 86400)
+    for bad in (f"{pre}.{exp}.{nonce}.{flip}",                       # signature changed
+                f"{pre}.{later}.{nonce}.{sig}",                      # expiry pushed out
+                f"{pre}.{exp}.{nonce}x.{sig}",                       # nonce changed
+                "pda1.9999999999.madeup.c2lnbmF0dXJl",               # invented by a bot
+                "julio said bid", "pda1.x.y.z", c + ".extra"):
+        r = _send(client, "n1", "bid", bad)
+        assert r.status_code == 403, bad
+    with engine.connect() as conn:
+        assert conn.execute(select(feedback)).all() == []
+    assert _send(client, "n1", "bid", c).status_code == 201
+
+
+def test_expired_code_is_refused(client, monkeypatch):
+    seed(notice("n1"))
+    from scanner import approvals
+    row = approvals.mint("n1", "bid", "julio", ttl_minutes=30, now=datetime.now(timezone.utc) - timedelta(minutes=31))
+    r = _send(client, "n1", "bid", row["code"])
+    assert r.status_code == 403 and "expired" in r.json()["detail"]
+    fresh = approvals.mint("n1", "bid", "julio", ttl_minutes=30, now=datetime.now(timezone.utc) - timedelta(minutes=29))
+    assert _send(client, "n1", "bid", fresh["code"]).status_code == 201
+
+
+def test_a_code_works_once(client):
+    seed(notice("n1"))
+    c = code(client, "n1", "bid")
+    assert _send(client, "n1", "bid", c).status_code == 201
+    r = _send(client, "n1", "bid", c)
+    assert r.status_code == 409 and "already used" in r.json()["detail"]
+    r = client.post("/opportunities/n1/status", headers=bot("bid-writer"), json={"status": "bid", "approval": c})
+    assert r.status_code == 409                                   # nor by another bot
+    with engine.connect() as conn:
+        assert len(conn.execute(select(feedback)).all()) == 1
+
+
+def test_approval_codes_never_remove_or_archive_leads(client):
+    seed(notice("n1"), notice("n2"))
+    client.post("/opportunities/n1/facts", headers=BOT, json={"kind": "scope", "summary": "LVT, two floors."})
+    client.post("/opportunities/n1/status-proposals", headers=BOT,
+                json={"status": "no_bid", "reason": "Site visit already passed last week."})
+    before = lead_rows()
+    with engine.connect() as conn:
+        opps_before = conn.execute(select(opportunities.c.notice_id, opportunities.c.active)).all()
+    for label in ("not_interested", "no_bid", "lost", "not_useful"):
+        assert _send(client, "n1", label, code(client, "n1", label)).status_code == 201
+    _send(client, "n1", "bid", "forged.code")
+    assert lead_rows() == before
+    with engine.connect() as conn:
+        assert conn.execute(select(opportunities.c.notice_id, opportunities.c.active)).all() == opps_before
+        assert conn.execute(select(func.count()).select_from(feedback)).scalar() == 4   # only added
+
+
+def test_approval_secret_falls_back_to_a_stored_random_key(monkeypatch):
+    from scanner import approvals
+    from scanner.config import settings
+    monkeypatch.setattr(settings, "approval_secret", "explicit")
+    assert approvals.secret() == b"explicit"
+    monkeypatch.setattr(settings, "approval_secret", "")
+    derived = approvals.secret()
+    assert derived not in (b"", settings.session_secret.encode())      # derived, domain-separated
+    monkeypatch.setattr(settings, "session_secret", "")
+    first = approvals.secret()
+    assert first == approvals.secret() and first != derived and len(first) >= 48   # made once, kept
 
 
 def test_told_no_bid_on_it_still_needs_award_history(client):
     seed(notice("g1", **IT))
-    body = {"label": "no_bid", "julio_said": "no-bid the cloud licenses"}
+    body = {"label": "no_bid", "approval": code(client, "g1", "no_bid"), "julio_said": "no-bid the cloud licenses"}
     r = client.post("/opportunities/g1/feedback", headers=BOT, json=body)
     assert r.status_code == 422 and "award_history" in r.json()["detail"]
     client.post("/opportunities/g1/facts", headers=BOT,
                 json={"kind": "award_history", "summary": "Last 3 awards went to the OEM's partners."})
+    # The refusal did not use up the code.
     assert client.post("/opportunities/g1/feedback", headers=BOT, json=body).status_code == 201
     assert client.post("/opportunities/g1/feedback", headers=BOT,
-                       json={"label": "bid", "julio_said": "actually bid it"}).status_code == 201
+                       json={"label": "bid", "approval": code(client, "g1", "bid"),
+                             "julio_said": "actually bid it"}).status_code == 201
+
+
+# ------------------------------------------- subscriptions: secrets/headers ---
+
+def _hook(monkeypatch):
+    sent = []
+    monkeypatch.setattr(subscriptions, "_post",
+                        lambda url, body, headers: (sent.append((url, body, headers)) or (True, "HTTP 204")))
+    return sent
+
+
+def _sig(secret, body):
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+
+
+def check_signatures(headers, body, secret, now=None):
+    """Verify both headers exactly, the way a receiver would."""
+    import time
+    assert headers["X-Hub-Signature-256"] == _sig(secret, body)               # GitHub style
+    parts = dict(p.split("=", 1) for p in headers["X-Scanner-Signature"].split(","))
+    assert set(parts) == {"t", "v1"} and parts["t"].isdigit()                  # Stripe style
+    t = int(parts["t"])
+    want = hmac.new(secret.encode(), f"{t}.".encode() + body, hashlib.sha256).hexdigest()
+    assert hmac.compare_digest(parts["v1"], want)
+    assert headers["X-Scanner-Signature"] == f"t={t},v1={want}"
+    assert abs(t - (now if now is not None else time.time())) <= 5
+    return t
+
+
+OWN_SECRET = "grok-bot-endpoint-secret-0123456789"
+
+
+def test_subscription_uses_the_bots_own_secret_and_both_signature_headers(client, monkeypatch):
+    sent = _hook(monkeypatch)
+    seed(notice("n1"))
+    pf = bot("partner-finder")
+    r = client.post("/subscriptions", headers=pf, json={
+        "url": "https://api2.cursor.sh/automations/webhook/abc", "events": ["fact.added"], "secret": OWN_SECRET})
+    assert r.status_code == 201
+    out = r.json()
+    assert "secret" not in out and out["secret_source"] == "yours" and out["send_bearer"] is False
+    assert OWN_SECRET not in r.text
+    client.post("/opportunities/n1/facts", headers=BOT, json={"kind": "scope", "summary": "LVP, two floors."})
+    assert len(sent) == 1
+    _, body, headers = sent[0]
+    check_signatures(headers, body, OWN_SECRET)
+    assert "Authorization" not in headers                       # bearer is opt-in
+    listed = client.get("/subscriptions", headers=pf)
+    assert OWN_SECRET not in listed.text
+    assert not {"secret", "signing_secret"} & set(listed.json()["items"][0])
+    assert OWN_SECRET not in client.get("/subscriptions", headers=OWNER).text
+
+
+def test_generated_secret_when_omitted_and_opt_in_bearer(client, monkeypatch):
+    sent = _hook(monkeypatch)
+    seed(notice("n1"))
+    gen = client.post("/subscriptions", headers=bot("bid-writer"), json={
+        "url": "https://writer.example/hook", "events": ["fact.added"]}).json()
+    assert gen["secret_source"] == "generated" and len(gen["secret"]) >= 32
+    client.post("/subscriptions", headers=bot("board-keeper"), json={
+        "url": "https://bk.example/hook", "events": ["fact.added"], "secret": OWN_SECRET, "send_bearer": True})
+    client.post("/opportunities/n1/facts", headers=BOT, json={"kind": "risk", "summary": "Weekend work."})
+    by_url = {u: (b, h) for u, b, h in sent}
+    b, h = by_url["https://writer.example/hook"]
+    check_signatures(h, b, gen["secret"])
+    assert "Authorization" not in h
+    b, h = by_url["https://bk.example/hook"]
+    check_signatures(h, b, OWN_SECRET)
+    assert h["Authorization"] == f"Bearer {OWN_SECRET}"
+
+
+def test_delivery_headers_with_a_fixed_timestamp():
+    body, secret = b'{"event":"fact.added","notice_id":"n1"}', "whsec-test-0123456789"
+    h = subscriptions.delivery_headers(secret, body, "fact.added", now=1765500000)
+    v1 = hmac.new(secret.encode(), b"1765500000." + body, hashlib.sha256).hexdigest()
+    assert h["X-Scanner-Signature"] == f"t=1765500000,v1={v1}"
+    assert h["X-Hub-Signature-256"] == _sig(secret, body)
+    assert h["X-Scanner-Signature"].split("v1=")[1] != h["X-Hub-Signature-256"].removeprefix("sha256=")
+    assert h["X-Scanner-Event"] == "fact.added" and "Authorization" not in h
+    check_signatures(h, body, secret, now=1765500000)
+    # A different time signs differently (the timestamp is covered by v1).
+    assert subscriptions.delivery_headers(secret, body, "fact.added", now=1765500001)["X-Scanner-Signature"] \
+        != h["X-Scanner-Signature"]
+    assert subscriptions.delivery_headers(secret, body, "x", send_bearer=True, now=1)["Authorization"] == \
+        f"Bearer {secret}"
+
+
+@pytest.mark.parametrize("bad", ["", "short-secret", "x" * 257, " padded-secret-value-1234 ",
+                                 "has a space in it 1234567", "naïve-secret-1234567890"])
+def test_bad_own_secrets_are_refused_without_echoing_them(client, bad):
+    r = client.post("/subscriptions", headers=BOT, json={
+        "url": "https://x.example/hook", "events": ["fact.added"], "secret": bad})
+    assert r.status_code == 422
+    assert bad.strip() == "" or bad.strip() not in r.text
+
+
+def test_existing_subscriptions_table_gets_the_new_columns_and_old_rows_still_sign(monkeypatch):
+    sent = _hook(monkeypatch)
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE bot_subscriptions"))
+        conn.execute(text("CREATE TABLE bot_subscriptions (id INTEGER PRIMARY KEY, bot VARCHAR(64), url TEXT, "
+                          "secret VARCHAR(64), events JSON, kinds JSON, active BOOLEAN, created_at TIMESTAMP)"))
+        conn.execute(text("INSERT INTO bot_subscriptions (id, bot, url, secret, events, active) VALUES "
+                          "(1, 'old-bot', 'https://old.example/hook', 'old-generated-secret', "
+                          "'[\"fact.added\"]', TRUE)"))
+    init_db()
+    with engine.connect() as conn:
+        cols = {c["name"] for c in inspect(conn).get_columns("bot_subscriptions")}
+        assert {"signing_secret", "send_bearer", "secret"} <= cols
+        assert conn.execute(text("SELECT bot, secret FROM bot_subscriptions")).all() == \
+            [("old-bot", "old-generated-secret")]          # existing row untouched
+    seed(notice("n1"))
+    with TestClient(api_mod.app, base_url=ORIGIN) as c:
+        c.post("/opportunities/n1/facts", headers=BOT, json={"kind": "scope", "summary": "LVP."})
+    _, body, h = sent[0]
+    check_signatures(h, body, "old-generated-secret")
+    assert "Authorization" not in h
+
+
+# --------------------------------------------------------- command center ---
+
+def all_rows():
+    with engine.connect() as conn:
+        return {t.name: conn.execute(select(func.count()).select_from(t)).scalar()
+                for t in metadata.sorted_tables}
+
+
+def test_command_center_is_one_read_only_call(client):
+    seed(notice("b1", response_deadline=NOW + timedelta(days=9)),
+         notice("b2", response_deadline=NOW + timedelta(days=3)),
+         notice("past", response_deadline=NOW - timedelta(days=2)),
+         notice("q1"), notice("g1", **IT))
+    for nid in ("b1", "b2", "past"):
+        assert client.post(f"/opportunities/{nid}/status", headers=OWNER, json={"status": "bid"}).status_code == 201
+    client.post("/opportunities/q1/status-proposals", headers=BOT,
+                json={"status": "research", "reason": "Need the wage determination first."})
+    client.post("/opportunities/q1/facts", headers=BOT,
+                json={"kind": "question_for_julio", "summary": "Bond needed?"})
+    client.post("/opportunities/g1/facts", headers=BOT,
+                json={"kind": "award_history", "summary": "3 prior awards to small resellers, $18K-$40K."})
+    client.post("/opportunities/g1/facts", headers=BOT, json={"kind": "scope", "summary": "12 licenses."})
+    with engine.begin() as conn:
+        conn.execute(insert(award_lookups).values(notice_id="b1", notice_version=1,
+                                                  result={"similar": {"count": 4, "sdvosb_count": 1}},
+                                                  fetched_at=NOW))
+    token = credentials.create("board-keeper")
+    h = {"Authorization": f"Bearer {token}"}
+    before = all_rows()
+    r = client.get("/command-center", headers=h)
+    assert r.status_code == 200
+    d = r.json()
+    assert set(d) == {"profile", "generated_at", "needs_julio", "active_bids", "research"}
+    assert d["needs_julio"]["counts"] == {"proposals": 1, "questions": 1, "bids": 1}
+    assert d["needs_julio"]["items"][0]["notice_id"] == "q1"
+    assert [b["notice_id"] for b in d["active_bids"]["items"]] == ["b2", "b1"]   # open only, soonest first
+    assert d["active_bids"]["items"][0]["label"] == "bid" and d["active_bids"]["items"][0]["response_deadline"]
+    facts = d["research"]["facts"]
+    assert [f["kind"] for f in facts] == ["award_history"] and facts[0]["title"] == IT["title"]
+    looks = d["research"]["award_lookups"]
+    assert looks[0]["notice_id"] == "b1" and looks[0]["similar_count"] == 4
+    # Strictly read-only: no row added or removed anywhere, and the credential's
+    # last-used time is not even touched.
+    assert all_rows() == before
+    with engine.connect() as conn:
+        assert conn.execute(select(api_credentials.c.last_used_at)
+                            .where(api_credentials.c.name == "board-keeper")).scalar() is None
+    assert client.get("/command-center", headers=OWNER).status_code == 200
+    one = client.get("/command-center", headers=BOT, params={"bids_limit": 1, "needs_limit": 1}).json()
+    assert len(one["active_bids"]["items"]) == 1 and one["active_bids"]["total"] == 2
+
+
+def test_command_center_needs_auth_and_caps_limits(client):
+    assert client.get("/command-center").status_code == 401
+    assert client.get("/command-center", headers={"Authorization": "Bearer nope"}).status_code == 401
+    for p in ({"bids_limit": 101}, {"needs_limit": 0}, {"research_limit": 51}):
+        assert client.get("/command-center", headers=BOT, params=p).status_code == 422

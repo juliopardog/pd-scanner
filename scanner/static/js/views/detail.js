@@ -418,7 +418,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
             <div class="stack">${list.slice().reverse().map((a) => html`<div class="fit">
               <div class="label">${noteLabel(a, { when: true })}</div>
               <div class="desc" style="max-height:none">${noteBody(a)}</div></div>`)}</div>`)
-            : empty("No bot notes yet.", "grok-analyst and grok-scout post fit assessments here after a webhook alert.")}
+            : empty("No bot notes yet.", "bidsculper posts fit assessments here after a webhook alert; bid-writer, board-keeper and partner-finder add theirs as they work the bid.")}
         </section>
 
         <section class="card"><div class="section-head"><h2>Alerts sent</h2></div>
@@ -439,6 +439,13 @@ export async function render(el, { arg, ctx, isCurrent }) {
           <div class="field" style="margin-top:12px"><label class="label" for="note">Note (optional)</label>
             <textarea class="input" id="note" maxlength="4000" placeholder="Why? e.g. site visit required, teaming partner needed"></textarea></div>
           <button class="btn primary" id="save" style="width:100%;margin-top:12px" disabled>Save decision</button>
+          <button class="btn ghost sm" id="mint" style="width:100%;margin-top:8px" disabled title="A one-time code that lets a bot set this status on this lead (60 minutes)">Code for a bot</button>
+          <div id="mint-out" class="small" style="margin-top:8px" hidden>
+            <label class="label" for="mint-code">Give this to the bot. One use, this lead and status only.</label>
+            <div class="row" style="margin-top:4px;flex-wrap:nowrap"><input class="input tabular" id="mint-code" readonly style="flex:1;min-width:0">
+              <button type="button" class="btn sm" id="mint-copy">Copy</button></div>
+            <div class="muted" id="mint-exp" style="margin-top:4px"></div>
+          </div>
         </section>
 
         ${jevCard(d.jev)}
@@ -556,12 +563,32 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
   let chosen = null;
   const save = el.querySelector("#save");
+  // Julio's one-time approval code: a bot may set exactly this status, once.
+  const mint = el.querySelector("#mint"), mintOut = el.querySelector("#mint-out");
   el.querySelector(".opts").addEventListener("click", (e) => {
     const b = e.target.closest("[data-label]"); if (!b) return;
     chosen = b.dataset.label;
     el.querySelectorAll("[data-label]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
     save.disabled = false;
     save.textContent = `Save: ${LABELS[chosen]}`;
+    mint.disabled = false;
+    mint.textContent = `Code for a bot: ${LABELS[chosen]}`;
+  });
+  mint.addEventListener("click", async () => {
+    mint.disabled = true;
+    try {
+      const r = await post(`/opportunities/${encodeURIComponent(o.notice_id)}/status-approvals`, { label: chosen });
+      el.querySelector("#mint-code").value = r.code;
+      el.querySelector("#mint-exp").textContent = `${LABELS[r.label]} on this lead · expires ${fmtFull(r.expires_at)} ET`;
+      mintOut.hidden = false;
+      el.querySelector("#mint-code").select();
+    } catch (err) { toast(err.message, { error: true }); }
+    mint.disabled = false;
+  });
+  el.querySelector("#mint-copy").addEventListener("click", async () => {
+    const box = el.querySelector("#mint-code");
+    try { await navigator.clipboard.writeText(box.value); toast("Copied"); }
+    catch { box.select(); toast("Select the code and copy it", { error: true }); }
   });
   save.addEventListener("click", async () => {
     save.disabled = true;

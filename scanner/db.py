@@ -140,7 +140,7 @@ feedback = Table(
     Column("profile_id", String(64), index=True),
     Column("label", String(32)),        # interested|not_interested|bid|no_bid|won|lost
     Column("note", Text),
-    Column("author", String(64)),       # token name, e.g. "grok-analyst" or "julio"
+    Column("author", String(64)),       # token name, e.g. "bidsculper" or "julio"
     # A bot that set this on Julio's say-so: author is the bot, this is "julio",
     # and note starts with what he said. Counts as Julio's answer.
     Column("on_behalf_of", String(64)),
@@ -678,11 +678,17 @@ bot_subscriptions = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("bot", String(64), index=True),
     Column("url", Text),
-    Column("secret", String(64)),                     # signs X-Scanner-Signature
+    Column("secret", String(64)),                     # generated secrets made before signing_secret
     Column("events", JSON),
     Column("kinds", JSON, nullable=True),
     Column("active", Boolean, default=True),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+    # Added later (ensure_schema adds them to an existing table). signing_secret
+    # holds every new secret, generated or the bot's own (up to 256 chars);
+    # deliveries use it, else the older `secret`. send_bearer: also send
+    # "Authorization: Bearer <secret>" (opt-in; off by default).
+    Column("signing_secret", Text, nullable=True),
+    Column("send_bearer", Boolean, nullable=True),
 )
 
 bot_events = Table(
@@ -706,6 +712,33 @@ bot_deliveries = Table(
     Column("detail", Text, nullable=True),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
     UniqueConstraint("event_id", "subscription_id", name="uq_delivery"),
+)
+
+# Julio's one-time approval codes (scanner/approvals.py): a bot may set a status
+# only with one, for exactly this notice and label, before it expires, once.
+# Rows are never deleted: used ones are the audit trail (feedback_id links the
+# status they set).
+status_approvals = Table(
+    "status_approvals", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("nonce", String(32), unique=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("label", String(32)),
+    Column("minted_by", String(64)),
+    Column("minted_at", DateTime(timezone=True), default=utcnow),
+    Column("expires_at", DateTime(timezone=True)),
+    Column("used_at", DateTime(timezone=True), nullable=True),
+    Column("used_by", String(64), nullable=True),
+    Column("feedback_id", Integer, nullable=True),
+)
+
+# Server-made secrets that must survive a restart when no env var is set
+# (e.g. the approval-code key without SCANNER_APPROVAL_SECRET / SESSION_SECRET).
+server_secrets = Table(
+    "server_secrets", metadata,
+    Column("name", String(64), primary_key=True),
+    Column("value", String(128)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
 )
 
 # Past awards brought in from other bots' stores (pardo.db). Keyed like USAspending.
@@ -805,6 +838,13 @@ def ensure_schema() -> None:
             conn.execute(text("ALTER TABLE feedback ADD COLUMN on_behalf_of VARCHAR(64)"))
         if "webhook_cursors" not in inspect(conn).get_table_names():
             webhook_cursors.create(conn)
+        # Subscriptions: a bot's own signing secret and opt-in Bearer header (additive).
+        if "bot_subscriptions" in inspect(conn).get_table_names():
+            sub_cols = {c["name"] for c in inspect(conn).get_columns("bot_subscriptions")}
+            if "signing_secret" not in sub_cols:
+                conn.execute(text("ALTER TABLE bot_subscriptions ADD COLUMN signing_secret TEXT"))
+            if "send_bearer" not in sub_cols:
+                conn.execute(text("ALTER TABLE bot_subscriptions ADD COLUMN send_bearer BOOLEAN"))
 
 
 def init_db() -> None:

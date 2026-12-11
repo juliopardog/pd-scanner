@@ -25,7 +25,7 @@ safely, keeps every revision, and can roll back.
 automatically when the proposal is created:
 
 ```
-sharepoint: 8 → cloud_it keywords                       by grok-analyst · 2h ago
+sharepoint: 8 → cloud_it keywords                       by bidsculper · 2h ago  
 Impact over the last 90 days (3,412 notices you could have bid on)
   ✅ +3 of your labels now caught      (2 Interested, 1 Bid that the rules had missed)
   ⚠️ +1 false alarm                    (1 you marked Not interested now scores Interested)

@@ -71,6 +71,15 @@ class Settings:
     dashboard_password_hash: str = os.getenv("SCANNER_DASHBOARD_PASSWORD_HASH", "").strip()
     session_secret: str = os.getenv("SCANNER_SESSION_SECRET", "").strip()
     public_docs: bool = os.getenv("SCANNER_PUBLIC_DOCS", "") == "1"
+    # Signs Julio's one-time approval codes (a bot sets a status only with one).
+    # Blank: derived from SCANNER_SESSION_SECRET; if that is blank too, a random
+    # secret is made once and kept in the database (server_secrets).
+    approval_secret: str = os.getenv("SCANNER_APPROVAL_SECRET", "").strip()
+    approval_ttl_minutes: int = int(os.getenv("SCANNER_APPROVAL_TTL_MINUTES", "60") or 60)
+    # Bots whose fit_assessment takes a lead off newtab.backlog. grok-analyst is
+    # the old name of bidsculper; its notes already in the database still count.
+    analyst_bots: tuple = tuple(n.strip().lower() for n in os.getenv(
+        "SCANNER_ANALYST_BOTS", "bidsculper,grok-analyst").split(",") if n.strip())
     # Jev (TypeSafe AI decision model): typed, calibrated answers about each
     # candidate notice. Optional; without a key the step is skipped.
     jev_api_key: str = os.getenv("JEV_API_KEY", "").strip()
