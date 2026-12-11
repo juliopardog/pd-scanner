@@ -83,10 +83,13 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     [sys, act, picks, maybes, dueSoon, research, rejected] = await Promise.all([
       ctx.refreshSystem(),
       get("/activity"),
-      get("/opportunities", { bucket: "interested", limit: 12, exclude_labels: PASSED, pursuit: "bid" }),
+      // A notice marked Bid is a top pick even when the scorer rated it below Interested.
+      get("/opportunities", { bucket: "interested", also_labels: ["bid"], limit: 20, exclude_labels: PASSED,
+                              pursuit: "bid" }),
       get("/opportunities", { bucket: "maybe", limit: 6, exclude_labels: PASSED, pursuit: "bid" }),
       // Marked Interested or Bid stays here even when the notice is market research.
-      get("/opportunities", { bucket: ALL_BUCKETS, labels: ["interested", "bid"], sort: "deadline", limit: 8 }),
+      // Every one of them, not the first few: a later deadline must not fall off.
+      get("/opportunities", { bucket: ALL_BUCKETS, labels: ["interested", "bid"], sort: "deadline", limit: 100 }),
       get("/opportunities", { bucket: ["interested", "maybe"], limit: 20, exclude_labels: PASSED,
                               pursuit: "capture", sort: "deadline" }),
       get("/opportunities", { rejected: true, sort: "updated", limit: 20 }),

@@ -404,6 +404,23 @@ def test_morning_counts_leave_out_market_research(client):
     assert "bid1" in {i["notice_id"] for i in bids["items"]}
 
 
+def test_top_picks_keep_a_bid_the_scorer_rated_lower(client):
+    """A notice marked Bid shows on Top picks even when its bucket is maybe or not useful."""
+    from scanner.db import scores
+    from sqlalchemy import update
+    seed(notice("hot"), notice("low"), notice("skip"))
+    with engine.begin() as conn:
+        conn.execute(update(scores).where(scores.c.notice_id.in_(["low", "skip"])).values(bucket="maybe"))
+    client.post("/opportunities/low/feedback", json={"label": "bid"}, headers=BOT)
+    params = {"bucket": "interested", "pursuit": "bid",
+              "exclude_labels": ["no_bid", "not_interested", "lost", "not_useful"]}
+    plain = client.get("/opportunities", params=params, headers=BOT).json()
+    assert {i["notice_id"] for i in plain["items"]} == {"hot"}
+    picks = client.get("/opportunities", params={**params, "also_labels": "bid"}, headers=BOT).json()
+    assert {i["notice_id"] for i in picks["items"]} == {"hot", "low"}
+    assert picks["total"] == 2
+
+
 def test_activity_since_last_visit(client):
     login(client)
     assert client.get("/activity").json()["since_source"] == "default"

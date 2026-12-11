@@ -37,6 +37,9 @@ def test_market_research_tab_name():
     brief = (JS / "views/brief.js").read_text(encoding="utf-8")
     assert 'pursuit: "bid"' in brief
     assert 'pursuit: "capture"' in brief
+    # Bid-marked notices reach Top picks, and Due soon is not cut to a handful.
+    assert 'also_labels: ["bid"]' in brief
+    assert "limit: 8 }" not in brief
     opps = (JS / "views/opportunities.js").read_text(encoding="utf-8")
     assert 'params.pursuit === "capture" ? "capture" : "bid"' in opps
     assert 'f.view === "capture" ? "capture" : "bid"' in opps

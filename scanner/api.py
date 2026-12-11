@@ -734,6 +734,8 @@ def list_opportunities(
     sort: Literal["score", "deadline", "posted", "updated", "jev"] = "score",
     labels: Optional[list[str]] = Query(default=None, description="latest feedback label, e.g. bid"),
     exclude_labels: Optional[list[str]] = Query(default=None, description="hide notices whose latest label is one of these, e.g. no_bid"),
+    also_labels: Optional[list[str]] = Query(
+        default=None, description="also list notices whose latest label is one of these, whatever their bucket, e.g. bid"),
     rejected: bool = Query(default=False, description="Julio's manual rejections only (every one, including closed)"),
     limit: int = Query(default=50, le=500),
     offset: int = 0,
@@ -760,7 +762,11 @@ def list_opportunities(
             + [jev_assessments.c.fit.label("jev_fit"), jev_assessments.c.flooring_main.label("jev_flooring_main"),
                jev_assessments.c.it_remote.label("jev_it_remote"), jev_assessments.c.line.label("jev_line")]
             + ([opportunities.c.description] if include_description else []))
-    conds = [scores.c.profile_id == pid, scores.c.bucket.in_(buckets), scores.c.score >= min_score]
+    # A notice Julio marked (e.g. Bid) stays listed even when the scorer rated it lower.
+    in_bucket = scores.c.bucket.in_(buckets)
+    if also_labels and not rejected:
+        in_bucket = or_(in_bucket, fbl.c.label.in_(also_labels))
+    conds = [scores.c.profile_id == pid, in_bucket, scores.c.score >= min_score]
     if track:
         conds.append(scores.c.track == track)
     if lane:
