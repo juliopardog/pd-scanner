@@ -236,7 +236,9 @@ def test_alert_ladder_each_threshold_once(channels):
         assert deadlines.run(p, now=when)["alerts"]["sent"] == 1
         assert hooks(channels)[-1] == ("DUE", th)
         assert deadlines.run(p, now=when + timedelta(minutes=15))["alerts"]["due"] == 0     # once per threshold
-    assert len(channels["webhook"]) == 4 and len(channels["email"]) == 4
+    # webhooks: every milestone at once. Email (default "split"): only 24h and 4h are
+    # instant; 7d / 72h are held for the daily digest (then covered by the 24h email)
+    assert len(channels["webhook"]) == 4 and len(channels["email"]) == 2
     body = channels["webhook"][-1]
     assert body["event"] == "opportunity.deadline" and body["alert_label"] == "Deadline: DUE in 4h"
     assert body["priority"] == "high" and body["notice_id"] == "d1" and body["deadline_alerts"][0]["hours_left"] == 3.0
@@ -244,8 +246,9 @@ def test_alert_ladder_each_threshold_once(channels):
     assert "Offers due (DUE)" in channels["email"][-1]["intro"] and channels["email"][-1]["subject"].startswith("[pardo-digital] Deadline")
     assert deadlines.run(p, now=NOW + timedelta(days=11))["alerts"]["due"] == 0   # passed: silent
     with engine.connect() as conn:
-        assert conn.execute(select(deadline_alerts.c.threshold).order_by(deadline_alerts.c.id)).scalars().all() == \
-            ["7d", "72h", "24h", "4h"]
+        got = conn.execute(select(deadline_alerts.c.threshold, deadline_alerts.c.email_status)
+                           .order_by(deadline_alerts.c.id)).all()
+    assert [tuple(r) for r in got] == [("7d", "covered"), ("72h", "covered"), ("24h", "sent"), ("4h", "sent")]
 
 
 def test_only_the_tightest_threshold_fires(channels):
@@ -292,9 +295,10 @@ def test_failed_sends_are_retried(monkeypatch, channels):
     monkeypatch.setattr(notify, "send_webhook", lambda body: channels["webhook"].append(body) or (True, "HTTP 204"))
     st = deadlines.run(load_profiles(), now=NOW + timedelta(minutes=15))["alerts"]
     assert st["sent"] == 1 and hooks(channels) == [("DUE", "24h")]
+    assert len(channels["email"]) == 1                   # the email that worked is not sent again
     with engine.connect() as conn:
         rows = conn.execute(select(deadline_alerts)).all()
-    assert len(rows) == 1 and rows[0].webhook_status == "sent"
+    assert len(rows) == 1 and rows[0].webhook_status == "sent" and rows[0].email_status == "sent"
 
 
 def test_channels_off_still_records(monkeypatch):
