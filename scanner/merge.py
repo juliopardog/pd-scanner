@@ -10,9 +10,10 @@ from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from .db import (
-    annotations, document_checks, engine, feedback, jev_assessments, notice_aliases, rejections,
+    annotations, as_utc, bid_facts, document_checks, engine, feedback, jev_assessments, notice_aliases, rejections,
     notice_documents, notification_failures, notifications, opportunities,
-    opportunity_versions, score_history, scores, utcnow,
+    opportunity_versions, outreach_contacts, outreach_gates, outreach_messages, score_history, scores,
+    status_approvals, status_proposals, utcnow,
 )
 from .identity import key_for_row, material_changed, origin_key, recency_key
 
@@ -90,9 +91,39 @@ def _move_pk(conn, table, dup_id: str, canonical_id: str) -> None:
     conn.execute(update(table).where(table.c.notice_id == dup_id).values(notice_id=canonical_id))
 
 
+def _move_outreach_gate(conn, dup_id: str, canonical_id: str) -> None:
+    """outreach_gates is keyed by notice_id. Only the duplicate has one: move
+    it. Both have one: keep the canonical row, take the EARLIER kill gate (the
+    safer cut-off: a later one could let a real deadline slip by unnoticed) and
+    fill a missing note from the duplicate; then drop the duplicate's row."""
+    dup = conn.execute(select(outreach_gates).where(outreach_gates.c.notice_id == dup_id)).first()
+    if dup is None:
+        return
+    kept = conn.execute(select(outreach_gates).where(outreach_gates.c.notice_id == canonical_id)).first()
+    if kept is None:
+        conn.execute(update(outreach_gates).where(outreach_gates.c.notice_id == dup_id)
+                     .values(notice_id=canonical_id))
+        return
+    values: dict = {}
+    if dup.kill_gate_at is not None and (kept.kill_gate_at is None
+                                         or as_utc(dup.kill_gate_at) < as_utc(kept.kill_gate_at)):
+        values.update(kill_gate_at=dup.kill_gate_at, kill_gate_all_day=dup.kill_gate_all_day)
+    if not kept.note and dup.note:
+        values["note"] = dup.note
+    if values:
+        values.update(updated_by="merge", updated_at=utcnow())
+        conn.execute(update(outreach_gates).where(outreach_gates.c.notice_id == canonical_id).values(**values))
+    conn.execute(delete(outreach_gates).where(outreach_gates.c.notice_id == dup_id))
+
+
 def _repoint(conn, dup_id: str, canonical_id: str) -> None:
-    for table in (feedback, rejections, annotations, notification_failures, opportunity_versions, score_history):
+    # Every table with a foreign key to opportunities must move here, or the
+    # duplicate's delete fails (and with it init_db). Outreach contacts and
+    # their messages are never dropped, only re-pointed.
+    for table in (feedback, rejections, annotations, notification_failures, opportunity_versions, score_history,
+                  bid_facts, status_proposals, status_approvals, outreach_contacts, outreach_messages):
         conn.execute(update(table).where(table.c.notice_id == dup_id).values(notice_id=canonical_id))
+    _move_outreach_gate(conn, dup_id, canonical_id)
     _move_scores(conn, dup_id, canonical_id)
     _move_unique(conn, notifications, dup_id, canonical_id,
                  (notifications.c.profile_id, notifications.c.channel, notifications.c.notice_version))

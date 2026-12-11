@@ -481,3 +481,128 @@ def test_full_outreach_workflow_never_touches_the_lead(client):
         assert conn.execute(select(func.count()).select_from(outreach_contacts)).scalar() == 2
         assert conn.execute(select(func.count()).select_from(outreach_messages)).scalar() == 2
     assert client.get("/opportunities/n1/brief", headers=BOT).json()["status"]["status"] == "bid"
+
+
+# --------------------------------------------- duplicate-solicitation merge ---
+# Two SAM notices for the same solicitation + agency are folded into one
+# (scanner/merge.py). Outreach on the duplicate must follow it, never be lost,
+# and never block the merge (outreach_contacts has a foreign key to the lead).
+
+MERGE_SOL = "1305M327Q0043"
+
+
+def _insert_duplicates():
+    """'orig' (older, kept) and 'amend' (newer duplicate, folded into orig)."""
+    with engine.begin() as conn:
+        for nid, seen in (("orig", NOW - timedelta(days=9)), ("amend", NOW - timedelta(days=1))):
+            row = notice(nid, solicitation_number=MERGE_SOL, posted_at=seen)
+            conn.execute(opportunities.insert().values(
+                **row, content_hash=ingest.content_hash(row), version=1, alert_version=1,
+                sam_notice_id=nid, first_seen_at=seen, updated_at=seen))
+
+
+def _gate(nid, at, note=None):
+    with engine.begin() as conn:
+        conn.execute(outreach_gates.insert().values(notice_id=nid, kill_gate_at=at, kill_gate_all_day=False,
+                                                    note=note, updated_by="grok-test", updated_at=NOW))
+
+
+def _outreach_rows():
+    with engine.connect() as conn:
+        contacts = [tuple(r) for r in conn.execute(
+            select(outreach_contacts.c.id, outreach_contacts.c.notice_id, outreach_contacts.c.company,
+                   outreach_contacts.c.status, outreach_contacts.c.quote_cents).order_by(outreach_contacts.c.id))]
+        messages = [tuple(r) for r in conn.execute(
+            select(outreach_messages.c.id, outreach_messages.c.contact_id, outreach_messages.c.notice_id,
+                   outreach_messages.c.summary).order_by(outreach_messages.c.id))]
+        gates = [tuple(r) for r in conn.execute(
+            select(outreach_gates.c.notice_id, outreach_gates.c.kill_gate_at, outreach_gates.c.note))]
+    return contacts, messages, gates
+
+
+def test_merge_moves_outreach_from_the_duplicate_and_loses_nothing(client):
+    from scanner.db import bid_facts, notice_aliases
+    from scanner.merge import merge_duplicate_solicitations
+    _insert_duplicates()
+    kept = add(client, nid="orig", **SCOTT)
+    dell = add(client, nid="amend", **DELL, quote_price=1200)
+    shi = add(client, nid="amend", company="SHI", role="Supplier", status="Sent", ask="Same 3 seats")
+    for cid, d, s in ((dell["id"], "outbound", "Asked Dell for 3 seats."),
+                      (dell["id"], "inbound", "Dell needs onboarding first."),
+                      (shi["id"], "outbound", "Asked SHI for 3 seats.")):
+        assert client.post(f"/opportunities/amend/outreach/{cid}/messages", headers=BOT,
+                           json={"direction": d, "summary": s, "outlook_thread_id": "T-9"}).status_code == 201
+    _gate("amend", datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc), "No-bid unless Dell onboards")
+    # Older shared-record rows with a foreign key to the lead must move too.
+    assert client.post("/opportunities/amend/facts", headers=BOT,
+                       json={"kind": "partner", "summary": "Dell is the OEM."}).status_code == 201
+    assert client.post("/opportunities/amend/status-proposals", headers=BOT,
+                       json={"status": "research", "reason": "Waiting on Dell onboarding."}).status_code == 201
+    contacts_before, messages_before, _ = _outreach_rows()
+
+    assert merge_duplicate_solicitations()["removed"] == 1
+    with engine.connect() as conn:
+        assert conn.execute(select(opportunities.c.notice_id)).scalars().all() == ["orig"]
+        assert conn.execute(select(notice_aliases.c.notice_id)
+                            .where(notice_aliases.c.sam_notice_id == "amend")).scalar() == "orig"
+        assert set(conn.execute(select(bid_facts.c.notice_id)).scalars()) == {"orig"}
+        assert set(conn.execute(select(status_proposals.c.notice_id)).scalars()) == {"orig"}
+    contacts, messages, gates = _outreach_rows()
+    # Same rows, same ids, same content: only notice_id changed.
+    assert [(c[0], c[2], c[3], c[4]) for c in contacts] == [(c[0], c[2], c[3], c[4]) for c in contacts_before]
+    assert {c[1] for c in contacts} == {"orig"}
+    assert [(m[0], m[1], m[3]) for m in messages] == [(m[0], m[1], m[3]) for m in messages_before]
+    assert {m[2] for m in messages} == {"orig"}
+    assert [(g[0], g[2]) for g in gates] == [("orig", "No-bid unless Dell onboards")]
+
+    # The canonical lead (and the old id, now an alias) shows all of it.
+    for nid in ("orig", "amend"):
+        o = client.get(f"/opportunities/{nid}/outreach", headers=BOT).json()
+        assert o["notice_id"] == "orig"
+        assert [c["company"] for c in o["contacts"]] == ["Clearwater Floors", "Dell Federal", "SHI"]
+        assert [len(c["messages"]) for c in o["contacts"]] == [0, 2, 1]
+        assert o["gate"]["display"] == "Tue Dec 15 3:00 PM"
+    s = client.get("/opportunities/orig/outreach/summary", headers=BOT).json()
+    assert s["total"] == 3 and s["line"].startswith("0/3 quotes in (installer 0/1, supplier 0/2)")
+    assert "Blocked: Dell Federal (Not onboarded)" in s["line"] and "kill gate" in s["line"]
+    b = client.get("/opportunities/orig/brief", headers=BOT).json()
+    assert b["outreach"]["summary"]["line"] == s["line"] and len(b["outreach"]["contacts"]) == 3
+    t = client.get("/opportunities/orig/brief", headers=BOT, params={"format": "text"}).text
+    assert f"#{dell['id']} Dell Federal" in t and "gate note: No-bid unless Dell onboards" in t
+    assert client.get("/opportunities/orig", headers=BOT).json()["outreach_summary"]["total"] == 3
+    # Contacts keep working through either id after the merge.
+    r = client.patch(f"/opportunities/amend/outreach/{kept['id']}", headers=BOT, json={"status": "Quoted"})
+    assert r.status_code == 200 and r.json()["notice_id"] == "orig"
+    # And the next start (init_db runs the merge again) is a clean no-op.
+    init_db()
+    assert _outreach_rows()[0][1:] == contacts[1:]
+
+
+@pytest.mark.parametrize("orig_gate,dup_gate,want", [
+    # both set: the earlier kill gate wins; the canonical note is kept
+    ((datetime(2026, 12, 18, 20, 0, tzinfo=timezone.utc), "orig note"),
+     (datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc), "dup note"),
+     (datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc), "orig note")),
+    ((datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc), None),
+     (datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc), "dup note"),
+     (datetime(2026, 12, 14, 20, 0, tzinfo=timezone.utc), "dup note")),          # missing note filled
+    ((None, "orig note"),
+     (datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc), None),
+     (datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc), "orig note")),         # missing gate filled
+    ((datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc), "orig note"),
+     (None, None),
+     (datetime(2026, 12, 15, 20, 0, tzinfo=timezone.utc), "orig note")),         # nothing to take
+], ids=["dup-earlier", "orig-earlier-fill-note", "fill-gate", "dup-empty"])
+def test_merge_reconciles_two_kill_gates(client, orig_gate, dup_gate, want):
+    from scanner.merge import merge_duplicate_solicitations
+    _insert_duplicates()
+    _gate("orig", *orig_gate)
+    _gate("amend", *dup_gate)
+    assert merge_duplicate_solicitations()["removed"] == 1
+    _, _, gates = _outreach_rows()
+    assert len(gates) == 1 and gates[0][0] == "orig"
+    at = gates[0][1]
+    assert (at.replace(tzinfo=timezone.utc) if at is not None and at.tzinfo is None else at) == want[0]
+    assert gates[0][2] == want[1]
+    g = client.get("/opportunities/orig/outreach", headers=BOT).json()["gate"]
+    assert g["note"] == want[1] and g["kill_gate_at"] == want[0].isoformat()
