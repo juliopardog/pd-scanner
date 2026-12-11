@@ -330,7 +330,7 @@ assert hmac.compare_digest(expected, request.headers["X-Scanner-Signature"])
 A suggested loop for the bots: on each webhook, read `/opportunities/{id}`, post a
 `fit_assessment` annotation, and once a week read `/tuning` and post proposals.
 
-**`newtab.backlog`.** After each SAM scan and each GPR check, the scanner looks
+**`newtab.backlog`.** After each SAM scan and each successful GPR check, the scanner looks
 at open leads that still have no `fit_assessment` from `grok-analyst`. A lead is
 open when it is active, its deadline has not passed, and Julio has not rejected
 it (`not_interested`, `no_bid`, `lost`, `not_useful`) or marked it won. That

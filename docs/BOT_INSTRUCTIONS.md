@@ -82,6 +82,12 @@ insurance, past-performance requirements, the deadline, and a clear bid / no-bid
 recommendation. For `opportunity.updated`, say what changed (see `versions`) and
 whether it changes your advice. Use `alert_label` as the title when you tell Julio.
 
+A scan can also send `newtab.backlog` when open leads still have no `fit_assessment`
+from you. That body has `profile_id`, `unscoped_count`, `soonest_due`, and
+`notice_ids` (soonest deadline first). It has no single `notice_id`. Walk
+`notice_ids` in that order, read each opportunity, and post one `fit_assessment`
+the same way. Do not add a label. Your note takes that lead off the next backlog.
+
 ## Rules
 - One note per notice per version. Check `annotations` first and don't repeat yourself.
 - Be specific and brief. Julio reads these on his phone.

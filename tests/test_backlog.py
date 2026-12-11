@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import insert, inspect, select, text, update
 
-from scanner import api, backlog, cycle, gpr_run, notify
+from scanner import api, backlog, cycle, gpr, gpr_run, notify
 from scanner.config import load_profiles, settings
 from scanner.db import (
     annotations, engine, ensure_schema, feedback, metadata, opportunities, scores,
@@ -264,9 +264,12 @@ def test_backlog_is_signed_like_every_other_webhook(monkeypatch):
 
 def test_cycle_firing_the_event_does_not_change_leads(monkeypatch):
     calls = sent(monkeypatch)
+    # run_cycle calls consider() with the wall clock, not the frozen NOW above.
+    live = datetime.now(timezone.utc)
     for i in range(4):
-        add(f"n{i}", label="bid" if i == 0 else None, source="gpr" if i == 1 else "bulk_csv")
-    add("noted", author="grok-analyst")
+        add(f"n{i}", deadline=live + timedelta(days=30),
+            label="bid" if i == 0 else None, source="gpr" if i == 1 else "bulk_csv")
+    add("noted", deadline=live + timedelta(days=30), author="grok-analyst")
     before = snapshot()
 
     def noop(*_a, **_k):
@@ -330,3 +333,25 @@ def test_a_successful_gpr_run_fires_the_same_event(monkeypatch):
     assert stats["backlog"][PID]["fired"] is True
     assert calls[0]["notice_ids"] == ["g0", "g1", "g2", "g3"]
     assert snapshot() == before
+
+
+def test_a_failed_gpr_run_does_not_fire(monkeypatch):
+    calls = sent(monkeypatch)
+    for i in range(4):
+        add(f"g{i}")
+
+    class GC:
+        calls = {}
+        failures = {}
+
+        def list_open(self):
+            return [], {"unique": 0, "records_total": 0}
+
+    try:
+        gpr_run.run(gc=GC(), now=NOW, trigger="test")
+    except gpr.GprError:
+        pass
+    else:
+        raise AssertionError("an empty GPR listing should fail the run")
+    assert calls == []
+    assert cursor() is None
