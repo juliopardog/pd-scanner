@@ -58,10 +58,12 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
 - Note on a notice: `POST /opportunities/{notice_id}/annotations`
   `{"kind": "fit_assessment", "fit_score": 0-100, "body": "...", "data": {...}}`
   kinds: `summary`, `fit_assessment`, `risk`, `action_items`, `other`.
-- Label a notice: `POST /opportunities/{notice_id}/feedback`
-  `{"label": "...", "note": "..."}`. Labels: `interested`, `not_interested`, `bid`,
-  `no_bid`, `won`, `lost`. **Never overwrite Julio's decision:** if the latest label's
-  author is `julio`, don't add a label; write a note instead.
+- **You cannot label a notice.** Only Julio sets a bid's status; `POST .../feedback`
+  returns 403 for bots. Propose one instead: `POST /opportunities/{notice_id}/status-proposals`
+  `{"status": "bid|no_bid|research", "reason": "..."}`. Julio accepts or rejects it.
+  A no-bid on resell/supply or IT work needs award history first.
+- Shared facts and the one-page brief per bid (read this before the full notice):
+  see [docs/bots.md](bots.md).
 - Propose a rule change: `POST /profiles/pardo-digital/proposals`
   `{"summary": "...", "change": {"dotted.path": value}, "evidence": ["notice_id", ...]}`
   Example: `{"tracks.cloud_it.negative_keywords.training device": 20}`.
