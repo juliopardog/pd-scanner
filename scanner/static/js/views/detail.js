@@ -1,7 +1,7 @@
-import { api, get, post, put } from "../api.js";
+import { api, get, patch, post, put } from "../api.js";
 import {
   agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
-  labelBadge, mount, noteBody, noteLabel, num, parseReason, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName,
+  labelBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName, TZ,
 } from "../ui.js";
 
 const WATCH_STATUS = {
@@ -341,6 +341,181 @@ function changeLine(c) {
   return html`<li class="change">${c.label}: <span class="from">${fmt(c.from)}</span> → <strong>${fmt(c.to)}</strong></li>`;
 }
 
+// ------------------------------------------------- Outreach & Quotes ---
+const OC_ROLES = ["Installer", "Supplier", "Teaming", "Buyer"];
+const OC_STATUSES = ["Sent", "Waiting", "Replied", "Quoted", "Blocked", "No-bid", "Selected"];
+const OC_FIELDS = ["company", "contact_name", "email", "role", "ask", "status", "quote_price", "net_terms",
+  "flags", "waiting_on", "next_step", "follow_up"];
+const ocOpen = new Set();          // contact rows left expanded, kept across re-renders
+const ocYmd = new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" });
+const ocSlug = (s) => String(s || "").toLowerCase().replace(/[^a-z]+/g, "-");
+const ocOverdue = (c) => c.follow_up_at && c.status !== "No-bid" && new Date(c.follow_up_at) < Date.now();
+
+/** Value an edit form starts with, so only changed fields are sent. */
+function ocValue(c, k) {
+  if (!c) return k === "flags" ? [] : k === "role" ? "Supplier" : k === "status" ? "Sent" : "";
+  if (k === "flags") return c.flags || [];
+  if (k === "quote_price") return c.quote_price == null ? "" : String(c.quote_price);
+  if (k === "follow_up") return c.follow_up_at ? ocYmd.format(new Date(c.follow_up_at)) : "";
+  return c[k] ?? "";
+}
+
+function ocForm(c, noticeId) {
+  const v = (k) => { const x = ocValue(c, k); return Array.isArray(x) ? x.join(", ") : x; };
+  const sel = (name, opts) => html`<select class="input" name="${name}">${opts.map((o) => html`<option value="${o}" ${o === v(name) ? raw("selected") : ""}>${o}</option>`)}</select>`;
+  const txt = (name, label, max, ph = "", type = "text") => html`<label>${label} <input class="input" type="${type}" name="${name}" maxlength="${max}" value="${v(name)}" placeholder="${ph}"></label>`;
+  return html`<form class="oc-form small" data-oc-form="${c ? c.id : "new"}" data-notice="${noticeId}">
+    ${txt("company", "Company", 200, "e.g. Dell Federal")}
+    ${txt("contact_name", "Contact", 200, "name")}
+    ${txt("email", "Email", 254, "name@company.com", "email")}
+    <label>Role ${sel("role", OC_ROLES)}</label>
+    ${txt("ask", "Ask", 300, "e.g. 3x Multi-user AutoCAD")}
+    <label>Status ${sel("status", OC_STATUSES)}</label>
+    <label>Quote ($) <input class="input" type="number" name="quote_price" min="0" step="0.01" value="${v("quote_price")}"></label>
+    ${txt("net_terms", "Terms", 64, "e.g. Net 30")}
+    ${txt("flags", "Flags (comma-separated)", 400, "Competitor risk, Not onboarded")}
+    ${txt("waiting_on", "Waiting on", 300, "who has the ball")}
+    ${txt("next_step", "Next step", 300, "e.g. call Scott")}
+    <label>Follow up on <input class="input" type="date" name="follow_up" value="${v("follow_up")}"></label>
+    <div class="oc-actions"><button class="btn sm" type="submit">${c ? "Save changes" : "Add contact"}</button></div>
+  </form>`;
+}
+
+/** Only what changed (edit) or what was filled in (new). Empty = null clears it. */
+function ocBody(form, c) {
+  const f = new FormData(form), body = {};
+  for (const k of OC_FIELDS) {
+    let val = String(f.get(k) ?? "").trim();
+    if (k === "flags") val = val ? val.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    if (c && JSON.stringify(val) === JSON.stringify(ocValue(c, k))) continue;
+    if (!c && (val === "" || (Array.isArray(val) && !val.length))) continue;
+    body[k] = val === "" ? null : val;
+  }
+  return body;
+}
+
+function ocTimeline(c) {
+  const ms = c.messages || [];
+  return html`<ol class="oc-timeline small">${ms.length ? ms.map((m) => html`<li class="${m.direction}">
+      <span class="tabular muted">${fmtWhen(m.sent_at)}</span>
+      <span class="oc-dir" title="${m.direction}">${m.direction === "inbound" ? "↙ in" : "↗ out"}</span>
+      <span class="oc-sum">${m.summary}</span>
+      ${m.outlook_thread_id ? html`<span class="tabular muted oc-thread" title="Outlook thread ${m.outlook_thread_id}">${m.outlook_thread_id}</span>` : ""}
+      <span class="muted">${m.created_by}</span></li>`)
+    : html`<li class="muted">No emails logged yet.</li>`}</ol>`;
+}
+
+function ocRow(c, noticeId) {
+  const open = ocOpen.has(c.id), late = ocOverdue(c);
+  return html`<tr class="oc-row" data-oc-row="${c.id}">
+      <td data-th="Who & role"><strong>${c.company}</strong> <span class="badge muted">${c.role}</span>
+        ${c.contact_name || c.email ? html`<div class="small muted">${c.contact_name || ""}${c.contact_name && c.email ? " · " : ""}${c.email ? html`<a href="mailto:${c.email}">${c.email}</a>` : ""}</div>` : ""}</td>
+      <td data-th="Ask">${c.ask || html`<span class="muted">—</span>`}</td>
+      <td data-th="Status"><span class="badge oc-status os-${ocSlug(c.status)}">${c.status}</span></td>
+      <td data-th="Quote & terms">${c.quote_display || c.net_terms ? html`<span class="tabular">${c.quote_display || ""}</span>${c.net_terms ? html` <span class="muted">${c.net_terms}</span>` : ""}` : html`<span class="muted">—</span>`}
+        ${(c.flags || []).length ? html`<div class="oc-flags">${c.flags.map((f) => html`<span class="badge warnb">⚑ ${f}</span>`)}</div>` : ""}</td>
+      <td data-th="Waiting on / next">${c.waiting_on ? html`<div>Waiting on ${c.waiting_on.replace(/^\s*waiting\s+on\s*:?\s*/i, "")}</div>` : ""}
+        ${c.next_step || c.follow_up_display ? html`<div class="small">${c.next_step || ""}${c.follow_up_display ? html` <span class="${late ? "danger oc-late" : "muted"}">${late ? "OVERDUE · " : "by "}${c.follow_up_display}</span>` : ""}</div>` : ""}
+        ${!c.waiting_on && !c.next_step && !c.follow_up_display ? html`<span class="muted">—</span>` : ""}</td>
+      <td data-th="" class="oc-ctl"><button class="btn ghost sm" type="button" data-oc-toggle="${c.id}" aria-expanded="${open ? "true" : "false"}">${open ? "▾" : "▸"} ${c.message_count || 0} email${c.message_count === 1 ? "" : "s"}</button></td>
+    </tr>
+    <tr class="oc-detail" data-oc-detail="${c.id}" ${open ? "" : raw("hidden")}><td colspan="6">
+      ${ocTimeline(c)}
+      <details class="oc-sub"><summary class="small">Log an email</summary>
+        <form class="oc-form small" data-oc-msg="${c.id}">
+          <label>Direction <select class="input" name="direction"><option value="outbound">↗ outbound (we sent)</option><option value="inbound">↙ inbound (their reply)</option></select></label>
+          <label class="wide">Summary (one sentence) <input class="input" name="summary" maxlength="500" required></label>
+          <label>Outlook thread id <input class="input" name="outlook_thread_id" maxlength="512"></label>
+          <label>Sent at <input class="input" type="datetime-local" name="sent_at"></label>
+          <div class="oc-actions"><button class="btn sm" type="submit">Log email</button></div>
+        </form></details>
+      <details class="oc-sub"><summary class="small">Edit this contact</summary>${ocForm(c, noticeId)}</details>
+      <p class="small muted" style="margin:6px 0 0">Added by ${c.created_by} ${fmtWhen(c.created_at)}${c.updated_by && c.updated_at !== c.created_at ? ` · last change ${c.updated_by} ${fmtWhen(c.updated_at)}` : ""}</p>
+    </td></tr>`;
+}
+
+/** Outreach & Quotes: one line on what blocks the bid, then one row per contact. */
+function outreachCard(o, s, noticeId) {
+  const contacts = (o && o.contacts) || [], gate = o && o.gate;
+  const nd = s && s.next_deadline;
+  const late = nd && nd.overdue;
+  return html`<section class="card outreach-card" id="outreach">
+    <div class="section-head"><h2>Outreach &amp; Quotes</h2><span class="label">${contacts.length} contact${contacts.length === 1 ? "" : "s"}</span></div>
+    <div class="oc-line ${late ? "late" : ""}"><span class="label">Waiting on / kill gate</span>
+      <div>${s ? s.line : "No outreach logged yet."}</div>
+      ${gate && gate.note ? html`<div class="small muted">Gate: ${gate.note}</div>` : ""}</div>
+    ${contacts.length ? html`<div class="oc-wrap"><table class="oc-table">
+      <thead><tr><th>Who &amp; role</th><th>Ask</th><th>Status</th><th>Quote &amp; terms</th><th>Waiting on / next step</th><th></th></tr></thead>
+      <tbody>${contacts.map((c) => ocRow(c, noticeId))}</tbody></table></div>`
+    : html`<p class="muted small" style="margin:10px 0 0">No contacts yet. Bots log installers, suppliers, teaming partners and the buyer here, with every email.</p>`}
+    <div class="row" style="margin-top:12px;gap:8px;align-items:flex-start">
+      <details class="oc-sub"><summary class="small">Add a contact</summary>${ocForm(null, noticeId)}</details>
+      <details class="oc-sub"><summary class="small">Set the kill gate</summary>
+        <form class="oc-form small" data-oc-gate>
+          <label>Kill gate <input class="input" type="datetime-local" name="at" value="${gate && gate.kill_gate_at ? localInput(gate.kill_gate_at) : ""}"></label>
+          <label class="wide">Note <input class="input" name="note" maxlength="300" value="${(gate && gate.note) || ""}" placeholder="e.g. no-bid unless 2 of 3 quotes are in"></label>
+          <div class="oc-actions"><button class="btn sm" type="submit">Save gate</button>
+            ${gate ? html`<button class="btn ghost sm" type="button" data-oc-gate-clear>Clear gate</button>` : ""}</div>
+        </form></details>
+    </div>
+  </section>`;
+}
+
+function wireOutreach(el, noticeId, contacts, rerender) {
+  const card = el.querySelector(".outreach-card");
+  if (!card) return;
+  const base = `/opportunities/${encodeURIComponent(noticeId)}/outreach`;
+  const done = (msg) => { toast(msg); rerender(); };
+  const fail = (err) => toast(err.message, { error: true });
+  card.addEventListener("click", async (e) => {
+    const t = e.target.closest("[data-oc-toggle]");
+    if (t) {
+      const id = Number(t.dataset.ocToggle), row = card.querySelector(`[data-oc-detail="${id}"]`);
+      const open = row.hidden;
+      row.hidden = !open;
+      if (open) ocOpen.add(id); else ocOpen.delete(id);
+      t.setAttribute("aria-expanded", String(open));
+      t.textContent = t.textContent.replace(/^[▸▾]/, open ? "▾" : "▸");
+      return;
+    }
+    if (e.target.closest("[data-oc-gate-clear]")) {
+      try { await put(`${base}/gate`, { kill_gate_at: null, note: null }); done("Kill gate cleared"); } catch (err) { fail(err); }
+    }
+  });
+  card.addEventListener("submit", async (e) => {
+    const form = e.target;
+    e.preventDefault();
+    const btn = form.querySelector("[type=submit]");
+    btn.disabled = true;
+    try {
+      if (form.dataset.ocForm === "new") {
+        await post(base, ocBody(form, null));
+        done("Contact added");
+      } else if (form.dataset.ocForm) {
+        const id = Number(form.dataset.ocForm);
+        const c = contacts.find((x) => x.id === id);
+        const body = ocBody(form, c);
+        if (!Object.keys(body).length) { toast("Nothing changed"); btn.disabled = false; return; }
+        await patch(`${base}/${id}`, body);
+        done("Saved");
+      } else if (form.dataset.ocMsg) {
+        const f = new FormData(form), at = f.get("sent_at");
+        const body = { direction: f.get("direction"), summary: String(f.get("summary") || "").trim() };
+        const thread = String(f.get("outlook_thread_id") || "").trim();
+        if (thread) body.outlook_thread_id = thread;
+        if (at) body.sent_at = new Date(at).toISOString();
+        ocOpen.add(Number(form.dataset.ocMsg));
+        await post(`${base}/${form.dataset.ocMsg}/messages`, body);
+        done("Email logged");
+      } else if (form.hasAttribute("data-oc-gate")) {
+        const f = new FormData(form), at = f.get("at");
+        await put(`${base}/gate`, { kill_gate_at: at ? new Date(at).toISOString() : null, note: String(f.get("note") || "").trim() || null });
+        done("Kill gate saved");
+      }
+    } catch (err) { fail(err); btn.disabled = false; }
+  });
+}
+
 export async function render(el, { arg, ctx, isCurrent }) {
   mount(el, skeleton(3));
   let d;
@@ -352,6 +527,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
   const byBot = {};
   for (const a of d.annotations) (byBot[a.author] = byBot[a.author] || []).push(a);
   const stateTxt = s.resolved_state || o.pop_state;
+  // Outreach & Quotes goes on top once anything is logged; until then it sits lower down.
+  const hasOutreach = !!(d.outreach && ((d.outreach.contacts || []).length || d.outreach.gate));
   const placeTxt = [o.pop_city, stateTxt].filter(Boolean).join(", ") || (s.location_basis === "remote" ? "Remote / nationwide" : "Not stated");
 
   mount(el, html`
@@ -377,6 +554,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
     <div class="grid-2 section detail-grid">
       <div class="stack" style="gap:24px">
+        ${hasOutreach ? outreachCard(d.outreach, d.outreach_summary, o.notice_id) : ""}
+
         ${summaryCard(d.summary, o.notice_id)}
 
         ${valueCard(d.value)}
@@ -386,6 +565,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
         ${gateCard(d.gate)}
 
         ${deadlinesCard(d.deadlines, o.notice_id)}
+
+        ${hasOutreach ? "" : outreachCard(d.outreach, d.outreach_summary, o.notice_id)}
 
         ${watchCard(d.watch, o.notice_id)}
 
@@ -478,6 +659,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
   });
   const exp = el.querySelector("[data-expand]");
   if (exp) exp.addEventListener("click", () => { el.querySelector("#desc").classList.toggle("open"); exp.textContent = exp.textContent === "Show all" ? "Show less" : "Show all"; });
+
+  wireOutreach(el, o.notice_id, (d.outreach && d.outreach.contacts) || [], () => { if (isCurrent()) render(el, { arg, ctx, isCurrent }); });
 
   const sb = el.querySelector("[data-summarize]");
   if (sb) sb.addEventListener("click", async () => {

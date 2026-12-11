@@ -289,6 +289,22 @@ edit; it does **not** edit the profile. Apply it by hand in `config/profiles/*.y
 statuses (only Julio sets them, or a bot holding his one-time approval code) and subscribe to the changes they care about. See
 [docs/bots.md](docs/bots.md).
 
+**Outreach & Quotes.** Each lead page has an *Outreach & Quotes* section: one row per
+company or person contacted about the bid (who and role `Installer` / `Supplier` /
+`Teaming` / `Buyer`, the ask, a status badge `Sent` / `Waiting` / `Replied` / `Quoted` /
+`Blocked` / `No-bid` / `Selected`, quote and terms with flags such as *Competitor risk*
+or *Not onboarded*, who has the ball and the follow-up date, overdue in red), a
+one-click email trail under each row (time, ↗ outbound / ↙ inbound, one sentence,
+Outlook thread id), and one *Waiting on / kill gate* line at the top, e.g. `0/3
+supplier quotes in · Blocked: Dell Federal (Not onboarded) · Waiting on Scott's formal
+quote · kill gate Tue Dec 15 3:00 PM`. That line, the quotes count, who is blocked
+and the next deadline also go into the bid brief (text and JSON), so every bot reads
+it. Bots log contacts and emails through the API (docs/bots.md section 5) and changes
+send the `outreach.updated` event. A contact's status is not the bid's status: none
+of this changes a lead, and there is no delete. Three new tables
+(`outreach_contacts`, `outreach_messages`, `outreach_gates`) are created on start;
+existing tables are not altered.
+
 **The four bots.** Each is a `role: bot` account with its own token, kept in its own
 variable on the bot box:
 
@@ -355,6 +371,11 @@ the public URL.
 | `GET /proposals?status=pending` / `PATCH /proposals/{id}` `{status, note}` | List proposals with the YAML edit; accept/reject is **human only** (bots get 403) |
 | `GET /bots`, `GET /settings` | Per-author activity; read-only setup (no secrets) |
 | `GET /command-center?needs_limit=25&bids_limit=25&research_limit=10` | One read-only call for a command-center page: Needs Julio (pending proposals, open questions), open bids he marked bid (soonest deadline first), newest award/competitor/partner facts and award lookups. Limits capped at 100/100/50. Writes nothing, not even the token's last-used time |
+| `GET`/`POST /opportunities/{id}/outreach` | Outreach & Quotes: list contacts (each with its email trail, oldest first), the kill gate and the summary / add a contact `{company, role, status, contact_name?, email?, ask?, quote_price?, net_terms?, flags?, waiting_on?, next_step?, follow_up?}` |
+| `GET`/`PATCH /opportunities/{id}/outreach/{contact_id}` | One contact / change any of its fields (send only what changes; `null` clears) |
+| `GET`/`POST /opportunities/{id}/outreach/{contact_id}/messages` | Its email trail / log an email `{direction: outbound\|inbound, summary, outlook_thread_id?, sent_at?}` |
+| `PUT /opportunities/{id}/outreach/gate` `{kill_gate_at, note}` | Set (null clears) the bid's explicit kill gate |
+| `GET /opportunities/{id}/outreach/summary` | The "Waiting on / kill gate" summary: `line`, quotes in / asked, blocked, who has the ball, next deadline (overdue flagged) |
 | `POST /subscriptions` `{url, events, kinds, secret?, send_bearer?}` | Targeted webhooks for a bot (docs/bots.md). Signed with `X-Scanner-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>." + body)>` (Stripe style) and `X-Hub-Signature-256: sha256=<hex HMAC-SHA256(secret, body)>` (GitHub style; the old `sha256=` value of `X-Scanner-Signature` moved here). Verification: docs/bots.md. `secret` = the endpoint's own (else one is generated and shown once; never listed). `send_bearer` (default off) also sends `Authorization: Bearer <secret>` |
 
 History is kept from now on: `opportunity_versions` stores a notice's content before

@@ -41,7 +41,12 @@ The brief contains:
 - `open_questions`;
 - `facts`, the latest one of each kind;
 - `awards`, a summary of the USAspending lookup;
-- `no_bid_guard`.
+- `no_bid_guard`;
+- `outreach`: the Outreach & Quotes summary (the one "waiting on / kill gate" line,
+  quotes in, who is blocked and why, who has the ball, the next deadline) and one
+  compact row per contact with its last email. `null` when nothing was logged
+  (section 5). In the text form it is the `OUTREACH / WAITING ON / KILL GATE:` line
+  and one `- #id Company (...)` line per contact.
 
 Keep the `ETag` header and send it back as `If-None-Match`. If nothing changed,
 you get `304` and no body. That saves tokens.
@@ -177,6 +182,10 @@ Events:
 - `status.proposed`
 - `status.decided`
 - `status.changed`
+- `outreach.updated`: a contact was added or changed, an email was logged, or the kill
+  gate was set. `payload.action` is `contact.created`, `contact.updated` (with
+  `changed` and, when it moved, `status_from`), `message.logged` or `gate.set`;
+  `payload.summary_line` is the new one-line summary.
 
 You are never woken by your own change. Failed deliveries are retried each scan, up
 to 6 attempts.
@@ -185,7 +194,109 @@ Manage subscriptions:
 - `GET /subscriptions` lists yours.
 - `PATCH /subscriptions/{id} {"active": false}` pauses one.
 
-## 5. Other useful reads
+## 5. Outreach & Quotes (who we asked, what they said, what blocks the bid)
+
+Every company or person we contact about a bid gets one **contact** row, with a
+one-line log of every email under it, plus an optional **kill gate** for the bid.
+The lead page shows them as the *Outreach & Quotes* table, and the brief carries
+the summary. A contact's status is the contact's, never the bid's: nothing here
+changes a lead or its status. There is no delete; fix a row with `PATCH`.
+
+```
+GET   /opportunities/{id}/outreach                         -> contacts (+ messages), gate, summary
+POST  /opportunities/{id}/outreach                         -> add a contact (201)
+GET   /opportunities/{id}/outreach/{contact_id}            -> one contact with its messages
+PATCH /opportunities/{id}/outreach/{contact_id}            -> change any field(s)
+GET   /opportunities/{id}/outreach/{contact_id}/messages   -> its email trail, oldest first
+POST  /opportunities/{id}/outreach/{contact_id}/messages   -> log one email (201)
+PUT   /opportunities/{id}/outreach/gate                    -> set / clear the kill gate
+GET   /opportunities/{id}/outreach/summary                 -> just the summary
+```
+
+**Contact fields** (POST needs `company`, `role`, `status`; PATCH sends only what
+changes; `null` clears an optional field):
+
+| Field | Meaning |
+|---|---|
+| `company` | e.g. `Dell Federal` (max 200) |
+| `contact_name`, `email` | the person; email is checked lightly |
+| `role` | `Installer`, `Supplier`, `Teaming`, `Buyer` (any case is accepted, stored like this) |
+| `ask` | what we asked for, one line: `Clearwater labor + tile rec`, `3x Multi-user AutoCAD` (max 300) |
+| `status` | `Sent`, `Waiting`, `Replied`, `Quoted`, `Blocked`, `No-bid`, `Selected` (any case; `no bid` works) |
+| `quote_price` | 0 or more: `12500`, `12500.5` or `"$12,500.50"`; stored to the cent |
+| `net_terms` | e.g. `Net 30` |
+| `flags` | short labels: `["Competitor risk"]`, `["Not onboarded"]` (max 10, 40 chars each) |
+| `waiting_on` | exactly who has the ball: `Scott's formal quote` |
+| `next_step` | what we do next: `Call Scott if nothing by Tuesday` |
+| `follow_up` | when we follow up: `"2026-12-15"` (that whole day, Eastern) or an ISO date-time with offset. `follow_up_date` works too |
+
+Unknown fields get `422` (so a typo is not silently dropped), as do a bad role,
+status, email, price, date or an over-long text.
+
+**Message fields:** `direction` `outbound` (we sent it) or `inbound` (their reply),
+`summary` (one sentence, max 500), `outlook_thread_id` (the Outlook conversation id,
+so anyone can find the thread), `sent_at` (ISO with offset; default now). Messages
+are never edited; list order is `sent_at`, then id.
+
+**Kill gate:** `PUT .../outreach/gate {"kill_gate_at": "2026-12-15T15:00:00-05:00",
+"note": "No-bid unless 2 of 3 Dell quotes are in"}`. Both values are replaced;
+`{"kill_gate_at": null}` clears it.
+
+**The summary** (`GET .../outreach/summary`, the lead page, the brief):
+- `line`: one sentence, e.g. `0/3 supplier quotes in · Blocked: Dell Federal (Not
+  onboarded) · Waiting on Scott's formal quote · OVERDUE follow-up Thu Dec 10 9:00 AM
+  (Dell Federal) · kill gate Tue Dec 15 3:00 PM`. Times are Eastern.
+- `quotes`: `in` = contacts whose status is `Quoted` or `Selected`; `asked` = the
+  Installer, Supplier and Teaming contacts that are not `No-bid`. No-bids are counted
+  apart (`no_bid`); `Buyer` contacts never count as quotes. `by_role` splits it.
+- `counts` per status, `blocked` (who and why: the flags, else `waiting_on`),
+  `waiting_on` (who has the ball, soonest follow-up first), `selected`.
+- `next_deadline`: the earliest of the kill gate and the follow-up dates of contacts
+  that are not `No-bid`, with `overdue: true` once it has passed; `overdue` lists every
+  overdue follow-up; `kill_gate` has `passed`.
+
+Examples:
+
+```
+# partner-finder: a supplier we just emailed
+POST /opportunities/{id}/outreach
+{"company": "Dell Federal", "contact_name": "Pat Lee", "email": "pat.lee@dell.com",
+ "role": "Supplier", "ask": "3x Multi-user AutoCAD", "status": "Sent",
+ "waiting_on": "Dell's quote", "follow_up": "2026-12-14"}
+
+# ... and the email itself, with its Outlook thread
+POST /opportunities/{id}/outreach/{contact_id}/messages
+{"direction": "outbound", "summary": "Asked Dell for 3 multi-user AutoCAD seats, quote by Mon.",
+ "outlook_thread_id": "AAQkAGI2TG93AAA=", "sent_at": "2026-12-11T14:05:00-05:00"}
+
+# their reply
+POST /opportunities/{id}/outreach/{contact_id}/messages
+{"direction": "inbound", "summary": "Dell can't quote until we're onboarded as a reseller.",
+ "outlook_thread_id": "AAQkAGI2TG93AAA="}
+
+# bid-writer: record where it stands
+PATCH /opportunities/{id}/outreach/{contact_id}
+{"status": "Blocked", "flags": ["Not onboarded"], "waiting_on": "Dell's onboarding team",
+ "next_step": "Send the reseller form", "follow_up": "2026-12-14"}
+
+PATCH /opportunities/{id}/outreach/{other_id}
+{"status": "Quoted", "quote_price": 12500, "net_terms": "Net 30", "waiting_on": null}
+```
+
+With curl:
+
+```bash
+curl -s -X POST "$SCANNER/opportunities/$ID/outreach" \
+  -H "Authorization: Bearer $SCANNER_API_TOKEN_TEAM" -H "Content-Type: application/json" \
+  -d '{"company":"Clearwater Floors","contact_name":"Scott","role":"Installer",
+       "ask":"Clearwater labor + tile rec","status":"Waiting",
+       "waiting_on":"Scott'"'"'s formal quote","follow_up":"2026-12-15"}'
+curl -s "$SCANNER/opportunities/$ID/outreach/summary" -H "Authorization: Bearer $SCANNER_API_TOKEN_BOARD_KEEPER"
+```
+
+Changes send the `outreach.updated` event (section 4).
+
+## 6. Other useful reads
 
 - `GET /command-center` is one read-only call with Needs Julio, open bids (soonest first) and recent award research.
 - `GET /needs-julio` lists everything waiting on Julio (pending proposals and open questions), soonest deadline first.

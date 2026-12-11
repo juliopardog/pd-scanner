@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
+    JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
     Text, UniqueConstraint, create_engine, event,
 )
 
@@ -775,6 +775,62 @@ import_log = Table(
 )
 
 
+# ------------------------------------------------- outreach & quotes (bots) ---
+# Who we asked for what on one bid (installers, suppliers, teaming partners,
+# the buyer), the email trail with each, and an optional kill gate. New tables
+# only (scanner/outreach.py). Nothing here touches the lead or its status, and
+# no row is ever deleted: a contact changes by update, a message is append-only.
+
+# One row per contact on a bid. status is the contact's, never the lead's.
+outreach_contacts = Table(
+    "outreach_contacts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("company", String(255)),
+    Column("contact_name", String(255), nullable=True),
+    Column("email", String(320), nullable=True),
+    Column("role", String(16)),                       # Installer | Supplier | Teaming | Buyer
+    Column("ask", Text, nullable=True),               # what we asked for, one line
+    Column("status", String(16), index=True),         # Sent | Waiting | Replied | Quoted | Blocked | No-bid | Selected
+    Column("quote_cents", BigInteger, nullable=True), # price in whole cents (exact on SQLite and Postgres)
+    Column("net_terms", String(64), nullable=True),   # e.g. "Net 30"
+    Column("flags", JSON, nullable=True),             # ["Competitor risk", "Not onboarded"]
+    Column("waiting_on", Text, nullable=True),        # who has the ball
+    Column("next_step", Text, nullable=True),
+    Column("follow_up_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("follow_up_all_day", Boolean, nullable=True),   # a date with no time (end of that day, Eastern)
+    Column("created_by", String(64)),
+    Column("updated_by", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Every email sent to / received from a contact, one line each. Append-only.
+outreach_messages = Table(
+    "outreach_messages", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("contact_id", Integer, ForeignKey("outreach_contacts.id"), index=True),
+    Column("notice_id", String(64), index=True),
+    Column("sent_at", DateTime(timezone=True), index=True),
+    Column("direction", String(8)),                   # outbound | inbound
+    Column("summary", Text),
+    Column("outlook_thread_id", Text, nullable=True),
+    Column("created_by", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Optional explicit kill gate per bid (go / no-go cut-off). Not lead data.
+outreach_gates = Table(
+    "outreach_gates", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("kill_gate_at", DateTime(timezone=True), nullable=True),
+    Column("kill_gate_all_day", Boolean, nullable=True),
+    Column("note", Text, nullable=True),
+    Column("updated_by", String(64)),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+
 engine = create_engine(settings.database_url, future=True)
 
 if engine.dialect.name == "sqlite":
@@ -845,6 +901,12 @@ def ensure_schema() -> None:
                 conn.execute(text("ALTER TABLE bot_subscriptions ADD COLUMN signing_secret TEXT"))
             if "send_bearer" not in sub_cols:
                 conn.execute(text("ALTER TABLE bot_subscriptions ADD COLUMN send_bearer BOOLEAN"))
+        # Outreach & Quotes: new tables only (create_all makes them too; this
+        # keeps ensure_schema alone enough on an older database).
+        have = set(inspect(conn).get_table_names())
+        for t in (outreach_contacts, outreach_messages, outreach_gates):
+            if t.name not in have:
+                t.create(conn)
 
 
 def init_db() -> None:

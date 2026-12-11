@@ -946,7 +946,16 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "watch": _watch_item(notice_id),
             "gate": _gate_item(notice_id),
             "value": _value_item(notice_id),
-            "deadlines": _deadlines_item(notice_id)}
+            "deadlines": _deadlines_item(notice_id),
+            **_outreach_items(notice_id)}
+
+
+def _outreach_items(notice_id: str) -> dict:
+    """Outreach & Quotes for the lead page: `outreach` = {contacts (oldest first,
+    each with `messages` oldest first), gate}; `outreach_summary` = the summary."""
+    from . import outreach
+    o = outreach.for_notice(notice_id)
+    return {"outreach": {"contacts": o["contacts"], "gate": o["gate"]}, "outreach_summary": o["summary"]}
 
 
 def _deadlines_item(notice_id: str, sync: bool = True) -> Optional[dict]:
@@ -1551,6 +1560,10 @@ app.include_router(_gpr_router(caller))
 # ---- Shared bid record: facts, brief, status proposals, subscriptions (docs/bots.md) ----
 from .record_api import make_router as _record_router  # noqa: E402
 app.include_router(_record_router(auth, owner, lambda nid: _require_notice(nid)))
+
+# ---- Outreach & Quotes: contacts, email trail, kill gate (scanner/outreach.py) ----
+from .outreach_api import make_router as _outreach_router  # noqa: E402
+app.include_router(_outreach_router(auth, lambda nid: _require_notice(nid)))
 
 # The dashboard (installable web app). Mounted last so API routes win.
 if STATIC_DIR.is_dir():
