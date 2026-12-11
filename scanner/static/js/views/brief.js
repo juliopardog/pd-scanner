@@ -70,174 +70,239 @@ function summarySentence(s) {
   return txt.charAt(0).toUpperCase() + txt.slice(1) + ".";
 }
 
-// Decided "no": kept out of Top picks / Worth a look (still in Opportunities with "Show ones I passed on").
-const PASSED = ["no_bid", "not_interested", "lost", "not_useful"];
-const REJECTED_TAB = "Rejected Notices";
 
+// The briefing is Julio's inbox: only notices he has not answered yet. Every
+// list below counts HIS answers only (mine: true); a bot's Bid is a suggestion
+// that stays in New until he decides. Once he answers, the card moves:
+// Bid/Won → Pursuing, Interested → Interested, a rejection → Rejected Notices.
+const PURSUING_TAB = "Pursuing";
+const INTERESTED_TAB = "Interested";
 const RESEARCH_TAB = "Market Research - Review Later";
+const REJECTED_TAB = "Rejected Notices";
+const TABS = ["new", "pursuing", "interested", "research", "rejected"];
+
+function isPast(iso) { return !!iso && new Date(iso).getTime() < Date.now(); }
+
+function pursuingStrip(items) {
+  const open = items.filter((o) => o.label === "bid" && !isPast(o.response_deadline));
+  if (!items.length) return "";
+  const next = open.find((o) => o.response_deadline);
+  return html`<a class="pursuing-strip" href="#/brief?tab=pursuing" data-goto-tab="pursuing">
+    <span class="label">${PURSUING_TAB}</span>
+    <strong class="tabular">${num(open.length)}</strong> open bid${open.length === 1 ? "" : "s"}
+    ${next ? html`<span class="muted">· next due</span> <span class="grow">${next.title}</span> ${due(next.response_deadline)}` : html`<span class="grow"></span>`}
+    <span class="small">Open →</span></a>`;
+}
+
+function pursuingTab(items) {
+  const open = items.filter((o) => o.label === "bid" && !isPast(o.response_deadline));
+  const waiting = items.filter((o) => o.label === "bid" && isPast(o.response_deadline));
+  const won = items.filter((o) => o.label === "won");
+  const section = (title, list, note) => list.length ? html`
+    <div class="section-head section"><h2>${title} <span class="tabular muted">${num(list.length)}</span></h2></div>
+    ${note ? html`<p class="small muted" style="margin-top:0">${note}</p>` : ""}
+    <div class="picks">${list.map((o) => pickCard(o, { pursuing: true }))}</div>` : "";
+  if (!items.length) {
+    return empty("No bids being pursued yet.", "Click Bid on a notice in New and it moves here.");
+  }
+  return html`
+    ${section("Open bids", open, "Soonest deadline first.")}
+    ${section("Deadline passed · waiting on award", waiting, "Mark Won, or Lost / drop it, when you hear back.")}
+    ${section("Won", won)}`;
+}
 
 export async function render(el, { params = {}, ctx, isCurrent }) {
   mount(el, html`<div class="hero">${skeleton()}</div><div class="section">${skeleton(2)}</div>`);
-  let sys, act, picks, maybes, dueSoon, research, rejected;
-  try {
-    [sys, act, picks, maybes, dueSoon, research, rejected] = await Promise.all([
+  let tab = TABS.includes(params.tab) ? params.tab : "new";
+  let refreshing = false;
+
+  async function load() {
+    return Promise.all([
       ctx.refreshSystem(),
       get("/activity"),
-      // A notice marked Bid is a top pick even when the scorer rated it below Interested.
-      get("/opportunities", { bucket: "interested", also_labels: ["bid"], limit: 20, exclude_labels: PASSED,
-                              pursuit: "bid" }),
-      get("/opportunities", { bucket: "maybe", limit: 6, exclude_labels: PASSED, pursuit: "bid" }),
-      // Marked Interested or Bid stays here even when the notice is market research.
-      // Every one of them, not the first few: a later deadline must not fall off.
-      get("/opportunities", { bucket: ALL_BUCKETS, labels: ["interested", "bid"], sort: "deadline", limit: 100 }),
-      get("/opportunities", { bucket: ["interested", "maybe"], limit: 20, exclude_labels: PASSED,
+      get("/opportunities", { mine: true, unanswered: true, bucket: "interested", pursuit: "bid", limit: 50 }),
+      get("/opportunities", { mine: true, unanswered: true, bucket: "maybe", pursuit: "bid", limit: 50 }),
+      // Everything he chose to bid on, open or closed, until it is Won or rejected.
+      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["bid", "won"], open_only: false,
+                              sort: "deadline", limit: 200 }),
+      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["interested"], sort: "deadline", limit: 100 }),
+      get("/opportunities", { mine: true, unanswered: true, bucket: ["interested", "maybe"], limit: 50,
                               pursuit: "capture", sort: "deadline" }),
-      get("/opportunities", { rejected: true, sort: "updated", limit: 20 }),
+      get("/opportunities", { mine: true, rejected: true, sort: "updated", limit: 30 }),
     ]);
-  } catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
-  if (!isCurrent()) return;
-  sys = sys || {};
-  const s = act.summary;
-  const sinceTxt = act.since_source === "last_visit"
-    ? html`Since your last visit <span class="since">(${fmtWhen(act.since)})</span>:`
-    : act.since_source === "default" ? html`In the last 24 hours:` : html`Since ${fmtWhen(act.since)}:`;
-  const tile = (label, value, opts = {}) => html`
-    <a class="kpi${opts.hot && value ? " hot" : ""}" href="${opts.href || "#/activity"}">
-      <div class="label">${label}</div>
-      <div class="value ${value ? "" : "zero"}">${num(value)}</div>
-      <div class="sub ${opts.subClass || ""}">${opts.sub || ""}</div></a>`;
-  const events = timelineEvents(act).slice(0, 14);
-  const notes = act.annotations.slice(0, 3);
-  const pending = ctx.state.pendingProposals;
-  const best = sys.best_this_week;
-  const firstName = (ctx.state.user || "julio").replace(/^./, (c) => c.toUpperCase());
-  const nextScan = sys.next_cycle_at ? untilText(sys.next_cycle_at) : "—";
+  }
 
-  mount(el, html`
-    <section class="hero" aria-labelledby="brief-h">
-      <div class="label primary">01 / Brief · ${todayLong()}</div>
-      <h1 id="brief-h">${greeting()}, <span class="accent">${firstName}</span></h1>
-      <p class="summary">${sinceTxt} ${summarySentence(s)}</p>
-      <div class="label" style="margin-top:12px">Last scan ${ago(sys.last_cycle_at)} · next ${nextScan} · digest ${sys.digest_sent_today ? "sent today" : untilText(sys.next_digest_at)}</div>
-      ${(sys.scan_warnings || []).map((w) => html`<div class="label warn" style="margin-top:6px">${w}</div>`)}
-    </section>
-    <div class="kpis">
-      ${tile("New interested", s.new_interested, { hot: true, href: "#/opportunities?bucket=interested&sort=posted", sub: `${num(picks.total)} open bid${picks.total === 1 ? "" : "s"}` })}
-      ${tile("New maybe", s.new_maybe, { href: "#/opportunities?bucket=maybe&sort=posted", sub: `${num(maybes.total)} open bid${maybes.total === 1 ? "" : "s"}` })}
-      ${tile("Amended", s.amended, { href: "#/activity", sub: s.dropped ? `${s.dropped} dropped off` : "deadline or text changed" })}
-      ${tile("Due in 7 days", s.due_7_days, { hot: true, href: "#/opportunities?due=7&sort=deadline", sub: "bids only" })}
-      ${tile("Alerts sent", s.emails_sent + s.webhooks_sent, {
-        href: "#/activity?tab=alerts", sub: s.alerts_failed ? `${s.alerts_failed} failed` : "none failed",
-        subClass: s.alerts_failed ? "danger" : "" })}
-    </div>
+  function draw([sys, act, picks, maybes, pursuing, interested, research, rejected]) {
+    sys = sys || {};
+    const s = act.summary;
+    const sinceTxt = act.since_source === "last_visit"
+      ? html`Since your last visit <span class="since">(${fmtWhen(act.since)})</span>:`
+      : act.since_source === "default" ? html`In the last 24 hours:` : html`Since ${fmtWhen(act.since)}:`;
+    const tile = (label, value, opts = {}) => html`
+      <a class="kpi${opts.hot && value ? " hot" : ""}" href="${opts.href || "#/activity"}">
+        <div class="label">${label}</div>
+        <div class="value ${value ? "" : "zero"}">${num(value)}</div>
+        <div class="sub ${opts.subClass || ""}">${opts.sub || ""}</div></a>`;
+    const events = timelineEvents(act).slice(0, 14);
+    const notes = act.annotations.slice(0, 3);
+    const pending = ctx.state.pendingProposals;
+    const best = sys.best_this_week;
+    const firstName = (ctx.state.user || "julio").replace(/^./, (c) => c.toUpperCase());
+    const nextScan = sys.next_cycle_at ? untilText(sys.next_cycle_at) : "—";
+    const openBids = pursuing.items.filter((o) => o.label === "bid" && !isPast(o.response_deadline)).length;
+    const newCount = picks.total + maybes.total;
+    const tabBtn = (name, text, count, cls = "") => html`
+      <button type="button" role="tab" class="${cls}" data-brief-tab="${name}" aria-selected="${tab === name}">
+        ${text} <span class="tabular" data-tab-count="${name}">${num(count)}</span></button>`;
+    mount(el, html`
+      <section class="hero" aria-labelledby="brief-h">
+        <div class="label primary">01 / Brief · ${todayLong()}</div>
+        <h1 id="brief-h">${greeting()}, <span class="accent">${firstName}</span></h1>
+        <p class="summary">${sinceTxt} ${summarySentence(s)}</p>
+        <div class="label" style="margin-top:12px">Last scan ${ago(sys.last_cycle_at)} · next ${nextScan} · digest ${sys.digest_sent_today ? "sent today" : untilText(sys.next_digest_at)}</div>
+        ${(sys.scan_warnings || []).map((w) => html`<div class="label warn" style="margin-top:6px">${w}</div>`)}
+      </section>
+      <div class="kpis">
+        ${tile("Waiting for you", newCount, { hot: true, href: "#/brief", sub: `${num(picks.total)} strong · ${num(maybes.total)} maybe` })}
+        ${tile("Pursuing", openBids, { hot: true, href: "#/brief?tab=pursuing", sub: "open bids you chose" })}
+        ${tile("Amended", s.amended, { href: "#/activity", sub: s.dropped ? `${s.dropped} dropped off` : "deadline or text changed" })}
+        ${tile("Due in 7 days", s.due_7_days, { hot: true, href: "#/opportunities?due=7&sort=deadline", sub: "bids only" })}
+        ${tile("Alerts sent", s.emails_sent + s.webhooks_sent, {
+          href: "#/activity?tab=alerts", sub: s.alerts_failed ? `${s.alerts_failed} failed` : "none failed",
+          subClass: s.alerts_failed ? "danger" : "" })}
+      </div>
 
-    <div class="tabs section" role="tablist" aria-label="Bids or market research">
-      <button type="button" role="tab" data-brief-tab="bids" aria-selected="${!params.tab}">Bids</button>
-      <button type="button" role="tab" data-brief-tab="research" aria-selected="${params.tab === "research"}">${RESEARCH_TAB} <span class="tabular">${num(research.total)}</span></button>
-      <button type="button" role="tab" data-brief-tab="rejected" aria-selected="${params.tab === "rejected"}">${REJECTED_TAB} <span class="tabular">${num(rejected.total)}</span></button>
-    </div>
-    <div id="brief-bids" ${params.tab ? "hidden" : ""}>
-    <div class="grid-2">
-      <div>
-        <div class="section-head"><h2>Top picks</h2><a class="small" href="#/opportunities?bucket=interested">All interested →</a></div>
-        <div class="picks" id="picks">
-          ${picks.items.length ? picks.items.map((o) => pickCard(o)) : empty(
-            "No interested matches right now.",
-            html`The scanner is tracking ${num(sys.total_notices)} set-aside notices${best ? html`; the best new one this week scored <strong style="display:inline">${Math.round(best.score)}</strong> (<a href="#/opp/${encodeURIComponent(best.notice_id)}">${best.title}</a>)` : ""}. Interested starts at 50.`)}
+      ${pursuingStrip(pursuing.items)}
+
+      <div class="tabs section" role="tablist" aria-label="Briefing">
+        ${tabBtn("new", "New", newCount)}
+        ${tabBtn("pursuing", PURSUING_TAB, openBids, "tab-hot")}
+        ${tabBtn("interested", INTERESTED_TAB, interested.total)}
+        ${tabBtn("research", RESEARCH_TAB, research.total)}
+        ${tabBtn("rejected", REJECTED_TAB, rejected.total)}
+      </div>
+
+      <div data-brief-panel="new" ${tab === "new" ? "" : "hidden"}>
+      <div class="grid-2">
+        <div>
+          <p class="small muted" style="margin-top:0">Only notices you have not answered. Interested, Bid or Reject moves a card to its tab.</p>
+          <div class="section-head"><h2>Top picks</h2><a class="small" href="#/opportunities?bucket=interested">All interested →</a></div>
+          <div class="picks" data-answerable>
+            ${picks.items.length ? picks.items.map((o) => pickCard(o)) : empty(
+              "Nothing new waiting for you.",
+              html`The scanner is tracking ${num(sys.total_notices)} set-aside notices${best ? html`; the best new one this week scored <strong style="display:inline">${Math.round(best.score)}</strong> (<a href="#/opp/${encodeURIComponent(best.notice_id)}">${best.title}</a>)` : ""}. Interested starts at 50.`)}
+          </div>
+
+          <div class="section-head section"><h2>Worth a look</h2><a class="small" href="#/opportunities?bucket=maybe">All maybes →</a></div>
+          <div class="picks" data-answerable>
+            ${maybes.items.length ? maybes.items.map((o) => pickCard(o))
+              : html`<div class="card" style="padding:16px">${empty("No maybes waiting.", "Maybes score 35–49: worth a glance, not an alert.")}</div>`}
+          </div>
         </div>
 
-        <div class="section-head section"><h2>Worth a look</h2><a class="small" href="#/opportunities?bucket=maybe">All maybes →</a></div>
-        <div class="card flush list">
-          ${maybes.items.length ? maybes.items.map((o) => html`
-            <a class="list-item" href="#/opp/${encodeURIComponent(o.notice_id)}">
-              ${scoreRing(o.score, { size: "sm", bucket: o.bucket })}
-              <div class="grow"><div class="t">${o.title}</div><div class="s">${agency(o)}</div></div>
-              ${due(o.response_deadline)}
-            </a>`) : html`<div style="padding:16px">${empty("No maybes open.", "Maybes score 35–49: worth a glance, not an alert.")}</div>`}
+        <div>
+          <div class="section-head"><h2>What happened</h2><a class="small" href="#/activity">Full log →</a></div>
+          <div class="card">
+            ${events.length ? timeline(events) : empty("Quiet since your last visit.", "No scans, alerts or bot actions in this window.")}
+          </div>
+
+          <div class="section-head section"><h2>Bots said</h2><a class="small" href="#/bots">Bots →</a></div>
+          <div class="card stack">
+            ${pending ? html`<a class="btn" href="#/bots">${plural(pending, "proposal")} waiting for your review</a>` : html`<div class="muted small">No rule proposals waiting.</div>`}
+            ${notes.length ? notes.map((n) => {
+              const text = noteBody(n);
+              return html`
+              <div><div class="label">${noteLabel(n, { author: true })}</div>
+                <a href="#/opp/${encodeURIComponent(n.notice_id)}" class="small">${n.title}</a>
+                <div class="small muted">${text.length > 200 ? text.slice(0, 200) + "…" : text}</div></div>`;
+            })
+              : html`<div class="muted small">No new bot notes ${act.since_source === "last_visit" ? "since your last visit" : "in the last 24 hours"}.</div>`}
+          </div>
+          ${scanHealth(sys)}
+        </div>
+      </div>
+      </div>
+
+      <div data-brief-panel="pursuing" ${tab === "pursuing" ? "" : "hidden"}>
+        <div class="section-head"><h2>${PURSUING_TAB}</h2><a class="small" href="#/pipeline">Pipeline →</a></div>
+        <p class="small muted" style="margin-top:0">Every notice you marked Bid. It stays here after the deadline until you mark it Won, or Lost / drop it.</p>
+        <div data-answerable>${pursuingTab(pursuing.items)}</div>
+      </div>
+
+      <div data-brief-panel="interested" ${tab === "interested" ? "" : "hidden"}>
+        <div class="section-head"><h2>${INTERESTED_TAB}</h2></div>
+        <p class="small muted" style="margin-top:0">You marked these Interested. Click Bid when you decide to go, or Reject.</p>
+        <div class="picks" data-answerable>
+          ${interested.items.length ? interested.items.map((o) => pickCard(o))
+            : empty("Nothing marked Interested.", "Click Interested on a notice in New and it moves here.")}
         </div>
       </div>
 
-      <div>
-        <div class="section-head"><h2>Due soon</h2><a class="small" href="#/pipeline">Pipeline →</a></div>
-        <div class="card flush list">
-          ${dueSoon.items.length ? dueSoon.items.map((o) => html`
-            <a class="list-item" href="#/opp/${encodeURIComponent(o.notice_id)}">
-              <div class="grow"><div class="t">${o.title}</div><div class="s">${labelBadge(o.label)} ${captureBadge(o.pursuit)} ${agency(o)}</div></div>
-              ${due(o.response_deadline)}
-            </a>`) : html`<div style="padding:16px">${empty("Nothing marked yet.", "Mark a notice Interested or Bid and it shows here, soonest deadline first.")}</div>`}
+      <div data-brief-panel="research" ${tab === "research" ? "" : "hidden"}>
+        <div class="section-head">
+          <h2>${RESEARCH_TAB}</h2>
+          <a class="small" href="#/opportunities?pursuit=capture">All →</a>
         </div>
+        <p class="small muted" style="margin-top:0">Not a bid yet, and not answered yet. Sources sought, requests for information, presolicitations, special notices, and white-paper calls.</p>
+        <div class="picks" data-answerable>
+          ${research.items.length ? research.items.map((o) => pickCard(o))
+            : empty("No market research waiting.", "Sources sought, RFIs, presolicitations, special notices, and white-paper calls land here.")}
+        </div>
+      </div>
 
-        <div class="section-head section"><h2>What happened</h2><a class="small" href="#/activity">Full log →</a></div>
-        <div class="card">
-          ${events.length ? timeline(events) : empty("Quiet since your last visit.", "No scans, alerts or bot actions in this window.")}
+      <div data-brief-panel="rejected" ${tab === "rejected" ? "" : "hidden"}>
+        <div class="section-head">
+          <h2>${REJECTED_TAB}</h2>
+          <a class="small" href="#/opportunities?tab=rejected">All ${num(rejected.total)} →</a>
         </div>
-
-        <div class="section-head section"><h2>Bots said</h2><a class="small" href="#/bots">Bots →</a></div>
-        <div class="card stack">
-          ${pending ? html`<a class="btn" href="#/bots">${plural(pending, "proposal")} waiting for your review</a>` : html`<div class="muted small">No rule proposals waiting.</div>`}
-          ${notes.length ? notes.map((n) => {
-            const text = noteBody(n);
-            return html`
-            <div><div class="label">${noteLabel(n, { author: true })}</div>
-              <a href="#/opp/${encodeURIComponent(n.notice_id)}" class="small">${n.title}</a>
-              <div class="small muted">${text.length > 200 ? text.slice(0, 200) + "…" : text}</div></div>`;
-          })
-            : html`<div class="muted small">No new bot notes ${act.since_source === "last_visit" ? "since your last visit" : "in the last 24 hours"}.</div>`}
-        </div>
-        ${scanHealth(sys)}
-      </div>
-    </div>
-    </div>
-    <div id="brief-research" ${params.tab === "research" ? "" : "hidden"}>
-      <div class="section-head">
-        <h2>${RESEARCH_TAB}</h2>
-        <a class="small" href="#/opportunities?pursuit=capture">All ${num(research.total)} →</a>
-      </div>
-      <p class="small muted" style="margin-top:0">Not a bid yet. Sources sought, requests for information, presolicitations, special notices, and white-paper calls. Look at these after the bids.</p>
-      <div class="card flush list">
-        ${research.items.length ? research.items.map((o) => html`
-          <a class="list-item" href="#/opp/${encodeURIComponent(o.notice_id)}">
-            ${scoreRing(o.score, { size: "sm", bucket: o.bucket })}
-            <div class="grow"><div class="t">${o.title}</div>
-              <div class="s">${captureBadge(o.pursuit)} <span class="badge">${o.type || "Notice"}</span> ${agency(o)}</div></div>
-            ${due(o.response_deadline)}
-          </a>`) : html`<div style="padding:16px">${empty("No market research waiting.", "Sources sought, RFIs, presolicitations, special notices, and white-paper calls land here.")}</div>`}
-      </div>
-    </div>
-    <div id="brief-rejected" ${params.tab === "rejected" ? "" : "hidden"}>
-      <div class="section-head">
-        <h2>${REJECTED_TAB}</h2>
-        <a class="small" href="#/opportunities?tab=rejected">All ${num(rejected.total)} →</a>
-      </div>
-      <p class="small muted" style="margin-top:0">Notices you rejected, with the reason and what you wrote. They stay here. The scorer's automatic drops are a different list.</p>
-      <div class="card flush list">
-        ${rejected.items.length ? rejected.items.map((o) => html`
+        <p class="small muted" style="margin-top:0">Notices you rejected, with the reason and what you wrote. They stay here. The scorer's automatic drops are a different list.</p>
+        ${rejected.items.length ? html`<div class="card flush list">${rejected.items.map((o) => html`
           <a class="list-item" href="#/opp/${encodeURIComponent(o.notice_id)}">
             ${scoreRing(o.rejection_score != null ? o.rejection_score : o.score, { size: "sm", bucket: o.bucket })}
             <div class="grow"><div class="t">${o.title}</div>
               <div class="s">${labelBadge(o.rejection_reason)} ${captureBadge(o.pursuit)} <span class="badge">${o.rejection_notice_type || o.type || "Notice"}</span></div>
               ${o.rejection_note ? html`<div class="s">${o.rejection_note}</div>` : ""}</div>
             ${due(o.response_deadline)}
-          </a>`) : html`<div style="padding:16px">${empty("You have not rejected anything.", "Reject a notice and say why. Not interested, no-bid, lost, and not useful all stay on this list.")}</div>`}
-      </div>
-    </div>`);
+          </a>`)}</div>` : html`<div class="card" style="padding:16px">${empty("You have not rejected anything.", "Reject a notice and say why. Not interested, no-bid, lost, and not useful all stay on this list.")}</div>`}
+      </div>`);
 
-  function showBriefTab(name) {
-    const researchOn = name === "research";
-    el.querySelector("#brief-bids").hidden = name !== "bids";
-    el.querySelector("#brief-research").hidden = !researchOn;
-    el.querySelector("#brief-rejected").hidden = name !== "rejected";
+    el.querySelectorAll("[data-answerable]").forEach((box) => bindQuickActions(box, { onDone: moved }));
+    // Bound to elements this draw created, so a redraw never stacks listeners.
+    el.querySelectorAll(".tabs, .pursuing-strip").forEach((node) => node.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-brief-tab], [data-goto-tab]");
+      if (!b) return;
+      e.preventDefault();
+      showTab(b.dataset.briefTab || b.dataset.gotoTab);
+    }));
+  }
+
+  function showTab(name) {
+    tab = name;
+    el.querySelectorAll("[data-brief-panel]").forEach((p) => { p.hidden = p.dataset.briefPanel !== name; });
     el.querySelectorAll("[data-brief-tab]").forEach((b) => {
       b.setAttribute("aria-selected", String(b.dataset.briefTab === name));
     });
-    const hash = name === "bids" ? "#/brief" : `#/brief?tab=${name}`;
+    const hash = name === "new" ? "#/brief" : `#/brief?tab=${name}`;
     if (location.hash !== hash) history.replaceState(null, "", hash);
   }
-  el.querySelector(".tabs").addEventListener("click", (e) => {
-    const b = e.target.closest("[data-brief-tab]");
-    if (b) showBriefTab(b.dataset.briefTab);
-  });
 
-  bindQuickActions(el.querySelector("#picks"));
+  /** He answered: take the card out now, then reload every tab quietly so it lands in its new place. */
+  async function moved(id) {
+    el.querySelectorAll(`[data-notice="${CSS.escape(id)}"]`).forEach((c) => c.remove());
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const data = await load();
+      if (!isCurrent()) return;
+      const y = window.scrollY;
+      draw(data);
+      window.scrollTo(0, y);
+    } catch { /* the card is already gone; the next visit reloads */ } finally { refreshing = false; }
+  }
+
+  let data;
+  try { data = await load(); } catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
+  if (!isCurrent()) return;
+  draw(data);
   post("/auth/seen").catch(() => {});
 }

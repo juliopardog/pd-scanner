@@ -421,6 +421,28 @@ def test_top_picks_keep_a_bid_the_scorer_rated_lower(client):
     assert picks["total"] == 2
 
 
+def test_briefing_counts_only_julios_answers(client):
+    """New = nothing Julio answered (a bot's Bid is only a suggestion); his Bid goes to Pursuing."""
+    seed(notice("botbid"), notice("mybid"), notice("mine_no"), notice("fresh"))
+    client.post("/opportunities/botbid/feedback", json={"label": "bid"}, headers=BOT)
+    login(client)
+    me = {"Origin": ORIGIN}
+    client.post("/opportunities/mybid/feedback", json={"label": "bid"}, headers=me)
+    client.post("/opportunities/mine_no/feedback", json={"label": "no_bid", "note": "too far"}, headers=me)
+    ids = lambda r: {i["notice_id"] for i in r.json()["items"]}
+    new = client.get("/opportunities", params={"mine": "true", "unanswered": "true", "bucket": "interested",
+                                               "pursuit": "bid"}, headers=me)
+    assert ids(new) == {"botbid", "fresh"}
+    pursuing = client.get("/opportunities", params={"mine": "true", "labels": ["bid", "won"], "open_only": "false",
+                                                    "bucket": ["interested", "maybe", "not_useful"]}, headers=me)
+    assert ids(pursuing) == {"mybid"}
+    rejected = client.get("/opportunities", params={"mine": "true", "rejected": "true"}, headers=me)
+    assert ids(rejected) == {"mine_no"}
+    # Without mine, the bot's label still counts (Opportunities page, bots).
+    anyone = client.get("/opportunities", params={"labels": "bid"}, headers=me)
+    assert ids(anyone) == {"botbid", "mybid"}
+
+
 def test_activity_since_last_visit(client):
     login(client)
     assert client.get("/activity").json()["since_source"] == "default"

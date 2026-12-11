@@ -409,6 +409,14 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; overflow-x: auto; }
 .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 12px; color: var(--muted-foreground); font-weight: 600; cursor: pointer; white-space: nowrap; }
 .tabs button[aria-selected="true"] { color: var(--foreground); border-bottom-color: var(--primary); }
+/* Pursuing: the bids Julio chose, always easy to find. */
+.tabs button.tab-hot { color: var(--primary); }
+.tabs button.tab-hot [data-tab-count] { background: var(--primary); color: var(--primary-foreground); border-radius: 99px; padding: 1px 7px; margin-left: 4px; }
+.tabs button.tab-hot[aria-selected="true"] { background: var(--primary-soft); }
+.pursuing-strip { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 12px 16px; border: 1px solid oklch(86% .24 152 / .45); border-radius: var(--radius); background: var(--primary-soft); color: var(--foreground); box-shadow: 0 0 18px oklch(86% .24 152 / .12); }
+.pursuing-strip:hover { text-decoration: none; box-shadow: 0 0 22px var(--primary-glow); }
+.pursuing-strip strong { font: 400 24px/1 var(--font-display); color: var(--primary); }
+.pursuing-strip .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kv { display: grid; grid-template-columns: minmax(120px, max-content) 1fr; gap: 6px 16px; font-size: 14px; margin: 0; }
 .kv dt { color: var(--muted-foreground); }
 .kv dd { margin: 0; overflow-wrap: anywhere; }

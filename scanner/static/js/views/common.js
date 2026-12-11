@@ -5,7 +5,7 @@ import {
   REJECT_REASONS, scoreRing, setAsideBadge, toast, topReasons, trackName,
 } from "../ui.js";
 
-export function pickCard(o, { actions = true } = {}) {
+export function pickCard(o, { actions = true, pursuing = false } = {}) {
   const tag = bidCallTag(o.fit_bid_emoji, o.fit_bid_label);
   const score = `fit ${o.fit_score != null ? Math.round(o.fit_score) : "—"}`;
   const head = tag ? `${tag} · ${score} · ${o.fit_author || "bot"}` : `${o.fit_author || "bot"} · ${score}`;
@@ -26,9 +26,27 @@ export function pickCard(o, { actions = true } = {}) {
       </div>
       ${reasonList(topReasons(o.reasons, 3))}
       ${fit}
-      ${actions ? quickActions(o) : ""}
+      ${actions ? (pursuing ? pursuingActions(o) : quickActions(o)) : ""}
     </div>
   </article>`;
+}
+
+/** A bid already being pursued: it ends Won, or as a rejection (Lost, No-bid). */
+export function pursuingActions(o) {
+  return html`<div class="actions" role="group" aria-label="Outcome">
+    ${o.label === "won" ? "" : html`<button class="btn sm primary" data-quick="won" data-id="${o.notice_id}">Won</button>`}
+    <button class="btn sm ghost" type="button" data-reject="${o.notice_id}">Lost / drop it</button>
+  </div>
+  <form class="reject-box" hidden data-reject-form="${o.notice_id}">
+    <label class="label" for="rej-${o.notice_id}">Reason</label>
+    <select class="input" id="rej-${o.notice_id}" name="reason">
+      ${[REJECT_REASONS.find(([k]) => k === "lost"), ...REJECT_REASONS.filter(([k]) => k !== "lost")]
+        .map(([k, t]) => html`<option value="${k}">${t}</option>`)}
+    </select>
+    <label class="label" for="rej-note-${o.notice_id}">Why</label>
+    <textarea class="input" id="rej-note-${o.notice_id}" name="note" maxlength="4000" placeholder="What should we remember?"></textarea>
+    <button class="btn sm" type="submit">Save</button>
+  </form>`;
 }
 
 export function quickActions(o) {

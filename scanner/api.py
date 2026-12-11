@@ -242,10 +242,15 @@ SUMMARY_COLS = [
 EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportunities.c.set_aside]
 
 
-def _latest_label(pid: str):
-    """(subquery of latest feedback id per notice, aliased feedback table)."""
-    latest = (select(feedback.c.notice_id, func.max(feedback.c.id).label("fid"))
-              .where(feedback.c.profile_id == pid).group_by(feedback.c.notice_id).subquery("latest_fb"))
+def _latest_label(pid: str, author: Optional[str] = None):
+    """(subquery of latest feedback id per notice, aliased feedback table).
+
+    With `author`, only that person's feedback counts: a bot's Bid suggestion
+    is not Julio's answer."""
+    q = select(feedback.c.notice_id, func.max(feedback.c.id).label("fid")).where(feedback.c.profile_id == pid)
+    if author:
+        q = q.where(feedback.c.author == author)
+    latest = q.group_by(feedback.c.notice_id).subquery("latest_fb")
     return latest, feedback.alias("fb_label")
 
 
@@ -737,6 +742,8 @@ def list_opportunities(
     also_labels: Optional[list[str]] = Query(
         default=None, description="also list notices whose latest label is one of these, whatever their bucket, e.g. bid"),
     rejected: bool = Query(default=False, description="Julio's manual rejections only (every one, including closed)"),
+    mine: bool = Query(default=False, description="labels mean the signed-in person's own answers; bot labels are ignored"),
+    unanswered: bool = Query(default=False, description="only notices with no label yet (with mine: none of his own)"),
     limit: int = Query(default=50, le=500),
     offset: int = 0,
 ) -> dict:
@@ -747,7 +754,7 @@ def list_opportunities(
         open_only = False
         pursuit = None
     buckets = bucket or ["interested", "maybe"]
-    latest, fbl = _latest_label(pid)
+    latest, fbl = _latest_label(pid, settings.dashboard_user if mine else None)
     latest_rej = (select(rejections.c.notice_id, func.max(rejections.c.id).label("rid"))
                   .where(rejections.c.profile_id == pid).group_by(rejections.c.notice_id).subquery("latest_rej"))
     rej = rejections.alias("rej")
@@ -804,6 +811,8 @@ def list_opportunities(
         conds.append(fbl.c.label.in_(labels))
     if exclude_labels:
         conds.append(or_(fbl.c.label.is_(None), fbl.c.label.notin_(exclude_labels)))
+    if unanswered:
+        conds.append(fbl.c.label.is_(None))
     joined = (scores.join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
               .outerjoin(latest, latest.c.notice_id == scores.c.notice_id)
               .outerjoin(fbl, fbl.c.id == latest.c.fid)
