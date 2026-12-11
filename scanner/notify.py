@@ -84,6 +84,47 @@ def _record_failure(conn, row: dict, profile_id: str, channel: str, detail: str)
             notice_version=row["notice_version"], detail=(detail or "")[:2000], failed_at=utcnow()))
 
 
+def _without_given_up(conn, profile_id: str, channel: str, rows: list[dict]) -> tuple[list[dict], int]:
+    """Drop matches whose send on `channel` already failed SCANNER_ALERT_MAX_ATTEMPTS
+    times for this alert version (they stay listed as failures on the dashboard)."""
+    if not rows:
+        return rows, 0
+    cap = max(int(settings.alert_max_attempts), 1)
+    counts = {(r.notice_id, r.notice_version): r.n for r in conn.execute(
+        select(notification_failures.c.notice_id, notification_failures.c.notice_version,
+               func.count().label("n"))
+        .where(notification_failures.c.profile_id == profile_id, notification_failures.c.channel == channel,
+               notification_failures.c.notice_id.in_([r["notice_id"] for r in rows]))
+        .group_by(notification_failures.c.notice_id, notification_failures.c.notice_version))}
+    keep = [r for r in rows if counts.get((r["notice_id"], r["notice_version"]), 0) < cap]
+    return keep, len(rows) - len(keep)
+
+
+def _digest_sections(profiles: dict[str, dict], pid: str, now=None) -> list[tuple[str, object]]:
+    """Alerts held for the digest (notify.email.alerts / SCANNER_ALERT_EMAILS = digest):
+    [(text, mark_as_digested)]. A broken section never blocks the digest."""
+    from . import alerting
+    out = []
+    cfg = profiles[pid].get("notify") or {}
+    try:
+        from . import deadlines
+        out.append(deadlines.digest_pending(pid, now))
+    except Exception as e:
+        out.append((f"Deadline alerts unavailable ({type(e).__name__}).", lambda: None))
+    try:
+        from . import watcher
+        out.append(watcher.digest_pending(pid, now))
+    except Exception as e:
+        out.append((f"Re-validation alerts unavailable ({type(e).__name__}).", lambda: None))
+    if alerting.email_mode(cfg, "site_visit") == "digest":
+        try:
+            from . import gate
+            out.append(gate.digest_pending(profiles, pid))
+        except Exception as e:
+            out.append((f"Site visits unavailable ({type(e).__name__}).", lambda: None))
+    return [(t, m) for t, m in out if t]
+
+
 def payload(row: dict, profile_id: str) -> dict:
     deadline = row.get("response_deadline")
     if deadline is not None and deadline.tzinfo is None:   # stored as UTC
@@ -238,7 +279,10 @@ def _health_line() -> str:
         return f"System status unavailable ({type(e).__name__})."
 
 
-def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) -> dict:
+def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, now=None) -> dict:
+    """Match webhooks, instant match emails and (digest=True) the daily digest.
+    `now` (tests) is the clock for the held-alert sections of the digest."""
+    from . import alerting
     stats: dict[str, dict] = {}
     with engine.connect() as conn:
         for pid, profile in profiles.items():
@@ -250,6 +294,7 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) 
             if (cfg.get("webhook") or {}).get("enabled"):
                 min_score = float((cfg.get("webhook") or {}).get("min_score") or 0)
                 rows = _pending(conn, pid, "webhook", ("interested", "maybe"), min_score)
+                rows, gave_up = _without_given_up(conn, pid, "webhook", rows)
                 if not settings.webhook_url and not dry_run:
                     s["webhook"] = f"{len(rows)} pending; SCANNER_WEBHOOK_URL not set"
                 else:
@@ -264,9 +309,11 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) 
                         if ok:
                             sent += 1; _record(conn, row, pid, "webhook", "sent", detail)
                         else:
-                            failed += 1   # not in notifications -> retried next run
+                            failed += 1   # not in notifications -> retried next run (capped)
                             _record_failure(conn, row, pid, "webhook", detail)
                     s["webhook"] = {"sent": sent, "failed": failed}
+                    if gave_up:
+                        s["webhook"]["gave_up"] = gave_up
 
             email_cfg = cfg.get("email") or {}
             to = email_cfg.get("to") or []
@@ -274,9 +321,17 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) 
                 continue
             smtp_ready = bool(settings.smtp_host and to)
 
-            # 2) instant email for top matches
+            # 2) instant email for top matches ("digest" / "off": recorded, not emailed now;
+            #    the daily digest lists every useful match anyway)
             rows = _pending(conn, pid, "email", ("interested",), th.get("instant_alert", 70))
-            if rows and (smtp_ready or dry_run):
+            rows, gave_up = _without_given_up(conn, pid, "email", rows)
+            mode = alerting.email_mode(cfg, "match")
+            if rows and mode != "instant":
+                if not dry_run:
+                    for row in rows:
+                        _record(conn, row, pid, "email", "skipped", f"instant email {mode} (notify.email.alerts)")
+                s["email"] = {"matches": len(rows), "mode": mode}
+            elif rows and (smtp_ready or dry_run):
                 if len(rows) == 1 and alert_label(rows[0]):
                     subject = f"[{pid}] {alert_label(rows[0])}"
                 else:
@@ -291,22 +346,35 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False) 
                 s["email"] = {"matches": len(rows), "ok": ok, "detail": detail}
             elif rows:
                 s["email"] = f"{len(rows)} pending; SMTP or notify.email.to not configured"
+            if gave_up:
+                s["email_gave_up"] = gave_up
 
-            # 3) daily digest of everything useful not yet digested
-            if digest and email_cfg.get("daily_digest"):
-                rows = _pending(conn, pid, "digest", ("interested", "maybe"))
-                if rows and (smtp_ready or dry_run):
+            # 3) daily digest of everything useful not yet digested, plus the
+            #    alerts held for it (deadlines, re-validation, site visits)
+            wants_digest = email_cfg.get("daily_digest") or any(
+                alerting.email_mode(cfg, k) in ("digest", "split") for k in alerting.KINDS)
+            if digest and wants_digest:
+                rows = _pending(conn, pid, "digest", ("interested", "maybe")) if email_cfg.get("daily_digest") \
+                    else []
+                sections = _digest_sections(profiles, pid, now)
+                if (rows or sections) and (smtp_ready or dry_run):
                     subject = f"[{pid}] Daily digest: {len(rows)} opportunities"
-                    ok, detail = (True, "dry run") if dry_run else send_email(to, subject, rows,
-                                                                               intro=_digest_intro())
+                    if sections:
+                        subject += f" + {len(sections)} held alert section{'s' if len(sections) > 1 else ''}"
+                    intro = _digest_intro()
+                    if sections:
+                        intro += "\n\n" + "\n\n".join(t for t, _ in sections)
+                    ok, detail = (True, "dry run") if dry_run else send_email(to, subject, rows, intro=intro)
                     if ok and not dry_run:
                         for row in rows:
                             _record(conn, row, pid, "digest", "sent", detail)
+                        for _, mark in sections:
+                            mark()
                     elif not ok:
                         for row in rows:
                             _record_failure(conn, row, pid, "digest", detail)
-                    s["digest"] = {"matches": len(rows), "ok": ok}
-                elif rows:
+                    s["digest"] = {"matches": len(rows), "ok": ok, "held_sections": len(sections)}
+                elif rows or sections:
                     s["digest"] = f"{len(rows)} pending; SMTP or notify.email.to not configured"
         conn.commit()
     return stats
