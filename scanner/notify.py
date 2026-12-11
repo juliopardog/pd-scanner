@@ -81,26 +81,36 @@ def _record_failure(conn, row: dict, profile_id: str, channel: str, detail: str)
     with conn.begin_nested():
         conn.execute(insert(notification_failures).values(
             notice_id=row["notice_id"], profile_id=profile_id, channel=channel,
-            notice_version=row["notice_version"], detail=(detail or "")[:2000], failed_at=utcnow()))
+            notice_version=row["notice_version"], alert_version=_alert_version(row),
+            detail=(detail or "")[:2000], failed_at=utcnow()))
 
 
 def _without_given_up(conn, profile_id: str, channel: str, rows: list[dict]) -> tuple[list[dict], int]:
     """Drop matches whose send on `channel` already failed SCANNER_ALERT_MAX_ATTEMPTS
-    times for this alert version (they stay listed as failures on the dashboard)."""
+    times for this ALERT version (the same key _pending and notifications use, so a
+    description-only edit does not reset the allowance). They stay listed as
+    failures on the dashboard. Failures logged before alert_version was stored are
+    matched on their content version, as they were."""
     if not rows:
         return rows, 0
     cap = max(int(settings.alert_max_attempts), 1)
-    counts = {(r.notice_id, r.notice_version): r.n for r in conn.execute(
-        select(notification_failures.c.notice_id, notification_failures.c.notice_version,
-               func.count().label("n"))
-        .where(notification_failures.c.profile_id == profile_id, notification_failures.c.channel == channel,
-               notification_failures.c.notice_id.in_([r["notice_id"] for r in rows]))
-        .group_by(notification_failures.c.notice_id, notification_failures.c.notice_version))}
-    keep = [r for r in rows if counts.get((r["notice_id"], r["notice_version"]), 0) < cap]
+    f = notification_failures
+    by_alert: dict[tuple, int] = {}
+    legacy: dict[tuple, int] = {}
+    for r in conn.execute(select(f.c.notice_id, f.c.alert_version, f.c.notice_version, func.count().label("n"))
+                          .where(f.c.profile_id == profile_id, f.c.channel == channel,
+                                 f.c.notice_id.in_([r["notice_id"] for r in rows]))
+                          .group_by(f.c.notice_id, f.c.alert_version, f.c.notice_version)):
+        if r.alert_version is not None:
+            by_alert[(r.notice_id, r.alert_version)] = by_alert.get((r.notice_id, r.alert_version), 0) + r.n
+        else:
+            legacy[(r.notice_id, r.notice_version)] = legacy.get((r.notice_id, r.notice_version), 0) + r.n
+    keep = [r for r in rows if by_alert.get((r["notice_id"], _alert_version(r)), 0)
+            + legacy.get((r["notice_id"], r.get("notice_version")), 0) < cap]
     return keep, len(rows) - len(keep)
 
 
-def _digest_sections(profiles: dict[str, dict], pid: str, now=None) -> list[tuple[str, object]]:
+def _digest_sections(profiles: dict[str, dict], pid: str, now=None, dry_run: bool = False) -> list[tuple[str, object]]:
     """Alerts held for the digest (notify.email.alerts / SCANNER_ALERT_EMAILS = digest):
     [(text, mark_as_digested)]. A broken section never blocks the digest."""
     from . import alerting
@@ -108,12 +118,20 @@ def _digest_sections(profiles: dict[str, dict], pid: str, now=None) -> list[tupl
     cfg = profiles[pid].get("notify") or {}
     try:
         from . import deadlines
-        out.append(deadlines.digest_pending(pid, now))
+        if alerting.email_mode(cfg, "deadline") == "off":
+            if not dry_run:
+                deadlines.cancel_held(pid, now)      # turned off since they were held: never emailed
+        else:
+            out.append(deadlines.digest_pending(pid, now, profile=profiles[pid], dry_run=dry_run))
     except Exception as e:
         out.append((f"Deadline alerts unavailable ({type(e).__name__}).", lambda: None))
     try:
         from . import watcher
-        out.append(watcher.digest_pending(pid, now))
+        if alerting.email_mode(cfg, "revalidation") == "off":
+            if not dry_run:
+                watcher.cancel_held(pid, now)
+        else:
+            out.append(watcher.digest_pending(pid, now))
     except Exception as e:
         out.append((f"Re-validation alerts unavailable ({type(e).__name__}).", lambda: None))
     if alerting.email_mode(cfg, "site_visit") == "digest":
@@ -354,9 +372,15 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, 
             wants_digest = email_cfg.get("daily_digest") or any(
                 alerting.email_mode(cfg, k) in ("digest", "split") for k in alerting.KINDS)
             if digest and wants_digest:
-                rows = _pending(conn, pid, "digest", ("interested", "maybe")) if email_cfg.get("daily_digest") \
-                    else []
-                sections = _digest_sections(profiles, pid, now)
+                if email_cfg.get("daily_digest"):
+                    rows = _pending(conn, pid, "digest", ("interested", "maybe"))
+                elif alerting.email_mode(cfg, "match") == "digest":
+                    # no daily digest of everything, but instant match emails are held for it:
+                    # send exactly those (the matches the instant email would have carried)
+                    rows = _pending(conn, pid, "digest", ("interested",), th.get("instant_alert", 70))
+                else:
+                    rows = []
+                sections = _digest_sections(profiles, pid, now, dry_run)
                 if (rows or sections) and (smtp_ready or dry_run):
                     subject = f"[{pid}] Daily digest: {len(rows)} opportunities"
                     if sections:

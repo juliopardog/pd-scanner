@@ -578,6 +578,15 @@ def _retry_failed_alerts(profiles: dict[str, dict], since: datetime) -> int:
     return sent
 
 
+def cancel_held(profile_id: str, now: Optional[datetime] = None) -> int:
+    """Re-validation emails turned off: alerts held for the digest are not emailed later."""
+    now = now or utcnow()
+    with engine.begin() as conn:
+        return conn.execute(update(watch_events).where(
+            watch_events.c.profile_id == profile_id, watch_events.c.email_status == "digest")
+            .values(email_status="off", email_at=now)).rowcount or 0
+
+
 def digest_pending(profile_id: str, now: Optional[datetime] = None) -> tuple[str, Callable[[], None]]:
     """(text, mark) for RE-VALIDATION REQUIRED alerts held for the daily digest
     (notify.email.alerts.revalidation: digest). Each one is listed in one digest."""

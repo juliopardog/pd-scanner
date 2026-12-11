@@ -233,9 +233,12 @@ notification_failures = Table(
     Column("notice_id", String(64), index=True),
     Column("profile_id", String(64), index=True),
     Column("channel", String(16)),
-    Column("notice_version", Integer),
+    Column("notice_version", Integer),               # content version (scores.notice_version)
     Column("detail", Text),
     Column("failed_at", DateTime(timezone=True), default=utcnow, index=True),
+    # Alert version (opportunities.alert_version) the retry cap counts by. Added
+    # later (nullable, ensure_schema); NULL on older rows.
+    Column("alert_version", Integer),
 )
 
 # A human decision on a bot proposal (proposals.status is updated too).
@@ -938,6 +941,15 @@ def ensure_schema() -> None:
             for name, ddl in extra:
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        if "notification_failures" in inspect(conn).get_table_names() and "alert_version" not in {
+                c["name"] for c in inspect(conn).get_columns("notification_failures")}:
+            conn.execute(text("ALTER TABLE notification_failures ADD COLUMN alert_version INTEGER"))
+        # Alert rows from before the slot column: copy the slot from the deadline row they
+        # point at (alert bookkeeping only; deadlines and leads are not touched).
+        if "deadline_alerts" in inspect(conn).get_table_names() and "notice_deadlines" in inspect(conn).get_table_names():
+            conn.execute(text(
+                "UPDATE deadline_alerts SET slot = COALESCE((SELECT nd.slot FROM notice_deadlines nd "
+                "WHERE nd.id = deadline_alerts.deadline_id), '') WHERE slot IS NULL"))
 
 
 def init_db() -> None:

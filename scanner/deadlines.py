@@ -474,9 +474,15 @@ def due_alerts(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
             if not nids:
                 continue
             done: dict[tuple, list] = {}
-            for r in conn.execute(select(deadline_alerts).where(deadline_alerts.c.profile_id == pid,
-                                                                deadline_alerts.c.notice_id.in_(nids))):
-                done.setdefault(milestone_key(r.notice_id, r.kind, r.slot, r.deadline_at, r.threshold), []).append(r)
+            by_row: dict[tuple, list] = {}       # (deadline_id, threshold): what uq_deadline_alert enforces
+            for r in conn.execute(select(deadline_alerts, notice_deadlines.c.slot.label("row_slot"))
+                                  .select_from(deadline_alerts.outerjoin(
+                                      notice_deadlines, notice_deadlines.c.id == deadline_alerts.c.deadline_id))
+                                  .where(deadline_alerts.c.profile_id == pid, deadline_alerts.c.notice_id.in_(nids))):
+                # rows from before the slot column have slot NULL: take it from the deadline row they point at
+                slot = r.slot if r.slot is not None else (r.row_slot or "")
+                done.setdefault(milestone_key(r.notice_id, r.kind, slot, r.deadline_at, r.threshold), []).append(r)
+                by_row.setdefault((r.deadline_id, r.threshold), []).append(r)
             for r in conn.execute(select(notice_deadlines).where(notice_deadlines.c.notice_id.in_(nids),
                                                                  notice_deadlines.c.active.is_(True))):
                 left = as_utc(r.at) - now
@@ -486,7 +492,7 @@ def due_alerts(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
                 if not crossed:
                     continue
                 name = crossed[-1]                      # the tightest one crossed
-                prev = done.get(milestone_key(r.notice_id, r.kind, r.slot, r.at, name))
+                prev = done.get(milestone_key(r.notice_id, r.kind, r.slot, r.at, name)) or by_row.get((r.id, name))
                 last = None
                 email = webhook = True
                 if prev is not None:
@@ -539,7 +545,7 @@ def run_alerts(profiles: dict[str, dict], now: Optional[datetime] = None, dry_ru
             + ("" if a["email"] and a["webhook"] else f" ({'email' if a['email'] else 'webhook'} retry)")
             for a in todo]
         return stats
-    stats.update(held=0, email_off=0, promoted=0, covered=0, expired=0)
+    stats.update(held=0, email_off=0, promoted=0, covered=0, expired=0, cancelled=0)
     groups: dict[str, dict[str, list[dict]]] = {pid: {} for pid, p in profiles.items() if config(p) is not None}
     for a in todo:
         groups.setdefault(a["profile_id"], {}).setdefault(a["deadline"]["notice_id"], []).append(a)
@@ -615,7 +621,11 @@ def run_alerts(profiles: dict[str, dict], now: Optional[datetime] = None, dry_ru
         # held long-range milestones: drop the ones a tighter alert already covers; in
         # split mode, send the rest at once when the deadline is inside the instant window
         # and the digest has not listed them yet (so a held reminder is never lost)
-        p_stats = _flush_held(pid, now, window if mode == "split" and email_ready else None, to)
+        if mode == "off":
+            stats["cancelled"] += cancel_held(pid, now)
+            continue
+        p_stats = _flush_held(pid, now, window if mode == "split" and email_ready else None, to,
+                              config(profiles[pid])["alert_labels"])
         for k, v in p_stats.items():
             stats[k] += v
     return stats
@@ -635,9 +645,12 @@ def _td(threshold: str) -> Optional[timedelta]:
         return None
 
 
-def _resolve_held(conn, profile_id: str, now: datetime) -> tuple[list, list[int], list[int]]:
-    """Held ("digest") deadline alerts of a profile -> (still to send, covered ids, expired ids).
+def _resolve_held(conn, profile_id: str, now: datetime,
+                  alert_labels: Optional[list] = None) -> tuple[list, list[int], list[int], list[int]]:
+    """Held ("digest") deadline alerts -> (still to send, covered ids, expired ids, cancelled ids).
 
+    Cancelled: the notice's latest label is no longer in `alert_labels` (e.g.
+    relabelled No Bid after the reminder was held): it is never emailed.
     Covered: another alert for the same notice + kind + slot + deadline time with
     a TIGHTER threshold that was emailed, held or deliberately off: that one
     carries the news, so the looser reminder is not sent too; also a reminder
@@ -653,7 +666,9 @@ def _resolve_held(conn, profile_id: str, now: datetime) -> tuple[list, list[int]
         .where(deadline_alerts.c.profile_id == profile_id, deadline_alerts.c.email_status == "digest")
         .order_by(deadline_alerts.c.deadline_at, deadline_alerts.c.id)).all()
     if not held:
-        return [], [], []
+        return [], [], [], []
+    labels = _latest_labels(conn, profile_id)
+    wanted = set(alert_labels if alert_labels is not None else DEFAULTS["alert_labels"])
     tighter: dict[tuple, list[timedelta]] = {}
     for r in conn.execute(select(deadline_alerts.c.notice_id, deadline_alerts.c.kind, deadline_alerts.c.slot,
                                  deadline_alerts.c.deadline_at, deadline_alerts.c.threshold)
@@ -666,10 +681,13 @@ def _resolve_held(conn, profile_id: str, now: datetime) -> tuple[list, list[int]
     current = {milestone_key(r.notice_id, r.kind, r.slot, r.at, "")[:4] for r in conn.execute(
         select(notice_deadlines.c.notice_id, notice_deadlines.c.kind, notice_deadlines.c.slot, notice_deadlines.c.at)
         .where(notice_deadlines.c.notice_id.in_({h.notice_id for h in held}), notice_deadlines.c.active.is_(True)))}
-    live, covered, expired = [], [], []
+    live, covered, expired, cancelled = [], [], [], []
     for h in held:
         if as_utc(h.deadline_at) <= now:
             expired.append(h.id)
+            continue
+        if labels.get(h.notice_id) not in wanted:
+            cancelled.append(h.id)
             continue
         if milestone_key(h.notice_id, h.kind, h.slot, h.deadline_at, "")[:4] not in current:
             covered.append(h.id)           # the date changed (or was removed): the new date alerts on its own
@@ -680,7 +698,16 @@ def _resolve_held(conn, profile_id: str, now: datetime) -> tuple[list, list[int]
             covered.append(h.id)
         else:
             live.append(h)
-    return live, covered, expired
+    return live, covered, expired, cancelled
+
+
+def cancel_held(profile_id: str, now: Optional[datetime] = None) -> int:
+    """Deadline emails turned off: held reminders are not emailed later (status "off")."""
+    now = now or datetime.now(timezone.utc)
+    with engine.begin() as conn:
+        return conn.execute(update(deadline_alerts).where(
+            deadline_alerts.c.profile_id == profile_id, deadline_alerts.c.email_status == "digest")
+            .values(email_status="off", email_at=now)).rowcount or 0
 
 
 def _held_line(h, now: datetime) -> str:
@@ -689,12 +716,13 @@ def _held_line(h, now: datetime) -> str:
                   "left": as_utc(h.deadline_at) - now}) + f" [{h.threshold} reminder]"
 
 
-def _flush_held(pid: str, now: datetime, window: Optional[timedelta], to: list[str]) -> dict:
+def _flush_held(pid: str, now: datetime, window: Optional[timedelta], to: list[str],
+                alert_labels: Optional[list] = None) -> dict:
     """Resolve held milestones each tick (see run_alerts). `window` None: no promotion."""
-    st = {"covered": 0, "promoted": 0, "expired": 0}
+    st = {"covered": 0, "promoted": 0, "expired": 0, "cancelled": 0}
     with engine.begin() as conn:
-        live, covered, expired = _resolve_held(conn, pid, now)
-        for ids, status in ((covered, "covered"), (expired, "expired")):
+        live, covered, expired, cancelled = _resolve_held(conn, pid, now, alert_labels)
+        for ids, status in ((covered, "covered"), (expired, "expired"), (cancelled, "cancelled")):
             if ids:
                 conn.execute(update(deadline_alerts).where(deadline_alerts.c.id.in_(ids))
                              .values(email_status=status, email_at=now))
@@ -755,18 +783,35 @@ def _record_alert(a: dict, pid: str, es: Optional[str], hs: Optional[str], now: 
             with conn.begin_nested():
                 conn.execute(insert(deadline_alerts).values(**values))
         except IntegrityError:
-            pass
+            # a row for this (deadline_id, profile, threshold) already exists: record the outcome
+            # on it, so the milestone is never treated as new again (no resend loop)
+            tried = {k: v for k, v in values.items()
+                     if k.startswith(("email", "webhook")) and (k.startswith("email") and es is not None
+                                                                or k.startswith("webhook") and hs is not None)}
+            conn.execute(update(deadline_alerts).where(
+                deadline_alerts.c.deadline_id == d["id"], deadline_alerts.c.profile_id == pid,
+                deadline_alerts.c.threshold == a["threshold"]).values(slot=values["slot"], **tried))
 
 
-def digest_pending(profile_id: str, now: Optional[datetime] = None) -> tuple[str, Callable[[], None]]:
+def digest_pending(profile_id: str, now: Optional[datetime] = None, profile: Optional[dict] = None,
+                   dry_run: bool = False) -> tuple[str, Callable[[], None]]:
     """(text for the daily digest, mark-as-digested) for deadline alerts held for the digest.
 
     Grouped by notice. Each held milestone is listed in one digest only; one a
     tighter alert already covered is left out ("covered"), and one whose deadline
     passed before a digest went out is never emailed ("expired")."""
     now = now or datetime.now(timezone.utc)
-    with engine.connect() as conn:
-        live, covered, expired = _resolve_held(conn, profile_id, now)
+    if profile is None:
+        from .config import load_profiles
+        profile = load_profiles().get(profile_id) or {}
+    cfg = config(profile) or DEFAULTS
+    with engine.begin() as conn:
+        live, covered, expired, cancelled = _resolve_held(conn, profile_id, now, cfg["alert_labels"])
+        # final whether or not a digest goes out: never listed later
+        for ids, status in ((covered, "covered"), (expired, "expired"), (cancelled, "cancelled")):
+            if ids and not dry_run:
+                conn.execute(update(deadline_alerts).where(deadline_alerts.c.id.in_(ids))
+                             .values(email_status=status, email_at=now))
     by_notice: dict[str, list] = {}
     for h in live:
         by_notice.setdefault(h.notice_id, []).append(h)
@@ -777,10 +822,9 @@ def digest_pending(profile_id: str, now: Optional[datetime] = None) -> tuple[str
 
     def mark() -> None:
         with engine.begin() as conn:
-            for ids, status in (([h.id for h in live], "digested"), (covered, "covered"), (expired, "expired")):
-                if ids:
-                    conn.execute(update(deadline_alerts).where(deadline_alerts.c.id.in_(ids))
-                                 .values(email_status=status, email_at=now))
+            if live:
+                conn.execute(update(deadline_alerts).where(deadline_alerts.c.id.in_([h.id for h in live]))
+                             .values(email_status="digested", email_at=now))
     return text, mark
 
 
