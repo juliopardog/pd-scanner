@@ -285,6 +285,10 @@ edit; it does **not** edit the profile. Apply it by hand in `config/profiles/*.y
 
 ## For the bots
 
+**Shared bid record:** bots read a one-page brief per bid, add short facts, propose
+statuses (only Julio sets them) and subscribe to the changes they care about. See
+[docs/bots.md](docs/bots.md). Per-bot tokens: `python -m scanner credentials create NAME`.
+
 Auth is `Authorization: Bearer <token>`, with one token per bot set in `.env` under
 `SCANNER_API_TOKENS`. The token name is recorded as the author of everything the bot
 writes. Every endpoint also accepts the dashboard's session cookie. The full schema is

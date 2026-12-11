@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import insert, select
 
-from conftest import BOT_TOKEN, TEST_PASSWORD
+from conftest import BOT_TOKEN, OWNER_TOKEN, TEST_PASSWORD
 from scanner import api as api_mod
 from scanner import auth, cycle, ingest, notify, scoring
 from scanner.config import load_profiles
@@ -17,6 +17,7 @@ from scanner.db import (
 
 ORIGIN = "https://testserver"
 BOT = {"Authorization": f"Bearer {BOT_TOKEN}"}
+OWNER = {"Authorization": f"Bearer {OWNER_TOKEN}"}   # Julio's own token
 NOW = datetime.now(timezone.utc)
 
 
@@ -195,7 +196,9 @@ def test_writes_accept_bearer_or_cookie_with_same_origin(client):
     seed(notice())
     body = {"label": "interested", "note": "looks good"}
     assert client.post("/opportunities/n1/feedback", json=body).status_code == 401
-    assert client.post("/opportunities/n1/feedback", json=body, headers=BOT).status_code == 201
+    # A bot may not set a lead's status (it proposes); Julio's owner token may.
+    assert client.post("/opportunities/n1/feedback", json=body, headers=BOT).status_code == 403
+    assert client.post("/opportunities/n1/feedback", json=body, headers=OWNER).status_code == 201
     login(client)
     assert client.post("/opportunities/n1/feedback", json=body).status_code == 403      # no Origin
     assert client.post("/opportunities/n1/feedback", json=body,
@@ -203,7 +206,7 @@ def test_writes_accept_bearer_or_cookie_with_same_origin(client):
     assert client.post("/opportunities/n1/feedback", json=body, headers={"Origin": ORIGIN}).status_code == 201
     with engine.connect() as conn:
         authors = [r.author for r in conn.execute(select(feedback).order_by(feedback.c.id))]
-    assert authors == ["grok-test", "julio"]
+    assert authors == ["julio", "julio"]
 
 
 def test_bots_unaffected(client):
@@ -296,7 +299,7 @@ def test_activity_lists_everything_since(client, monkeypatch):
                                                   kind="new", notice_version=1, status="sent", detail="HTTP 204"))
         conn.execute(insert(notification_failures).values(notice_id="new1", profile_id="pardo-digital",
                                                           channel="email", notice_version=1, detail="SMTP down"))
-    client.post("/opportunities/new1/feedback", json={"label": "bid"}, headers=BOT)
+    client.post("/opportunities/new1/feedback", json={"label": "bid"}, headers=OWNER)
     client.post("/opportunities/new1/annotations", json={"kind": "fit_assessment", "fit_score": 80,
                                                          "body": "Strong fit"}, headers=BOT)
     client.post("/profiles/pardo-digital/proposals", json={"summary": "x", "change": {"a.b": 1}}, headers=BOT)
@@ -342,7 +345,7 @@ def test_manual_rejection_is_stored_and_survives_rescore(client):
     """Julio's rejection, including Not useful and his note, stays put when the scorer runs again."""
     seed(notice("keep", solicitation_number="36C24726Q0999"))
     note = "Too much concrete for a flooring crew."
-    assert client.post("/opportunities/keep/feedback", headers=BOT,
+    assert client.post("/opportunities/keep/feedback", headers=OWNER,
                        json={"label": "not_useful", "note": note}).status_code == 201
     params = {"rejected": "true", "bucket": ["interested", "maybe", "not_useful"], "open_only": "false"}
     item = client.get("/opportunities", params=params, headers=BOT).json()["items"][0]
@@ -372,7 +375,7 @@ def test_manual_rejection_is_stored_and_survives_rescore(client):
 @pytest.mark.parametrize("reason", ["not_interested", "no_bid", "lost", "not_useful"])
 def test_rejection_reasons_include_not_useful(client, reason):
     seed(notice(reason))
-    assert client.post(f"/opportunities/{reason}/feedback", headers=BOT,
+    assert client.post(f"/opportunities/{reason}/feedback", headers=OWNER,
                        json={"label": reason, "note": f"because {reason}"}).status_code == 201
     items = client.get("/opportunities", params={
         "rejected": "true", "bucket": ["interested", "maybe", "not_useful"], "open_only": "false",
@@ -394,7 +397,7 @@ def test_morning_counts_leave_out_market_research(client):
     assert a["summary"]["new_interested"] == 1
     assert a["summary"]["due_7_days"] == 1
     # A research item he already marked Bid stays on the labeled list (Due soon, Pipeline).
-    client.post("/opportunities/cap1/feedback", json={"label": "bid"}, headers=BOT)
+    client.post("/opportunities/cap1/feedback", json={"label": "bid"}, headers=OWNER)
     labeled = client.get("/opportunities", params={
         "bucket": ["interested", "maybe", "not_useful"], "labels": "bid", "sort": "deadline",
     }, headers=BOT).json()
@@ -411,7 +414,7 @@ def test_top_picks_keep_a_bid_the_scorer_rated_lower(client):
     seed(notice("hot"), notice("low"), notice("skip"))
     with engine.begin() as conn:
         conn.execute(update(scores).where(scores.c.notice_id.in_(["low", "skip"])).values(bucket="maybe"))
-    client.post("/opportunities/low/feedback", json={"label": "bid"}, headers=BOT)
+    client.post("/opportunities/low/feedback", json={"label": "bid"}, headers=OWNER)
     params = {"bucket": "interested", "pursuit": "bid",
               "exclude_labels": ["no_bid", "not_interested", "lost", "not_useful"]}
     plain = client.get("/opportunities", params=params, headers=BOT).json()
@@ -424,7 +427,10 @@ def test_top_picks_keep_a_bid_the_scorer_rated_lower(client):
 def test_briefing_counts_only_julios_answers(client):
     """New = nothing Julio answered (a bot's Bid is only a suggestion); his Bid goes to Pursuing."""
     seed(notice("botbid"), notice("mybid"), notice("mine_no"), notice("fresh"))
-    client.post("/opportunities/botbid/feedback", json={"label": "bid"}, headers=BOT)
+    # An old Bid label from before the status lock: a bot wrote it straight in.
+    with engine.begin() as conn:
+        conn.execute(feedback.insert().values(notice_id="botbid", profile_id="pardo-digital", label="bid",
+                                              author="grok-test"))
     login(client)
     me = {"Origin": ORIGIN}
     client.post("/opportunities/mybid/feedback", json={"label": "bid"}, headers=me)
@@ -482,7 +488,7 @@ def test_proposal_patch_is_human_only(client):
 def test_opportunities_new_filters_and_label(client):
     seed(notice("a"), notice("b", response_deadline=NOW + timedelta(days=5), title="Carpet tile Clinic"),
          notice("c", set_aside_code="SBA"))
-    client.post("/opportunities/b/feedback", json={"label": "bid"}, headers=BOT)
+    client.post("/opportunities/b/feedback", json={"label": "bid"}, headers=OWNER)
     client.post("/opportunities/b/annotations", json={"kind": "fit_assessment", "fit_score": 70, "body": "ok"},
                 headers=BOT)
     r = client.get("/opportunities", params={"labels": "bid", "bucket": ["interested", "maybe"]}, headers=BOT).json()

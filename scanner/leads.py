@@ -17,7 +17,7 @@ from .config import load_profiles
 from .db import engine, gpr_events, opportunities, scores, utcnow
 from .scoring import profile_hash
 
-LEAD_SOURCES = ("gpr", "manual")
+LEAD_SOURCES = ("gpr", "manual", "pardo")   # pardo = imported from pardo.db
 # bulk_csv and api are SAM. A blank source is an older SAM row from before the
 # column existed, so it stays in the SAM checks.
 
@@ -44,7 +44,7 @@ def upsert_lead(notice_id: str, *, title: str, source: str, department: Optional
                 deadline: Optional[datetime] = None, url: Optional[str] = None,
                 notice_type: Optional[str] = None, solicitation_number: Optional[str] = None,
                 description: Optional[str] = None, posted_at: Optional[datetime] = None,
-                score_value: float = 50.0) -> dict:
+                score_value: float = 50.0, conn=None) -> dict:
     """Insert or refresh one lead. Returns {notice_id, source, created}."""
     if source not in LEAD_SOURCES:
         raise ValueError(f"source must be one of {LEAD_SOURCES}")
@@ -68,33 +68,39 @@ def upsert_lead(notice_id: str, *, title: str, source: str, department: Optional
         "active": "Yes",
         "updated_at": now,
     }
-    with engine.begin() as conn:
-        existing = conn.execute(select(opportunities.c.source)
-                                .where(opportunities.c.notice_id == notice_id)).first()
-        created = existing is None
-        if existing is not None and (existing.source or "") not in LEAD_SOURCES:
-            raise ValueError(f"notice {notice_id} is a SAM notice")
-        if existing is not None and existing.source != source:
-            raise ValueError(f"notice {notice_id} is already a {existing.source} lead")
-        if created:
-            conn.execute(insert(opportunities).values(
-                notice_id=notice_id, sam_notice_id=notice_id, source=source,
-                version=1, alert_version=1, first_seen_at=now, **fields))
-        else:
-            # Refresh the text the registry sent. Leave version alone so this
-            # is not an amendment, and never touch feedback.
-            refresh = {k: fields[k] for k in ("title", "department", "response_deadline", "link",
-                                               "type", "base_type", "solicitation_number", "updated_at")}
-            if description:
-                refresh["description"] = description
-            conn.execute(update(opportunities).where(opportunities.c.notice_id == notice_id).values(**refresh))
-        have = conn.execute(select(scores.c.id).where(scores.c.notice_id == notice_id,
-                                                       scores.c.profile_id == pid)).first()
-        if have is None:
-            conn.execute(insert(scores).values(
-                notice_id=notice_id, profile_id=pid, score=float(score_value), bucket="interested",
-                pursuit="bid", reasons=[f"lead: {source}"], notice_version=1,
-                profile_hash=profile_hash(load_profiles()[pid]), scored_at=now, flags=[]))
+    if conn is None:
+        with engine.begin() as c:
+            return _upsert(c, notice_id, source, pid, now, fields, score_value)
+    return _upsert(conn, notice_id, source, pid, now, fields, score_value)
+
+
+def _upsert(conn, notice_id: str, source: str, pid: str, now, fields: dict, score_value: float) -> dict:
+    existing = conn.execute(select(opportunities.c.source)
+                            .where(opportunities.c.notice_id == notice_id)).first()
+    created = existing is None
+    if existing is not None and (existing.source or "") not in LEAD_SOURCES:
+        raise ValueError(f"notice {notice_id} is a SAM notice")
+    if existing is not None and existing.source != source:
+        raise ValueError(f"notice {notice_id} is already a {existing.source} lead")
+    if created:
+        conn.execute(insert(opportunities).values(
+            notice_id=notice_id, sam_notice_id=notice_id, source=source,
+            version=1, alert_version=1, first_seen_at=now, **fields))
+    else:
+        # Refresh the text the registry sent. Leave version alone so this
+        # is not an amendment, and never touch feedback.
+        refresh = {k: fields[k] for k in ("title", "department", "response_deadline", "link",
+                                           "type", "base_type", "solicitation_number", "updated_at")}
+        if fields.get("description"):
+            refresh["description"] = fields["description"]
+        conn.execute(update(opportunities).where(opportunities.c.notice_id == notice_id).values(**refresh))
+    have = conn.execute(select(scores.c.id).where(scores.c.notice_id == notice_id,
+                                                   scores.c.profile_id == pid)).first()
+    if have is None:
+        conn.execute(insert(scores).values(
+            notice_id=notice_id, profile_id=pid, score=float(score_value), bucket="interested",
+            pursuit="bid", reasons=[f"lead: {source}"], notice_version=1,
+            profile_hash=profile_hash(load_profiles()[pid]), scored_at=now, flags=[]))
     return {"notice_id": notice_id, "source": source, "created": created}
 
 

@@ -124,6 +124,16 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--force", action="store_true", help="run even if gpr.enabled is false")
     p.add_argument("--prebids", action="store_true", help="only list conferences in the pre-bid window")
     # ---- end GPR ----
+    # ---- shared bid record (docs/bots.md) ----
+    p = sub.add_parser("credentials", help="per-bot API tokens: create | list | revoke")
+    p.add_argument("action", choices=["create", "list", "revoke"])
+    p.add_argument("name", nargs="?")
+    p.add_argument("--role", choices=["bot", "owner"], default="bot")
+    p.add_argument("--rotate", action="store_true", help="replace the token of an existing credential")
+    p = sub.add_parser("import-pardo", help="merge another bot store (pardo.db) in; dry run unless --apply")
+    p.add_argument("path", type=Path)
+    p.add_argument("--apply", action="store_true", help="write the changes (default: report only)")
+    sub.add_parser("deliver-events", help="send queued bot webhook deliveries now")
     a = ap.parse_args(argv)
 
     if a.cmd == "check-profile":   # no database needed
@@ -192,6 +202,27 @@ def main(argv: list[str] | None = None) -> None:
             _print(gpr_run.cli_prebids())
         else:
             _print(gpr_run.run(dry_run=a.dry_run, force=a.force, echo=print, trigger="cli"))
+    elif a.cmd == "credentials":
+        from . import credentials
+        if a.action == "list":
+            _print(credentials.list_all())
+        elif not a.name:
+            raise SystemExit("give a name, e.g. credentials create bidsculper")
+        elif a.action == "revoke":
+            print("revoked" if credentials.revoke(a.name) else "no live credential with that name")
+        else:
+            try:
+                token = credentials.create(a.name, a.role, rotate=a.rotate)
+            except ValueError as e:
+                raise SystemExit(str(e))
+            print(f"{a.name} ({a.role}) token, shown once. Give it to that bot as its Bearer token; "
+                  f"it is not stored in a readable form:\n{token}")
+    elif a.cmd == "import-pardo":
+        from . import pardo_import
+        _print(pardo_import.run(a.path, apply=a.apply))
+    elif a.cmd == "deliver-events":
+        from . import subscriptions
+        _print(subscriptions.deliver_pending())
     elif a.cmd == "serve":
         import os
         import uvicorn

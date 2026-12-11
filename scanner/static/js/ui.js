@@ -92,7 +92,7 @@ export const TRACKS = {
 };
 export const trackName = (t) => TRACKS[t] || (t ? t.replace(/_/g, " ") : "—");
 export const LABELS = {
-  interested: "Interested", bid: "Bid", won: "Won", lost: "Lost", no_bid: "No-bid",
+  interested: "Interested", research: "Research", bid: "Bid", won: "Won", lost: "Lost", no_bid: "No-bid",
   not_interested: "Not interested", not_useful: "Not useful",
 };
 /** Julio's own rejections. Not useful sits with the older pass labels. */

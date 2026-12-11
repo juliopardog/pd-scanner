@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import yaml
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -97,7 +97,12 @@ async def _security_headers(request: Request, call_next):
 @dataclass
 class Who:
     name: str
-    kind: Literal["bot", "human", "local"]
+    kind: Literal["bot", "human", "local", "owner"]
+
+    @property
+    def is_owner(self) -> bool:
+        """Julio: the signed-in dashboard user, an owner token, or local dev."""
+        return self.kind in ("human", "owner", "local")
 
 
 _EPHEMERAL_SECRET = secrets.token_urlsafe(32)
@@ -128,8 +133,14 @@ def _same_origin(request: Request) -> bool:
 def auth(request: Request, authorization: Optional[str] = Header(default=None)) -> Who:
     """A valid bearer token (bots) or a valid session cookie (the human)."""
     token = (authorization or "").removeprefix("Bearer ").strip()
-    if token and token in settings.api_tokens:
-        return Who(settings.api_tokens[token], "bot")
+    if token:
+        from . import credentials
+        hit = credentials.lookup(token)
+        if hit:
+            name, role = hit
+            if role != "owner" and request.method == "DELETE":
+                raise HTTPException(403, "bot credentials cannot delete anything")
+            return Who(name, "owner" if role == "owner" else "bot")
     user = _session_user(request)
     if user:
         if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
@@ -142,6 +153,13 @@ def auth(request: Request, authorization: Optional[str] = Header(default=None)) 
 
 def caller(who: Who = Depends(auth)) -> str:
     return who.name
+
+
+def owner(who: Who = Depends(auth)) -> Who:
+    """Julio only (dashboard login or an owner token). Bots get a 403."""
+    if not who.is_owner:
+        raise HTTPException(403, "only Julio can do this; bots may propose (see docs/bots.md)")
+    return who
 
 
 def human(who: Who = Depends(auth)) -> Who:
@@ -242,14 +260,14 @@ SUMMARY_COLS = [
 EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportunities.c.set_aside]
 
 
-def _latest_label(pid: str, author: Optional[str] = None):
+def _latest_label(pid: str, authors: Optional[set[str]] = None):
     """(subquery of latest feedback id per notice, aliased feedback table).
 
-    With `author`, only that person's feedback counts: a bot's Bid suggestion
-    is not Julio's answer."""
+    With `authors`, only their feedback counts: a bot's old Bid label is not
+    Julio's answer."""
     q = select(feedback.c.notice_id, func.max(feedback.c.id).label("fid")).where(feedback.c.profile_id == pid)
-    if author:
-        q = q.where(feedback.c.author == author)
+    if authors:
+        q = q.where(feedback.c.author.in_(sorted(authors)))
     latest = q.group_by(feedback.c.notice_id).subquery("latest_fb")
     return latest, feedback.alias("fb_label")
 
@@ -754,7 +772,8 @@ def list_opportunities(
         open_only = False
         pursuit = None
     buckets = bucket or ["interested", "maybe"]
-    latest, fbl = _latest_label(pid, settings.dashboard_user if mine else None)
+    from .credentials import owner_names
+    latest, fbl = _latest_label(pid, owner_names() if mine else None)
     latest_rej = (select(rejections.c.notice_id, func.max(rejections.c.id).label("rid"))
                   .where(rejections.c.profile_id == pid).group_by(rejections.c.notice_id).subquery("latest_rej"))
     rej = rejections.alias("rej")
@@ -1192,28 +1211,25 @@ def create_lead(body: ManualLead, who: str = Depends(caller)) -> dict:
 
 class FeedbackIn(BaseModel):
     profile_id: Optional[str] = None
-    label: Literal["interested", "not_interested", "bid", "no_bid", "won", "lost", "not_useful"]
+    label: Literal["interested", "not_interested", "bid", "no_bid", "won", "lost", "not_useful", "research"]
     note: Optional[str] = Field(default=None, max_length=4000)
 
 
 @app.post("/opportunities/{notice_id}/feedback", status_code=201)
-def add_feedback(notice_id: str, body: FeedbackIn, who: str = Depends(caller)) -> dict:
+def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
+                 who: Who = Depends(auth)) -> dict:
+    """Set a bid's real status. Julio only: a bot gets 403 and proposes instead
+    (POST /opportunities/{id}/status-proposals)."""
+    if not who.is_owner:
+        raise HTTPException(403, "Only Julio sets a lead's status. Propose it instead: "
+                                 "POST /opportunities/{notice_id}/status-proposals "
+                                 '{"status": "bid|no_bid|research", "reason": "..."} (docs/bots.md)')
+    from . import bidrecord
+    from .record_api import _deliver
     pid = _profile_id(body.profile_id)
     notice_id = _require_notice(notice_id)
-    with engine.begin() as conn:
-        conn.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid,
-                                             label=body.label, note=body.note, author=who))
-        if body.label in MANUAL_REJECTIONS:
-            opp = conn.execute(select(opportunities.c.type)
-                               .where(opportunities.c.notice_id == notice_id)).first()
-            sc = conn.execute(select(scores.c.score, scores.c.pursuit)
-                              .where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
-            from .scoring import profile_hash
-            conn.execute(insert(rejections).values(
-                notice_id=notice_id, profile_id=pid, reason=body.label, note=body.note, author=who,
-                notice_type=opp.type if opp else None,
-                score=sc.score if sc else None, pursuit=sc.pursuit if sc else None,
-                profile_hash=profile_hash(load_profiles()[pid])))
+    bidrecord.set_status(notice_id, body.label, who.name, body.note, profile_id=pid)
+    background.add_task(_deliver)
     return {"ok": True}
 
 
@@ -1414,7 +1430,8 @@ def bots(who: str = Depends(caller)) -> dict:
                     d["last_active"] = last
         pending = conn.execute(select(func.count()).select_from(proposals)
                                .where(proposals.c.status == "pending")).scalar() or 0
-    known = sorted(set(settings.api_tokens.values()))
+    from .credentials import bot_names
+    known = sorted(bot_names())
     for name in known:
         out.setdefault(name, {"feedback": 0, "annotations": 0, "proposals": 0, "last_active": None})
     return {"authors": [{"name": k, "is_bot": k in known, **v} for k, v in sorted(out.items())],
@@ -1474,6 +1491,10 @@ def _require_notice(notice_id: str) -> str:
 from .gpr_api import make_router as _gpr_router  # noqa: E402
 app.include_router(_gpr_router(caller))
 # ---- end GPR ----
+
+# ---- Shared bid record: facts, brief, status proposals, subscriptions (docs/bots.md) ----
+from .record_api import make_router as _record_router  # noqa: E402
+app.include_router(_record_router(auth, owner, lambda nid: _require_notice(nid)))
 
 # The dashboard (installable web app). Mounted last so API routes win.
 if STATIC_DIR.is_dir():

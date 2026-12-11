@@ -473,7 +473,7 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
   .kanban { grid-template-columns: repeat(5, 82vw); scroll-snap-type: x mandatory; }
   .col { scroll-snap-align: start; }
   .tabbar {
-    display: grid; grid-template-columns: repeat(6, 1fr); position: fixed; z-index: 30; left: 0; right: 0; bottom: 0;
+    display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); position: fixed; z-index: 30; left: 0; right: 0; bottom: 0;
     height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom);
     background: oklch(18% .02 160 / .95); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
     border-top: 1px solid var(--border);
@@ -492,3 +492,15 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Needs Julio: phone-first decision cards. */
+.needs-list { display: grid; gap: 14px; max-width: 760px; }
+.needs-card .title { font-weight: 700; font-size: 16px; color: var(--foreground); }
+.needs-card .meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0 4px; }
+.needs-item { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px; display: grid; gap: 8px; }
+.needs-text { margin: 0; line-height: 1.45; }
+.needs-status { font: 400 22px/1 var(--font-display); letter-spacing: .04em; color: var(--primary); }
+.needs-status.s-no_bid { color: var(--danger, oklch(70% .19 25)); }
+.needs-status.s-research { color: var(--accent); }
+.needs-actions { display: flex; gap: 10px; }
+.needs-actions .btn { flex: 1; min-height: 44px; justify-content: center; }

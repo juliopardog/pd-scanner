@@ -608,6 +608,137 @@ def as_utc(dt: datetime | None) -> datetime | None:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
 
 
+# ------------------------------------------------ shared bid record (bots) ---
+# One record per bid that every bot adds to (docs/bots.md). New tables only:
+# metadata.create_all adds them on the next start; nothing existing changes.
+
+# Per-bot API credentials. Only a SHA-256 of the token is stored; the token is
+# shown once when created (`python -m scanner credentials create NAME`).
+api_credentials = Table(
+    "api_credentials", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("name", String(64), unique=True),
+    Column("role", String(16)),                       # bot | owner
+    Column("token_hash", String(64), unique=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("last_used_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+)
+
+# Short distilled facts about one bid. A newer fact supersedes an older one
+# (both kept); nothing is edited in place. question_for_julio facts are
+# resolved by Julio with an answer.
+bid_facts = Table(
+    "bid_facts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("author", String(64), index=True),
+    Column("kind", String(32), index=True),
+    Column("summary", Text),
+    Column("source_url", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("supersedes_id", Integer, nullable=True),
+    Column("superseded_by_id", Integer, nullable=True, index=True),
+    Column("superseded_at", DateTime(timezone=True), nullable=True),
+    Column("resolved_at", DateTime(timezone=True), nullable=True),
+    Column("resolved_by", String(64), nullable=True),
+    Column("resolution", Text, nullable=True),
+)
+
+# A bot's suggested status for a bid. Only Julio turns one into the real status.
+status_proposals = Table(
+    "status_proposals", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("author", String(64), index=True),
+    Column("status", String(16)),                     # bid | no_bid | research
+    Column("reason", Text),
+    Column("state", String(16), default="pending", index=True),  # pending|accepted|rejected|superseded
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("decided_at", DateTime(timezone=True), nullable=True),
+    Column("decided_by", String(64), nullable=True),
+    Column("decision_note", Text, nullable=True),
+)
+
+# The one-page brief bots read, rebuilt when its fingerprint changes.
+bid_briefs = Table(
+    "bid_briefs", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("fingerprint", String(64)),
+    Column("body", JSON),
+    Column("built_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Targeted webhooks: a bot names the events (and fact kinds) it cares about.
+bot_subscriptions = Table(
+    "bot_subscriptions", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("bot", String(64), index=True),
+    Column("url", Text),
+    Column("secret", String(64)),                     # signs X-Scanner-Signature
+    Column("events", JSON),
+    Column("kinds", JSON, nullable=True),
+    Column("active", Boolean, default=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+)
+
+bot_events = Table(
+    "bot_events", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("event", String(32), index=True),
+    Column("notice_id", String(64), index=True),
+    Column("kind", String(32), nullable=True),
+    Column("actor", String(64)),
+    Column("payload", JSON),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+bot_deliveries = Table(
+    "bot_deliveries", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("event_id", Integer, index=True),
+    Column("subscription_id", Integer, index=True),
+    Column("status", String(16), default="pending", index=True),   # pending | sent | failed
+    Column("attempts", Integer, default=0),
+    Column("detail", Text, nullable=True),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("event_id", "subscription_id", name="uq_delivery"),
+)
+
+# Past awards brought in from other bots' stores (pardo.db). Keyed like USAspending.
+market_awards = Table(
+    "market_awards", metadata,
+    Column("award_key", String(160), primary_key=True),
+    Column("notice_id", String(64), nullable=True, index=True),
+    Column("piid", String(64)), Column("parent_idv_piid", String(64)),
+    Column("agency", String(255)), Column("sub_agency", String(255)),
+    Column("office_code", String(32)), Column("office_name", String(255)),
+    Column("naics", String(16), index=True), Column("psc", String(16)),
+    Column("pop_state", String(8)),
+    Column("winner_name", String(255)), Column("winner_uei", String(32), index=True),
+    Column("amount", Float), Column("potential_value", Float),
+    Column("number_of_offers", Integer),
+    Column("award_date", String(32)), Column("end_date", String(32)),
+    Column("set_aside", String(64)), Column("award_type", String(64)),
+    Column("description", Text), Column("source_url", Text),
+    Column("logged_by", String(64)),
+    Column("imported_from", String(64)),
+    Column("imported_at", DateTime(timezone=True), default=utcnow),
+)
+
+# What an importer already brought in, so a second run adds nothing twice.
+import_log = Table(
+    "import_log", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("source", String(64)),
+    Column("source_table", String(64)),
+    Column("source_key", String(200)),
+    Column("target", String(200)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("source", "source_table", "source_key", name="uq_import_key"),
+)
+
+
 engine = create_engine(settings.database_url, future=True)
 
 if engine.dialect.name == "sqlite":

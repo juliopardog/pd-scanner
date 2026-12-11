@@ -337,7 +337,7 @@ def test_api_resolves_amendment_notice_id():
         assert body["notice_id"] == ORIG and body["sam_notice_id"] == AMEND
         posted = client.post(f"/opportunities/{AMEND}/feedback",
                              json={"label": "bid"},
-                             headers={"Authorization": "Bearer test-bot-token-123"})
+                             headers={"Authorization": "Bearer test-owner-token-456"})
         assert posted.status_code == 201
     with engine.connect() as conn:
         assert conn.execute(select(feedback.c.notice_id)).scalar() == ORIG
