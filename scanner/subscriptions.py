@@ -38,7 +38,8 @@ from .config import settings
 from .db import bot_deliveries, bot_events, bot_subscriptions, engine, utcnow
 
 EVENTS = ("fact.added", "fact.superseded", "question.answered",
-          "status.proposed", "status.decided", "status.changed")
+          "status.proposed", "status.decided", "status.changed",
+          "outreach.updated")   # scanner/outreach.py: contact added/changed, email logged, kill gate set
 MAX_ATTEMPTS = 6
 SECRET_MIN, SECRET_MAX = 16, 256
 
