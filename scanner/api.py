@@ -132,10 +132,19 @@ def _same_origin(request: Request) -> bool:
 
 def auth(request: Request, authorization: Optional[str] = Header(default=None)) -> Who:
     """A valid bearer token (bots) or a valid session cookie (the human)."""
+    return _authenticate(request, authorization, touch=True)
+
+
+def auth_readonly(request: Request, authorization: Optional[str] = Header(default=None)) -> Who:
+    """Same as auth, but writes nothing (no credential last_used_at update)."""
+    return _authenticate(request, authorization, touch=False)
+
+
+def _authenticate(request: Request, authorization: Optional[str], touch: bool) -> Who:
     token = (authorization or "").removeprefix("Bearer ").strip()
     if token:
         from . import credentials
-        hit = credentials.lookup(token)
+        hit = credentials.lookup(token, touch=touch)
         if hit:
             name, role = hit
             if role != "owner" and request.method == "DELETE":
@@ -854,6 +863,44 @@ def list_opportunities(
             "items": [apply_opportunity(_row(r)) for r in rows]}
 
 
+ALL_BUCKETS = ["interested", "maybe", "not_useful"]
+BID_FIELDS = ("notice_id", "title", "solicitation_number", "source", "type", "set_aside_code", "naics",
+              "response_deadline", "link", "score", "bucket", "track", "lane", "resolved_state",
+              "label", "label_at", "label_author", "fit_score", "fit_author", "fit_bid_call")
+
+
+@app.get("/command-center")
+def command_center(profile: Optional[str] = None,
+                   needs_limit: int = Query(default=25, ge=1, le=100),
+                   bids_limit: int = Query(default=25, ge=1, le=100),
+                   research_limit: int = Query(default=10, ge=1, le=50),
+                   who: Who = Depends(auth_readonly)) -> dict:
+    """One strictly read-only call for a command-center page (bots or Julio):
+
+    - `needs_julio`: pending status proposals and open questions (GET /needs-julio);
+    - `active_bids`: open leads Julio marked bid (his own answer or a bot's with his
+      approval code), soonest deadline first (the dashboard's Pursuing list, open only);
+    - `research`: newest award_history / awards_check / competitor / partner facts and
+      the newest USAspending award lookups.
+
+    Writes nothing, not even the credential's last-used time or a "last seen" mark."""
+    from . import bidrecord
+    pid = _profile_id(profile)
+    bids = list_opportunities(
+        who=who.name, profile=pid, bucket=ALL_BUCKETS, track=None, lane=None, pursuit=None, state=None,
+        min_score=0, q=None, updated_since=None, open_only=True, include_description=False, set_aside=None,
+        due_within_days=None, sort="deadline", labels=["bid"], exclude_labels=None, also_labels=None,
+        rejected=False, mine=True, unanswered=False, limit=bids_limit, offset=0)
+    return {
+        "profile": pid,
+        "generated_at": utcnow().isoformat(),
+        "needs_julio": bidrecord.needs_julio(limit=needs_limit),
+        "active_bids": {"total": bids["total"], "limit": bids_limit,
+                        "items": [{k: i.get(k) for k in BID_FIELDS} for i in bids["items"]]},
+        "research": {"limit": research_limit, **bidrecord.recent_research(research_limit)},
+    }
+
+
 def canonical_notice_id(conn, notice_id: str) -> Optional[str]:
     """Our permanent id for a SAM notice id, including an amendment's new id."""
     hit = conn.execute(select(opportunities.c.notice_id)
@@ -1213,29 +1260,33 @@ class FeedbackIn(BaseModel):
     profile_id: Optional[str] = None
     label: Literal["interested", "not_interested", "bid", "no_bid", "won", "lost", "not_useful", "research"]
     note: Optional[str] = Field(default=None, max_length=4000)
-    julio_said: Optional[str] = Field(default=None, max_length=1000)   # bots: what Julio told you
+    # Bots only: Julio's one-time approval code for this notice and label
+    # (POST /opportunities/{id}/status-approvals), and his words as context.
+    approval: Optional[str] = Field(default=None, max_length=200)
+    julio_said: Optional[str] = Field(default=None, max_length=1000)
 
 
 @app.post("/opportunities/{notice_id}/feedback", status_code=201)
 def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
                  who: Who = Depends(auth)) -> dict:
-    """Set a bid's real status. Julio, or a bot he told to: the bot sends his words in
-    `julio_said`. Without them a bot gets 403 and proposes instead
-    (POST /opportunities/{id}/status-proposals)."""
+    """Set a bid's real status. Julio, or a bot he told to: the bot sends Julio's
+    one-time approval code in `approval`. Without a valid one a bot gets 403 and
+    proposes instead (POST /opportunities/{id}/status-proposals)."""
     from . import bidrecord
     from .record_api import _deliver
     pid = _profile_id(body.profile_id)
     notice_id = _require_notice(notice_id)
+    out: dict = {"ok": True}
     if who.is_owner:
         bidrecord.set_status(notice_id, body.label, who.name, body.note, profile_id=pid)
     else:
         try:
-            bidrecord.set_status_for_julio(notice_id, body.label, who.name, body.julio_said, body.note,
-                                           profile_id=pid)
+            out |= bidrecord.set_status_for_julio(notice_id, body.label, who.name, body.approval,
+                                                  body.julio_said, body.note, profile_id=pid)
         except bidrecord.RecordError as e:
             raise HTTPException(e.status, e.message)
     background.add_task(_deliver)
-    return {"ok": True}
+    return out
 
 
 class AnnotationIn(BaseModel):

@@ -179,15 +179,17 @@ def answer_question(fact_id: int, who: str, answer: str) -> dict:
 # ------------------------------------------------------- status and guard ---
 
 def set_status(notice_id: str, label: str, author: str, note: Optional[str] = None, conn=None,
-               profile_id: Optional[str] = None, on_behalf_of: Optional[str] = None) -> None:
+               profile_id: Optional[str] = None, on_behalf_of: Optional[str] = None,
+               approval_id: Optional[int] = None):
     """Julio's decision (a feedback label). Callers check that `author` is Julio,
-    or that a bot is acting on his instruction (use set_status_for_julio)."""
+    or that a bot is acting on his instruction (use set_status_for_julio).
+    Returns the new feedback row's id."""
     pid = profile_id or _profile_id()
 
-    def run(c) -> None:
+    def run(c):
         _require_notice(c, notice_id)
-        c.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid, label=label, note=note,
-                                          author=author, on_behalf_of=on_behalf_of))
+        fid = c.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid, label=label, note=note,
+                                                author=author, on_behalf_of=on_behalf_of)).inserted_primary_key[0]
         if label in REJECTION_LABELS:
             from .scoring import profile_hash
             opp = c.execute(select(opportunities.c.type).where(opportunities.c.notice_id == notice_id)).first()
@@ -198,37 +200,46 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
                 notice_type=opp.type if opp else None, score=sc.score if sc else None,
                 pursuit=sc.pursuit if sc else None, profile_hash=profile_hash(load_profiles()[pid])))
         from .subscriptions import emit
-        emit(c, "status.changed", notice_id, author,
-             payload={"status": label, "note": _clip(note, 300), "on_behalf_of": on_behalf_of})
+        payload = {"status": label, "note": _clip(note, 300), "on_behalf_of": on_behalf_of}
+        if approval_id is not None:
+            payload["approval_id"] = approval_id
+        emit(c, "status.changed", notice_id, author, payload=payload)
+        return fid
 
     if conn is not None:
-        run(conn)
-    else:
-        with engine.begin() as c:
-            run(c)
+        return run(conn)
+    with engine.begin() as c:
+        return run(c)
 
 
-JULIO = "julio"
-JULIO_SAID_MIN = 3
-
-
-def set_status_for_julio(notice_id: str, label: str, bot: str, julio_said: Optional[str],
-                         note: Optional[str] = None, profile_id: Optional[str] = None) -> None:
-    """A bot marks a status because Julio told it to. Refused without his words.
-    A no-bid on resell/supply or IT still needs award history first."""
-    said = (julio_said or "").strip()
-    if len(said) < JULIO_SAID_MIN:
-        raise RecordError(403, "Bots set a status only when Julio tells them to. Send what he said in "
-                               '"julio_said" (e.g. {"status": "bid", "julio_said": "mark it bid"}); '
-                               "otherwise propose it: POST /opportunities/{id}/status-proposals (docs/bots.md)")
-    full = f'Julio said: "{_clip(said, 500)}"' + (f" | {note}" if note else "")
+def set_status_for_julio(notice_id: str, label: str, bot: str, approval: Optional[str],
+                         julio_said: Optional[str] = None, note: Optional[str] = None,
+                         profile_id: Optional[str] = None) -> dict:
+    """A bot marks a status because Julio told it to. Refused (403) without his
+    one-time approval code for this exact notice and label (scanner/approvals.py);
+    `julio_said` is kept as context only. A no-bid on resell/supply or IT still
+    needs award history first; that refusal does not use up the code."""
+    from . import approvals
+    if not (approval or "").strip():
+        raise RecordError(403, approvals.MISSING)
+    said = " ".join((julio_said or "").split())
     with engine.begin() as c:
         _require_notice(c, notice_id)
+        ap = approvals.check(c, approval, notice_id, label)
         if label == "no_bid":
             why = needs_award_history(c, notice_id)
             if why and not award_evidence(c, notice_id):
                 raise RecordError(422, _guard_message(notice_id, why))
-        set_status(notice_id, label, bot, full, conn=c, profile_id=profile_id, on_behalf_of=JULIO)
+        approvals.claim(c, ap, bot)
+        parts = [f"Approved by {ap['minted_by']} (approval #{ap['id']})"]
+        if said:
+            parts.append(f'Julio said: "{_clip(said, 500)}"')
+        if note:
+            parts.append(note)
+        fid = set_status(notice_id, label, bot, " | ".join(parts), conn=c, profile_id=profile_id,
+                         on_behalf_of=ap["minted_by"], approval_id=ap["id"])
+        approvals.link_feedback(c, ap["id"], fid)
+    return {"approval_id": ap["id"], "approved_by": ap["minted_by"], "feedback_id": fid}
 
 
 def _guard_message(notice_id: str, why: str) -> str:
@@ -507,6 +518,32 @@ def brief_text(b: dict) -> str:
     if g.get("applies") and not g.get("award_evidence"):
         lines.append(f"NOTE: no-bid needs award history first ({g['why']}).")
     return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------ recent research ---
+
+RESEARCH_KINDS = ("award_history", "awards_check", "competitor", "partner")
+
+
+def recent_research(limit: int = 10) -> dict:
+    """Read-only: the newest live award/competitor/partner facts and the newest
+    completed USAspending lookups (compact), each with the lead's title."""
+    with engine.connect() as conn:
+        facts = [fact_row(r) for r in conn.execute(
+            select(bid_facts).where(bid_facts.c.kind.in_(RESEARCH_KINDS), bid_facts.c.superseded_by_id.is_(None))
+            .order_by(bid_facts.c.id.desc()).limit(limit))]
+        looked = conn.execute(select(award_lookups.c.notice_id).where(award_lookups.c.error.is_(None))
+                              .order_by(award_lookups.c.fetched_at.desc()).limit(limit)).scalars().all()
+        lookups = [{"notice_id": n, **(_awards_compact(conn, n) or {})} for n in looked]
+        ids = {f["notice_id"] for f in facts} | set(looked)
+        titles = dict(conn.execute(select(opportunities.c.notice_id, opportunities.c.title)
+                                   .where(opportunities.c.notice_id.in_(ids))).all()) if ids else {}
+    return {
+        "facts": [{"id": f["id"], "notice_id": f["notice_id"], "title": titles.get(f["notice_id"]),
+                   "kind": f["kind"], "summary": f["summary"], "by": f["author"], "at": f["created_at"],
+                   **({"source_url": f["source_url"]} if f["source_url"] else {})} for f in facts],
+        "award_lookups": [{**x, "title": titles.get(x["notice_id"])} for x in lookups],
+    }
 
 
 # ----------------------------------------------------------- needs julio ---
