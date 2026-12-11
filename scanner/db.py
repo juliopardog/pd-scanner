@@ -141,6 +141,9 @@ feedback = Table(
     Column("label", String(32)),        # interested|not_interested|bid|no_bid|won|lost
     Column("note", Text),
     Column("author", String(64)),       # token name, e.g. "grok-analyst" or "julio"
+    # A bot that set this on Julio's say-so: author is the bot, this is "julio",
+    # and note starts with what he said. Counts as Julio's answer.
+    Column("on_behalf_of", String(64)),
     Column("created_at", DateTime(timezone=True), default=utcnow),
 )
 
@@ -798,6 +801,8 @@ def ensure_schema() -> None:
             "ON opportunities (sam_notice_id)"))
         if "rejections" not in inspect(conn).get_table_names():
             rejections.create(conn)
+        if "on_behalf_of" not in {c["name"] for c in inspect(conn).get_columns("feedback")}:
+            conn.execute(text("ALTER TABLE feedback ADD COLUMN on_behalf_of VARCHAR(64)"))
         if "webhook_cursors" not in inspect(conn).get_table_names():
             webhook_cursors.create(conn)
 

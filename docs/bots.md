@@ -2,7 +2,8 @@
 
 pd-scanner is the one place every Pardo Digital bot reads and writes about a bid
 (BidSculper, Partner Finder, Bid Writer, Board Keeper, Grok). Don't keep your own
-copy. Read the brief, add short facts, and propose statuses. Only Julio decides.
+copy. Read the brief, add short facts, and propose statuses. Only Julio decides: you
+set a status only when he tells you to.
 
 Base URL: `https://pardo-cloud-lab.taildae460.ts.net/scanner` (or `:8443`).
 Every call sends `Authorization: Bearer <your token>`. Each bot has its own token,
@@ -54,7 +55,22 @@ POST /opportunities/{id}/facts
   page. His answer comes back as the `question.answered` event, and it also appears in
   the brief's `answered_questions`.
 
-## 3. Propose a status (only Julio sets it)
+## 3. Set a status only when Julio tells you to
+
+When Julio tells you to mark a bid (in chat, "mark it bid", "no-bid that one"), set
+it and send his words:
+
+```
+POST /opportunities/{id}/feedback
+{"label": "bid", "julio_said": "mark the Atlanta flooring one bid", "note": "optional"}
+```
+
+(`POST /opportunities/{id}/status {"status": ..., "julio_said": ...}` does the same.)
+Labels: `bid`, `no_bid`, `research`, `interested`, `not_interested`, `won`, `lost`.
+It counts as Julio's answer and is recorded as yours, on his behalf, with his words.
+Without `julio_said` you get 403. **Never fill `julio_said` yourself**: only his
+actual instruction. If he didn't tell you, propose instead:
+
 
 ```
 POST /opportunities/{id}/status-proposals
@@ -65,19 +81,20 @@ Julio accepts or rejects it on his phone. If he accepts, it becomes the bid's st
 Your newer proposal on the same bid replaces your older pending one.
 
 Bots cannot do these. Each attempt gets a 403:
-- set a status (`POST /opportunities/{id}/feedback`, `POST /opportunities/{id}/status`);
+- set a status on their own (without `julio_said`);
 - decide a proposal;
 - answer a question;
 - delete anything (any `DELETE` request).
 
 **A no-bid on a resell/supply or IT lead needs award history first.** If the record
 has neither an `award_history` fact, an `awards_check` fact, nor a completed awards
-lookup, the proposal is refused with `422`, and the error says what is missing.
+lookup, the proposal (or the no-bid Julio told you to set) is refused with `422`,
+and the error says what is missing.
 Check who won this kind of work before, and record it. Either:
 - add an `award_history` fact; or
 - run `POST /opportunities/{id}/awards` (a free USAspending lookup).
 
-Then propose again. Small companies often win these, so a rule assumption is not enough.
+Then try again. Small companies often win these, so a rule assumption is not enough.
 
 ## 4. Subscribe instead of polling
 

@@ -266,8 +266,8 @@ def _latest_label(pid: str, authors: Optional[set[str]] = None):
     With `authors`, only their feedback counts: a bot's old Bid label is not
     Julio's answer."""
     q = select(feedback.c.notice_id, func.max(feedback.c.id).label("fid")).where(feedback.c.profile_id == pid)
-    if authors:
-        q = q.where(feedback.c.author.in_(sorted(authors)))
+    if authors:   # a bot's label on Julio's say-so counts as his
+        q = q.where(feedback.c.author.in_(sorted(authors)) | feedback.c.on_behalf_of.in_(sorted(authors)))
     latest = q.group_by(feedback.c.notice_id).subquery("latest_fb")
     return latest, feedback.alias("fb_label")
 
@@ -1213,22 +1213,27 @@ class FeedbackIn(BaseModel):
     profile_id: Optional[str] = None
     label: Literal["interested", "not_interested", "bid", "no_bid", "won", "lost", "not_useful", "research"]
     note: Optional[str] = Field(default=None, max_length=4000)
+    julio_said: Optional[str] = Field(default=None, max_length=1000)   # bots: what Julio told you
 
 
 @app.post("/opportunities/{notice_id}/feedback", status_code=201)
 def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
                  who: Who = Depends(auth)) -> dict:
-    """Set a bid's real status. Julio only: a bot gets 403 and proposes instead
+    """Set a bid's real status. Julio, or a bot he told to: the bot sends his words in
+    `julio_said`. Without them a bot gets 403 and proposes instead
     (POST /opportunities/{id}/status-proposals)."""
-    if not who.is_owner:
-        raise HTTPException(403, "Only Julio sets a lead's status. Propose it instead: "
-                                 "POST /opportunities/{notice_id}/status-proposals "
-                                 '{"status": "bid|no_bid|research", "reason": "..."} (docs/bots.md)')
     from . import bidrecord
     from .record_api import _deliver
     pid = _profile_id(body.profile_id)
     notice_id = _require_notice(notice_id)
-    bidrecord.set_status(notice_id, body.label, who.name, body.note, profile_id=pid)
+    if who.is_owner:
+        bidrecord.set_status(notice_id, body.label, who.name, body.note, profile_id=pid)
+    else:
+        try:
+            bidrecord.set_status_for_julio(notice_id, body.label, who.name, body.julio_said, body.note,
+                                           profile_id=pid)
+        except bidrecord.RecordError as e:
+            raise HTTPException(e.status, e.message)
     background.add_task(_deliver)
     return {"ok": True}
 
