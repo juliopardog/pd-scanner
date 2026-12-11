@@ -4,10 +4,16 @@ A bot subscribes with a URL, the events it wants and (for fact events) the
 fact kinds. Each change writes one row to `bot_events` and one pending
 delivery per matching subscription, in the same transaction as the change.
 Deliveries go out right after the request and are retried by the worker. A
-bot is never woken by its own change. Each POST is signed like the main
-webhook, with the same HMAC-SHA256 of the raw body under two header names:
-X-Scanner-Signature and X-Hub-Signature-256 (GitHub style, which receivers
-such as Cursor/Grok Bot automation webhooks check), both "sha256=<hex>".
+bot is never woken by its own change. Each POST carries two signatures made
+with the subscription's secret (delivery_headers):
+
+- X-Scanner-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, b"<t>." + raw body)>
+  (Stripe style: the timestamp is signed too, so a receiver can refuse replays);
+- X-Hub-Signature-256: sha256=<hex HMAC-SHA256(secret, raw body)> (GitHub style).
+
+(Subscription deliveries used to send the sha256=<hex> value in
+X-Scanner-Signature; it is now only in X-Hub-Signature-256. The main
+opportunity webhook in notify.py is separate and unchanged.)
 
 The secret is the bot's own (`secret` on subscribe, e.g. the one its webhook
 endpoint gave it) or a random one the scanner makes and shows once. It is never
@@ -21,6 +27,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import time
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -128,10 +135,15 @@ def _post(url: str, body: bytes, headers: dict) -> tuple[bool, str]:
         return False, f"{type(e).__name__}: {e}"[:300]
 
 
-def delivery_headers(secret: str, body: bytes, event: str, send_bearer: bool = False) -> dict:
-    sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+def delivery_headers(secret: str, body: bytes, event: str, send_bearer: bool = False,
+                     now: Optional[int] = None) -> dict:
+    """Headers for one delivery. `now` (unix seconds) is injectable for tests."""
+    key = secret.encode()
+    t = int(time.time()) if now is None else int(now)
+    v1 = hmac.new(key, f"{t}.".encode() + body, hashlib.sha256).hexdigest()
+    hub = hmac.new(key, body, hashlib.sha256).hexdigest()
     h = {"Content-Type": "application/json", "X-Scanner-Event": event,
-         "X-Scanner-Signature": sig, "X-Hub-Signature-256": sig}
+         "X-Scanner-Signature": f"t={t},v1={v1}", "X-Hub-Signature-256": f"sha256={hub}"}
     if send_bearer:
         h["Authorization"] = f"Bearer {secret}"
     return h

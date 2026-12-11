@@ -102,9 +102,29 @@ POST /subscriptions
  "secret": "<the secret your webhook endpoint gave you>"}
 ```
 
-Every delivery is a JSON POST signed with HMAC-SHA256 of the raw body under that
-secret, sent in two headers with the same value: `X-Hub-Signature-256: sha256=<hex>`
-(what Grok Bot / Cursor automation webhooks check) and `X-Scanner-Signature`. Leave out
+Every delivery is a JSON POST with two signatures made with that secret:
+- `X-Scanner-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is HMAC-SHA256 of
+  `"<t>."` followed by the raw body bytes (Stripe style: the time is signed too, so
+  you can refuse old deliveries);
+- `X-Hub-Signature-256: sha256=<hex>`, HMAC-SHA256 of the raw body alone (GitHub style).
+
+Check either one, on the raw bytes before parsing the JSON. For `X-Scanner-Signature`:
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, raw_body: bytes, header: str, tolerance: int = 300) -> bool:
+    """X-Scanner-Signature: t=<unix seconds>,v1=<hex>."""
+    parts = dict(p.split("=", 1) for p in header.split(",") if "=" in p)
+    t, v1 = parts.get("t", ""), parts.get("v1", "")
+    if not t.isdigit() or abs(time.time() - int(t)) > tolerance:
+        return False                                     # too old: maybe a replay
+    want = hmac.new(secret.encode(), f"{t}.".encode() + raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(v1, want)
+```
+
+(Subscription deliveries used to send the plain `sha256=<hex>` value in
+`X-Scanner-Signature`; that value is now only in `X-Hub-Signature-256`.) Leave out
 `secret` and the scanner makes one and shows it once in the response. The secret is
 never shown again: `GET /subscriptions` lists your subscriptions without it.
 Only if your endpoint checks a bearer token instead of a signature, add

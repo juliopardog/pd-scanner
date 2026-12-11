@@ -144,12 +144,32 @@ with your own secret, e.g. the one your Grok Bot / Cursor automation webhook gav
 Without it the response includes a generated `secret`, shown only once. Either way the
 secret is never returned again. Every delivery is a JSON POST with these headers:
 - `X-Scanner-Event`;
-- `X-Scanner-Signature: sha256=<HMAC-SHA256 of the raw body with your secret>`;
-- `X-Hub-Signature-256`: the same value (GitHub style, what Grok Bot / Cursor check);
+- `X-Scanner-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>." + raw body)>`
+  (Stripe style; the timestamp is signed, so refuse deliveries older than a few minutes);
+- `X-Hub-Signature-256: sha256=<hex HMAC-SHA256(secret, raw body)>` (GitHub style);
 - `Authorization: Bearer <secret>` only if you subscribed with `"send_bearer": true`
   (off by default, because anything that logs headers would see your secret).
 
 The body contains `event`, `notice_id`, `kind`, `actor`, `payload` and `brief_url`.
+
+To verify `X-Scanner-Signature` (use the raw body bytes, before parsing JSON):
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, raw_body: bytes, header: str, tolerance: int = 300) -> bool:
+    """X-Scanner-Signature: t=<unix seconds>,v1=<hex>."""
+    parts = dict(p.split("=", 1) for p in header.split(",") if "=" in p)
+    t, v1 = parts.get("t", ""), parts.get("v1", "")
+    if not t.isdigit() or abs(time.time() - int(t)) > tolerance:
+        return False                                     # too old: maybe a replay
+    want = hmac.new(secret.encode(), f"{t}.".encode() + raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(v1, want)
+```
+
+For `X-Hub-Signature-256`, compare `"sha256=" + HMAC-SHA256(secret, raw body).hexdigest()`
+with `hmac.compare_digest`. Subscription deliveries used to send that plain
+`sha256=<hex>` value in `X-Scanner-Signature`; it moved to `X-Hub-Signature-256`.
 
 Events:
 - `fact.added` and `fact.superseded`. Use `kinds` to filter these.

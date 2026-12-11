@@ -256,7 +256,7 @@ def test_subscriptions_wake_only_the_bots_that_care(client, monkeypatch):
     client.post("/opportunities/n1/facts", headers=BOT, json={"kind": "award_history", "summary": "2 awards."})
     assert [u for u, _, _ in sent] == ["https://partner.example/hook"]
     url, body, headers = sent[0]
-    assert headers["X-Scanner-Signature"] == "sha256=" + hmac.new(sub["secret"].encode(), body, hashlib.sha256).hexdigest()
+    check_signatures(headers, body, sub["secret"])
     payload = json.loads(body)
     assert payload["event"] == "fact.added" and payload["kind"] == "award_history" and payload["notice_id"] == "n1"
     assert payload["brief_url"].endswith("/opportunities/n1/brief")
@@ -488,6 +488,20 @@ def _sig(secret, body):
     return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
+def check_signatures(headers, body, secret, now=None):
+    """Verify both headers exactly, the way a receiver would."""
+    import time
+    assert headers["X-Hub-Signature-256"] == _sig(secret, body)               # GitHub style
+    parts = dict(p.split("=", 1) for p in headers["X-Scanner-Signature"].split(","))
+    assert set(parts) == {"t", "v1"} and parts["t"].isdigit()                  # Stripe style
+    t = int(parts["t"])
+    want = hmac.new(secret.encode(), f"{t}.".encode() + body, hashlib.sha256).hexdigest()
+    assert hmac.compare_digest(parts["v1"], want)
+    assert headers["X-Scanner-Signature"] == f"t={t},v1={want}"
+    assert abs(t - (now if now is not None else time.time())) <= 5
+    return t
+
+
 OWN_SECRET = "grok-bot-endpoint-secret-0123456789"
 
 
@@ -504,7 +518,7 @@ def test_subscription_uses_the_bots_own_secret_and_both_signature_headers(client
     client.post("/opportunities/n1/facts", headers=BOT, json={"kind": "scope", "summary": "LVP, two floors."})
     assert len(sent) == 1
     _, body, headers = sent[0]
-    assert headers["X-Scanner-Signature"] == headers["X-Hub-Signature-256"] == _sig(OWN_SECRET, body)
+    check_signatures(headers, body, OWN_SECRET)
     assert "Authorization" not in headers                       # bearer is opt-in
     listed = client.get("/subscriptions", headers=pf)
     assert OWN_SECRET not in listed.text
@@ -523,10 +537,27 @@ def test_generated_secret_when_omitted_and_opt_in_bearer(client, monkeypatch):
     client.post("/opportunities/n1/facts", headers=BOT, json={"kind": "risk", "summary": "Weekend work."})
     by_url = {u: (b, h) for u, b, h in sent}
     b, h = by_url["https://writer.example/hook"]
-    assert h["X-Hub-Signature-256"] == h["X-Scanner-Signature"] == _sig(gen["secret"], b)
+    check_signatures(h, b, gen["secret"])
     assert "Authorization" not in h
     b, h = by_url["https://bk.example/hook"]
-    assert h["X-Hub-Signature-256"] == _sig(OWN_SECRET, b) and h["Authorization"] == f"Bearer {OWN_SECRET}"
+    check_signatures(h, b, OWN_SECRET)
+    assert h["Authorization"] == f"Bearer {OWN_SECRET}"
+
+
+def test_delivery_headers_with_a_fixed_timestamp():
+    body, secret = b'{"event":"fact.added","notice_id":"n1"}', "whsec-test-0123456789"
+    h = subscriptions.delivery_headers(secret, body, "fact.added", now=1765500000)
+    v1 = hmac.new(secret.encode(), b"1765500000." + body, hashlib.sha256).hexdigest()
+    assert h["X-Scanner-Signature"] == f"t=1765500000,v1={v1}"
+    assert h["X-Hub-Signature-256"] == _sig(secret, body)
+    assert h["X-Scanner-Signature"].split("v1=")[1] != h["X-Hub-Signature-256"].removeprefix("sha256=")
+    assert h["X-Scanner-Event"] == "fact.added" and "Authorization" not in h
+    check_signatures(h, body, secret, now=1765500000)
+    # A different time signs differently (the timestamp is covered by v1).
+    assert subscriptions.delivery_headers(secret, body, "fact.added", now=1765500001)["X-Scanner-Signature"] \
+        != h["X-Scanner-Signature"]
+    assert subscriptions.delivery_headers(secret, body, "x", send_bearer=True, now=1)["Authorization"] == \
+        f"Bearer {secret}"
 
 
 @pytest.mark.parametrize("bad", ["", "short-secret", "x" * 257, " padded-secret-value-1234 ",
@@ -557,7 +588,8 @@ def test_existing_subscriptions_table_gets_the_new_columns_and_old_rows_still_si
     with TestClient(api_mod.app, base_url=ORIGIN) as c:
         c.post("/opportunities/n1/facts", headers=BOT, json={"kind": "scope", "summary": "LVP."})
     _, body, h = sent[0]
-    assert h["X-Hub-Signature-256"] == _sig("old-generated-secret", body) and "Authorization" not in h
+    check_signatures(h, body, "old-generated-secret")
+    assert "Authorization" not in h
 
 
 # --------------------------------------------------------- command center ---
