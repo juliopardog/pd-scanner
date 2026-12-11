@@ -378,7 +378,7 @@ def test_ensure_schema_adds_the_new_columns_to_an_old_table_and_keeps_rows():
             assert {"email_attempts", "webhook_attempts", "email_at", "webhook_at"} <= \
                 {c["name"] for c in inspect(conn).get_columns(t)}
         row = conn.execute(text("SELECT notice_id, email_status, webhook_status, slot FROM deadline_alerts")).one()
-    assert tuple(row) == ("old", "sent", "failed", None)
+    assert tuple(row) == ("old", "sent", "failed", "")     # slot backfilled (no deadline row: "")
 
 
 def test_alerts_never_touch_leads(channels, monkeypatch):
