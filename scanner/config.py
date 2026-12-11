@@ -92,6 +92,23 @@ class Settings:
     # URL" monitor). When pings stop, that service emails you, even if this
     # laptop is off. Blank = off.
     heartbeat_url: str = os.getenv("SCANNER_HEARTBEAT_URL", "").strip()
+    # Alert emails per kind (scanner/alerting.py): "instant", "digest" (held for
+    # the daily digest email) or "off"; deadlines also "split" (their default,
+    # see below). Others default to instant. Webhooks are not affected.
+    # "digest" = every kind; "deadline:digest,site_visit:off" = per kind. Blank =
+    # the profile's notify.email.alerts (default instant). Kinds: match, deadline,
+    # site_visit, revalidation.
+    alert_emails: str = os.getenv("SCANNER_ALERT_EMAILS", "").strip()
+    # Deadline emails in the default "split" mode: milestones with more than this
+    # left (the 7d / 72h reminders) wait for the daily digest; the rest are sent
+    # at once. Blank = the profile's notify.email.deadline_instant_within, else 24h.
+    deadline_email_instant_within: str = os.getenv("SCANNER_DEADLINE_EMAIL_INSTANT_WITHIN", "").strip()
+    # Failed alert sends (email or webhook, tracked separately) are retried at
+    # most this many times in total, waiting SCANNER_ALERT_RETRY_MINUTES, then
+    # double that, ... between tries. A channel that gives up stays "failed"
+    # (visible on the dashboard); it never re-sends the channel that worked.
+    alert_max_attempts: int = int(os.getenv("SCANNER_ALERT_MAX_ATTEMPTS", "5") or 5)
+    alert_retry_minutes: float = float(os.getenv("SCANNER_ALERT_RETRY_MINUTES", "15") or 15)
 
     def __post_init__(self) -> None:
         raw = os.getenv("SCANNER_API_TOKENS", "")

@@ -497,6 +497,12 @@ watch_events = Table(
     Column("webhook_status", String(16)),
     Column("detail", Text),
     Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+    # Per-channel retry tracking (scanner/alerting.py). Nullable, added later by
+    # ensure_schema; NULL on older rows means "one try".
+    Column("email_attempts", Integer),
+    Column("webhook_attempts", Integer),
+    Column("email_at", DateTime(timezone=True)),    # last email try
+    Column("webhook_at", DateTime(timezone=True)),  # last webhook try
 )
 
 # Solicitation-document gate (Gap 4, scanner.gate): structured risk fields from
@@ -540,6 +546,12 @@ site_visit_alerts = Table(
     Column("webhook_status", String(16)),
     Column("detail", Text),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+    # Per-channel retry tracking (scanner/alerting.py). Nullable, added later by
+    # ensure_schema; NULL on older rows means "one try".
+    Column("email_attempts", Integer),
+    Column("webhook_attempts", Integer),
+    Column("email_at", DateTime(timezone=True)),    # last email try
+    Column("webhook_at", DateTime(timezone=True)),  # last webhook try
     UniqueConstraint("notice_id", "profile_id", "alert_day", name="uq_site_visit_alert"),
 )
 
@@ -600,6 +612,15 @@ deadline_alerts = Table(
     Column("email_status", String(16)),             # sent | failed | off
     Column("webhook_status", String(16)),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+    # The milestone is (notice, kind, slot, deadline_at, threshold): a re-created
+    # deadline row with the same time is the same milestone (no second alert).
+    Column("slot", String(64)),
+    # Per-channel retry tracking (scanner/alerting.py). Nullable, added later by
+    # ensure_schema; NULL on older rows means "one try".
+    Column("email_attempts", Integer),
+    Column("webhook_attempts", Integer),
+    Column("email_at", DateTime(timezone=True)),    # last email try
+    Column("webhook_at", DateTime(timezone=True)),  # last webhook try
     UniqueConstraint("deadline_id", "profile_id", "threshold", name="uq_deadline_alert"),
 )
 
@@ -907,6 +928,16 @@ def ensure_schema() -> None:
         for t in (outreach_contacts, outreach_messages, outreach_gates):
             if t.name not in have:
                 t.create(conn)
+        # Alert dedupe / per-channel retries (additive, nullable; nothing is rewritten).
+        retry = (("email_attempts", "INTEGER"), ("webhook_attempts", "INTEGER"), ("email_at", ts), ("webhook_at", ts))
+        for table, extra in (("deadline_alerts", (("slot", "VARCHAR(64)"),) + retry),
+                             ("site_visit_alerts", retry), ("watch_events", retry)):
+            if table not in inspect(conn).get_table_names():
+                continue
+            have = {c["name"] for c in inspect(conn).get_columns(table)}
+            for name, ddl in extra:
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
 
 def init_db() -> None:

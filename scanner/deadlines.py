@@ -20,11 +20,18 @@ dates that vanish from the text are marked "removed".
 
 Alerts: for notices whose latest label is in `alert_labels` (default: bid),
 each active deadline alerts at 7 days, 72 hours, 24 hours and 4 hours before
-(`thresholds`). Each threshold goes out once per deadline version, and only the
-tightest one crossed is sent, so a deadline added at 30 h gets "24h" and later
-"4h", never a burst of 7d+72h+24h. One email per profile per run and one
-webhook per notice (`event: opportunity.deadline`) go through notify.py's
-channels. A failed send is retried on the next run.
+(`thresholds`). Each milestone (notice + kind + deadline time + threshold) goes
+out at most once per channel, whatever happens to the deadline rows: a row that
+is re-created with the same time is the same milestone. A changed time is a new
+milestone. Only the tightest threshold crossed is sent, so a deadline added at
+30 h gets "24h" and later "4h", never a burst of 7d+72h+24h. One email per
+profile per run and one webhook per notice (`event: opportunity.deadline`) go
+through notify.py's channels. Email and webhook are tracked apart: a failed
+channel alone is retried (capped, with backoff; scanner/alerting.py). By default
+("split") the 7d / 72h reminders are held for the daily digest and only the
+24h / 4h ones are emailed at once (SCANNER_DEADLINE_EMAIL_INSTANT_WITHIN);
+SCANNER_ALERT_EMAILS / notify.email.alerts.deadline can make it instant, digest
+or off. The webhook fires at once for every milestone in every mode.
 """
 from __future__ import annotations
 
@@ -36,7 +43,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import notify
+from . import alerting, notify
 from .config import settings
 from .db import (
     as_utc, deadline_alerts, document_gates, engine, notice_deadlines, notice_watch, opportunities, scores,
@@ -402,6 +409,7 @@ def get(notice_id: str, history: bool = True) -> dict:
     for a in sent:
         alerts.setdefault(a.deadline_id, []).append(
             {"threshold": a.threshold, "email": a.email_status, "webhook": a.webhook_status,
+             "email_attempts": a.email_attempts, "webhook_attempts": a.webhook_attempts,
              "at": as_utc(a.created_at).isoformat() if a.created_at else None})
     active = [{**_row(r._mapping), "alerts": alerts.get(r.id, [])} for r in rows if r.active]
     out = {"active": active}
@@ -427,8 +435,32 @@ def _left(td: timedelta) -> str:
     return f"{max(s // 60, 0)} min"
 
 
+def milestone_key(notice_id: str, kind: str, slot: Optional[str], at: Any, threshold: str) -> tuple:
+    """What "this alert" means: notice + kind + slot + deadline time (to the minute) + threshold.
+
+    Not the deadline row id: a row that is re-created with the same time (any
+    supersede churn) is the same milestone and is not alerted again. A changed
+    time, a new tighter threshold or a new notice is a new milestone."""
+    t = as_utc(at)
+    t = t.replace(second=0, microsecond=0).isoformat() if t is not None else None
+    return (notice_id, kind, slot or "", t, str(threshold))
+
+
+def _channel_due(rows: list, channel: str, now: datetime) -> bool:
+    """Should this channel be (re)sent for a milestone with these earlier rows?"""
+    if any(getattr(r, f"{channel}_status") not in ("failed", None) for r in rows):
+        return False                    # it went out (or was off / held for the digest) once: never again
+    last = max(rows, key=lambda r: r.id)
+    return alerting.retry_due("failed", getattr(last, f"{channel}_attempts"),
+                              getattr(last, f"{channel}_at") or last.created_at, now)
+
+
 def due_alerts(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[dict]:
-    """[{deadline row, profile_id, threshold, left}] that need an alert now."""
+    """[{deadline row, profile_id, threshold, left, email, webhook}] that need an alert now.
+
+    `email` / `webhook` say which channel still has to go out: both for a new
+    milestone, only the failed one for a retry (alerting.retry_due: capped, with
+    backoff)."""
     now = now or datetime.now(timezone.utc)
     out = []
     with engine.connect() as conn:
@@ -441,9 +473,10 @@ def due_alerts(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
             nids = [n for n, label in labels.items() if label in cfg["alert_labels"]]
             if not nids:
                 continue
-            done = {(r.deadline_id, r.threshold): r for r in conn.execute(
-                select(deadline_alerts).where(deadline_alerts.c.profile_id == pid,
-                                              deadline_alerts.c.notice_id.in_(nids)))}
+            done: dict[tuple, list] = {}
+            for r in conn.execute(select(deadline_alerts).where(deadline_alerts.c.profile_id == pid,
+                                                                deadline_alerts.c.notice_id.in_(nids))):
+                done.setdefault(milestone_key(r.notice_id, r.kind, r.slot, r.deadline_at, r.threshold), []).append(r)
             for r in conn.execute(select(notice_deadlines).where(notice_deadlines.c.notice_id.in_(nids),
                                                                  notice_deadlines.c.active.is_(True))):
                 left = as_utc(r.at) - now
@@ -453,11 +486,19 @@ def due_alerts(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
                 if not crossed:
                     continue
                 name = crossed[-1]                      # the tightest one crossed
-                prev = done.get((r.id, name))
-                if prev is not None and "failed" not in (prev.email_status, prev.webhook_status):
-                    continue
-                out.append({"deadline": dict(r._mapping), "profile_id": pid, "threshold": name,
-                            "left": left, "retry_id": prev.id if prev is not None else None})
+                prev = done.get(milestone_key(r.notice_id, r.kind, r.slot, r.at, name))
+                last = None
+                email = webhook = True
+                if prev is not None:
+                    email, webhook = _channel_due(prev, "email", now), _channel_due(prev, "webhook", now)
+                    if not (email or webhook):
+                        continue
+                    last = max(prev, key=lambda x: x.id)
+                out.append({"deadline": dict(r._mapping), "profile_id": pid, "threshold": name, "left": left,
+                            "email": email, "webhook": webhook,
+                            "retry_id": last.id if last is not None else None,
+                            "email_attempts": (last.email_attempts or 1) if last is not None else 0,
+                            "webhook_attempts": (last.webhook_attempts or 1) if last is not None else 0})
     return out
 
 
@@ -473,15 +514,33 @@ def _line(a: dict) -> str:
     return s
 
 
+def _tried(status: Optional[str]) -> bool:
+    return status in ("sent", "failed")
+
+
 def run_alerts(profiles: dict[str, dict], now: Optional[datetime] = None, dry_run: bool = False) -> dict:
-    """Send deadline alerts that are due (email + webhook, as configured)."""
+    """Send deadline alerts that are due (email + webhook, as configured).
+
+    Each milestone goes out at most once per channel. Email and webhook are
+    tracked apart: a failed webhook is retried alone (the email is not sent
+    again), and the other way round. The email mode (alerting.email_mode) is
+    "split" by default: milestones further out than the instant window (24h:
+    the 7d / 72h reminders) are held and listed once in the next daily digest,
+    the 24h / 4h ones are emailed at once (one email per profile per tick).
+    "instant", "digest" and "off" apply to every milestone. Webhooks fire at
+    once for every milestone in every mode."""
     now = now or datetime.now(timezone.utc)
     todo = due_alerts(profiles, now)
-    stats = {"due": len(todo), "notices": 0, "sent": 0, "failed": 0}
+    stats = {"due": len(todo), "notices": 0, "sent": 0, "failed": 0, "emails": 0, "webhooks": 0,
+             "retries": sum(1 for a in todo if a.get("retry_id"))}
     if dry_run:
-        stats["would_alert"] = [f"{a['deadline']['notice_id']}:{a['deadline']['kind']}:{a['threshold']}" for a in todo]
+        stats["would_alert"] = [
+            f"{a['deadline']['notice_id']}:{a['deadline']['kind']}:{a['threshold']}"
+            + ("" if a["email"] and a["webhook"] else f" ({'email' if a['email'] else 'webhook'} retry)")
+            for a in todo]
         return stats
-    groups: dict[str, dict[str, list[dict]]] = {}
+    stats.update(held=0, email_off=0, promoted=0, covered=0, expired=0)
+    groups: dict[str, dict[str, list[dict]]] = {pid: {} for pid, p in profiles.items() if config(p) is not None}
     for a in todo:
         groups.setdefault(a["profile_id"], {}).setdefault(a["deadline"]["notice_id"], []).append(a)
     for pid, by_notice in groups.items():
@@ -489,8 +548,10 @@ def run_alerts(profiles: dict[str, dict], now: Optional[datetime] = None, dry_ru
         hook_on = notify.webhook_wants(cfg, "opportunity.deadline")
         email_cfg = cfg.get("email") or {}
         to = email_cfg.get("to") or []
-        email_on = bool(email_cfg.get("enabled") and settings.smtp_host and to)
-        rows, hook, intro = {}, {}, []
+        email_ready = bool(email_cfg.get("enabled") and settings.smtp_host and to)
+        mode = alerting.email_mode(cfg, "deadline")
+        window = alerting.instant_window(cfg)
+        rows, intro = {}, []
         for nid, items in by_notice.items():
             with engine.connect() as conn:
                 r = conn.execute(select(scores, opportunities)
@@ -498,55 +559,229 @@ def run_alerts(profiles: dict[str, dict], now: Optional[datetime] = None, dry_ru
                                  .where(scores.c.notice_id == nid, scores.c.profile_id == pid)).first()
             if r is None:
                 continue
-            row = rows[nid] = dict(r._mapping)
+            row = dict(r._mapping)
             stats["notices"] += 1
             items.sort(key=lambda a: as_utc(a["deadline"]["at"]))
-            label = ", ".join(f"{a['deadline']['kind']} in {a['threshold']}" for a in items)
-            if hook_on:
-                body = notify.payload(row, pid)
-                body.update({"event": "opportunity.deadline", "alert_label": f"Deadline: {label}",
-                             "priority": "high" if min(parse_threshold(a["threshold"]) for a in items)
-                             <= timedelta(hours=24) else "normal",
-                             "deadline_alerts": [{
-                                 "kind": a["deadline"]["kind"], "label": a["deadline"]["label"],
-                                 "at": as_utc(a["deadline"]["at"]).isoformat(), "threshold": a["threshold"],
-                                 "hours_left": round(a["left"].total_seconds() / 3600, 1),
-                                 "confidence": a["deadline"]["confidence"], "version": a["deadline"]["version"],
-                                 "note": a["deadline"].get("note")} for a in items]})
-                ok, _ = notify.send_webhook(body)
-                hook[nid] = "sent" if ok else "failed"
-            else:
-                hook[nid] = "off"
-            intro.append(f"{row['title']} ({row.get('solicitation_number') or nid})\n" +
-                         "\n".join(f"  - {_line(a)}" for a in items))
-        email_status = "off"
-        if email_on and rows:
-            tight = min(parse_threshold(a["threshold"]) for items in by_notice.values() for a in items)
-            subject = f"[{pid}] Deadline{'s' if len(todo) > 1 else ''} within {_left(tight).replace(' 00 min', '')}: " + \
-                      ", ".join(f"{a['deadline']['kind']}" for items in by_notice.values() for a in items)[:120]
+            hook_items = [a for a in items if a["webhook"]]
+            if hook_items:
+                status = "off"
+                if hook_on:
+                    label = ", ".join(f"{a['deadline']['kind']} in {a['threshold']}" for a in hook_items)
+                    body = notify.payload(row, pid)
+                    body.update({"event": "opportunity.deadline", "alert_label": f"Deadline: {label}",
+                                 "priority": "high" if min(parse_threshold(a["threshold"]) for a in hook_items)
+                                 <= timedelta(hours=24) else "normal",
+                                 "deadline_alerts": [{
+                                     "kind": a["deadline"]["kind"], "label": a["deadline"]["label"],
+                                     "at": as_utc(a["deadline"]["at"]).isoformat(), "threshold": a["threshold"],
+                                     "hours_left": round(a["left"].total_seconds() / 3600, 1),
+                                     "confidence": a["deadline"]["confidence"], "version": a["deadline"]["version"],
+                                     "note": a["deadline"].get("note")} for a in hook_items]})
+                    ok, _ = notify.send_webhook(body)
+                    status = "sent" if ok else "failed"
+                    stats["webhooks"] += 1
+                for a in hook_items:
+                    a["webhook_status"] = status
+            email_items = [a for a in items if a["email"]]
+            for a in email_items:
+                a["route"] = _route(mode, a["threshold"], window) if email_ready else "off"
+            instant = [a for a in email_items if a["route"] == "instant"]
+            if instant:
+                rows[nid] = row
+                intro.append(f"{row['title']} ({row.get('solicitation_number') or nid})\n" +
+                             "\n".join(f"  - {_line(a)}" for a in instant))
+            for a in email_items:
+                if a["route"] in ("off", "digest"):
+                    a["email_status"] = a["route"]     # digest: listed (once) in the next daily digest
+                    stats["held" if a["route"] == "digest" else "email_off"] += 1
+        instant = [a for nid in rows for a in by_notice[nid] if a.get("route") == "instant"]
+        if instant:
+            tight = min(parse_threshold(a["threshold"]) for a in instant)
+            subject = f"[{pid}] Deadline{'s' if len(instant) > 1 else ''} within " \
+                      f"{_left(tight).replace(' 00 min', '')}: " + \
+                      ", ".join(a["deadline"]["kind"] for a in instant)[:120]
             ok, _ = notify.send_email(to, subject, list(rows.values()),
                                       intro="Deadlines on notices you marked Bid:\n\n" + "\n\n".join(intro))
-            email_status = "sent" if ok else "failed"
-        for nid, items in by_notice.items():
-            if nid not in rows:
-                continue
+            stats["emails"] += 1
+            for a in instant:
+                a["email_status"] = "sent" if ok else "failed"
+        for items in by_notice.values():
             for a in items:
-                values = dict(deadline_id=a["deadline"]["id"], notice_id=nid, profile_id=pid,
-                              kind=a["deadline"]["kind"], threshold=a["threshold"], deadline_at=a["deadline"]["at"],
-                              email_status=email_status, webhook_status=hook[nid], created_at=now)
-                failed = "failed" in (email_status, hook[nid])
-                stats["failed" if failed else "sent"] += 1
-                with engine.begin() as conn:
-                    if a.get("retry_id"):
-                        conn.execute(update(deadline_alerts).where(deadline_alerts.c.id == a["retry_id"])
-                                     .values(**values))
-                    else:
-                        try:
-                            with conn.begin_nested():
-                                conn.execute(insert(deadline_alerts).values(**values))
-                        except IntegrityError:
-                            pass
+                es, hs = a.get("email_status"), a.get("webhook_status")
+                if es is None and hs is None:
+                    continue                     # nothing tried (no score row for this profile)
+                stats["failed" if "failed" in (es, hs) else "sent"] += 1
+                _record_alert(a, pid, es, hs, now)
+        # held long-range milestones: drop the ones a tighter alert already covers; in
+        # split mode, send the rest at once when the deadline is inside the instant window
+        # and the digest has not listed them yet (so a held reminder is never lost)
+        p_stats = _flush_held(pid, now, window if mode == "split" and email_ready else None, to)
+        for k, v in p_stats.items():
+            stats[k] += v
     return stats
+
+
+def _route(mode: str, threshold: str, window: timedelta) -> str:
+    """instant | digest | off for one milestone's email."""
+    if mode != "split":
+        return mode
+    return "instant" if parse_threshold(threshold) <= window else "digest"
+
+
+def _td(threshold: str) -> Optional[timedelta]:
+    try:
+        return parse_threshold(threshold)
+    except ValueError:
+        return None
+
+
+def _resolve_held(conn, profile_id: str, now: datetime) -> tuple[list, list[int], list[int]]:
+    """Held ("digest") deadline alerts of a profile -> (still to send, covered ids, expired ids).
+
+    Covered: another alert for the same notice + kind + slot + deadline time with
+    a TIGHTER threshold that was emailed, held or deliberately off: that one
+    carries the news, so the looser reminder is not sent too; also a reminder
+    for a date that is no longer the active one (the new date alerts on its
+    own, so an outdated date is never emailed). Expired: the
+    deadline passed before it went out (never emailed)."""
+    held = conn.execute(
+        select(deadline_alerts, notice_deadlines.c.label, notice_deadlines.c.confidence, notice_deadlines.c.note,
+               notice_deadlines.c.version, opportunities.c.title, opportunities.c.solicitation_number)
+        .select_from(deadline_alerts
+                     .outerjoin(notice_deadlines, notice_deadlines.c.id == deadline_alerts.c.deadline_id)
+                     .outerjoin(opportunities, opportunities.c.notice_id == deadline_alerts.c.notice_id))
+        .where(deadline_alerts.c.profile_id == profile_id, deadline_alerts.c.email_status == "digest")
+        .order_by(deadline_alerts.c.deadline_at, deadline_alerts.c.id)).all()
+    if not held:
+        return [], [], []
+    tighter: dict[tuple, list[timedelta]] = {}
+    for r in conn.execute(select(deadline_alerts.c.notice_id, deadline_alerts.c.kind, deadline_alerts.c.slot,
+                                 deadline_alerts.c.deadline_at, deadline_alerts.c.threshold)
+                          .where(deadline_alerts.c.profile_id == profile_id,
+                                 deadline_alerts.c.notice_id.in_({h.notice_id for h in held}),
+                                 deadline_alerts.c.email_status.in_(("sent", "digest", "digested", "off")))):
+        td = _td(r.threshold)
+        if td is not None:
+            tighter.setdefault(milestone_key(r.notice_id, r.kind, r.slot, r.deadline_at, "")[:4], []).append(td)
+    current = {milestone_key(r.notice_id, r.kind, r.slot, r.at, "")[:4] for r in conn.execute(
+        select(notice_deadlines.c.notice_id, notice_deadlines.c.kind, notice_deadlines.c.slot, notice_deadlines.c.at)
+        .where(notice_deadlines.c.notice_id.in_({h.notice_id for h in held}), notice_deadlines.c.active.is_(True)))}
+    live, covered, expired = [], [], []
+    for h in held:
+        if as_utc(h.deadline_at) <= now:
+            expired.append(h.id)
+            continue
+        if milestone_key(h.notice_id, h.kind, h.slot, h.deadline_at, "")[:4] not in current:
+            covered.append(h.id)           # the date changed (or was removed): the new date alerts on its own
+            continue
+        td = _td(h.threshold)
+        others = tighter.get(milestone_key(h.notice_id, h.kind, h.slot, h.deadline_at, "")[:4], [])
+        if td is not None and any(o < td for o in others):
+            covered.append(h.id)
+        else:
+            live.append(h)
+    return live, covered, expired
+
+
+def _held_line(h, now: datetime) -> str:
+    return _line({"deadline": {"at": h.deadline_at, "label": h.label, "kind": h.kind, "confidence": h.confidence,
+                               "note": h.note, "version": h.version},
+                  "left": as_utc(h.deadline_at) - now}) + f" [{h.threshold} reminder]"
+
+
+def _flush_held(pid: str, now: datetime, window: Optional[timedelta], to: list[str]) -> dict:
+    """Resolve held milestones each tick (see run_alerts). `window` None: no promotion."""
+    st = {"covered": 0, "promoted": 0, "expired": 0}
+    with engine.begin() as conn:
+        live, covered, expired = _resolve_held(conn, pid, now)
+        for ids, status in ((covered, "covered"), (expired, "expired")):
+            if ids:
+                conn.execute(update(deadline_alerts).where(deadline_alerts.c.id.in_(ids))
+                             .values(email_status=status, email_at=now))
+                st[status] = len(ids)
+    if window is None:
+        return st
+    due = [h for h in live if as_utc(h.deadline_at) - now <= window and (
+        not h.email_attempts or alerting.retry_due("failed", h.email_attempts, h.email_at or h.created_at, now))]
+    if not due:
+        return st
+    rows, intro, by_notice = {}, [], {}
+    for h in due:
+        by_notice.setdefault(h.notice_id, []).append(h)
+    with engine.connect() as conn:
+        for nid, hs in by_notice.items():
+            r = conn.execute(select(scores, opportunities)
+                             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
+                             .where(scores.c.notice_id == nid, scores.c.profile_id == pid)).first()
+            if r is not None:
+                rows[nid] = dict(r._mapping)
+            intro.append(f"{hs[0].title or nid} ({hs[0].solicitation_number or nid})\n" +
+                         "\n".join(f"  - {_held_line(h, now)}" for h in hs))
+    left = min(as_utc(h.deadline_at) - now for h in due)
+    subject = f"[{pid}] Deadline{'s' if len(due) > 1 else ''} within {_left(left).replace(' 00 min', '')}: " + \
+        ", ".join(h.kind for h in due)[:120]
+    ok, _ = notify.send_email(to, subject, list(rows.values()),
+                              intro="Deadlines on notices you marked Bid (held reminder, now close):\n\n" +
+                                    "\n\n".join(intro))
+    with engine.begin() as conn:
+        for h in due:
+            conn.execute(update(deadline_alerts).where(deadline_alerts.c.id == h.id).values(
+                email_status="sent" if ok else "digest", email_at=now, email_attempts=(h.email_attempts or 0) + 1))
+    st["promoted"] = len(due) if ok else 0
+    return st
+
+
+def _record_alert(a: dict, pid: str, es: Optional[str], hs: Optional[str], now: datetime) -> None:
+    """Store what happened, per channel. On a retry only the channel tried now is touched."""
+    d = a["deadline"]
+    with engine.begin() as conn:
+        if a.get("retry_id"):
+            values: dict[str, Any] = {}
+            if es is not None:
+                values.update(email_status=es, email_at=now,
+                              email_attempts=a["email_attempts"] + (1 if _tried(es) else 0))
+            if hs is not None:
+                values.update(webhook_status=hs, webhook_at=now,
+                              webhook_attempts=a["webhook_attempts"] + (1 if _tried(hs) else 0))
+            conn.execute(update(deadline_alerts).where(deadline_alerts.c.id == a["retry_id"]).values(**values))
+            return
+        values = dict(deadline_id=d["id"], notice_id=d["notice_id"], profile_id=pid, kind=d["kind"],
+                      slot=d.get("slot") or "", threshold=a["threshold"], deadline_at=d["at"],
+                      email_status=es or "off", webhook_status=hs or "off",
+                      email_attempts=1 if _tried(es) else 0, webhook_attempts=1 if _tried(hs) else 0,
+                      email_at=now if es is not None else None, webhook_at=now if hs is not None else None,
+                      created_at=now)
+        try:
+            with conn.begin_nested():
+                conn.execute(insert(deadline_alerts).values(**values))
+        except IntegrityError:
+            pass
+
+
+def digest_pending(profile_id: str, now: Optional[datetime] = None) -> tuple[str, Callable[[], None]]:
+    """(text for the daily digest, mark-as-digested) for deadline alerts held for the digest.
+
+    Grouped by notice. Each held milestone is listed in one digest only; one a
+    tighter alert already covered is left out ("covered"), and one whose deadline
+    passed before a digest went out is never emailed ("expired")."""
+    now = now or datetime.now(timezone.utc)
+    with engine.connect() as conn:
+        live, covered, expired = _resolve_held(conn, profile_id, now)
+    by_notice: dict[str, list] = {}
+    for h in live:
+        by_notice.setdefault(h.notice_id, []).append(h)
+    blocks = [f"{hs[0].title or nid} ({hs[0].solicitation_number or nid})\n" +
+              "\n".join(f"  - {_held_line(h, now)}" for h in hs) for nid, hs in by_notice.items()]
+    text = ("Upcoming deadlines on notices you marked Bid (7-day / 72-hour reminders):\n\n" +
+            "\n\n".join(blocks)) if blocks else ""
+
+    def mark() -> None:
+        with engine.begin() as conn:
+            for ids, status in (([h.id for h in live], "digested"), (covered, "covered"), (expired, "expired")):
+                if ids:
+                    conn.execute(update(deadline_alerts).where(deadline_alerts.c.id.in_(ids))
+                                 .values(email_status=status, email_at=now))
+    return text, mark
 
 
 def run(profiles: dict[str, dict], now: Optional[datetime] = None, dry_run: bool = False,
