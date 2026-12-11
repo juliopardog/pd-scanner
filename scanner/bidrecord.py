@@ -376,7 +376,7 @@ def julio_answered():
 
 # ----------------------------------------------------------------- brief ---
 
-def _fingerprint(conn, notice_id: str) -> str:
+def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) -> str:
     parts: list[Any] = [notice_id]
     o = conn.execute(select(opportunities.c.version, opportunities.c.updated_at, opportunities.c.response_deadline)
                      .where(opportunities.c.notice_id == notice_id)).first()
@@ -392,6 +392,8 @@ def _fingerprint(conn, notice_id: str) -> str:
     parts.append(conn.execute(select(scores.c.score, scores.c.bucket, scores.c.scored_at)
                               .where(scores.c.notice_id == notice_id)
                               .order_by(scores.c.id).limit(1)).first())
+    if outreach_block is not None:      # leads with no outreach keep their old fingerprint
+        parts.append(["outreach", outreach_block])
     raw = json.dumps([list(p) if isinstance(p, tuple) or hasattr(p, "_mapping") else p for p in parts],
                      default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:20]
@@ -418,7 +420,9 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
     questions, and the latest fact of each kind. Cached until anything changes."""
     with engine.begin() as conn:
         _require_notice(conn, notice_id)
-        fp = _fingerprint(conn, notice_id)
+        from . import outreach
+        out_block = outreach.brief_block(conn, notice_id, utcnow())
+        fp = _fingerprint(conn, notice_id, out_block)
         if use_cache:
             hit = conn.execute(select(bid_briefs).where(bid_briefs.c.notice_id == notice_id)).first()
             if hit and hit.fingerprint == fp:
@@ -476,6 +480,9 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
             "counts": {"facts": len(facts), "superseded": conn.execute(
                 select(func.count()).select_from(bid_facts).where(
                     bid_facts.c.notice_id == notice_id, bid_facts.c.superseded_by_id.is_not(None))).scalar() or 0},
+            # Outreach & Quotes (scanner/outreach.py): summary line, who has the
+            # ball, next deadline / kill gate, compact contacts. null = none logged.
+            "outreach": out_block,
         }
         if conn.execute(select(bid_briefs.c.notice_id).where(bid_briefs.c.notice_id == notice_id)).first():
             conn.execute(update(bid_briefs).where(bid_briefs.c.notice_id == notice_id)
@@ -517,6 +524,8 @@ def brief_text(b: dict) -> str:
     g = b.get("no_bid_guard") or {}
     if g.get("applies") and not g.get("award_evidence"):
         lines.append(f"NOTE: no-bid needs award history first ({g['why']}).")
+    from .outreach import brief_lines
+    lines += brief_lines(b.get("outreach"))
     return "\n".join(lines) + "\n"
 
 
