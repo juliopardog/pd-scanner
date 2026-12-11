@@ -1,4 +1,5 @@
-"""newtab.backlog: tell the bot when open leads still have no grok-analyst fit note.
+"""newtab.backlog: tell the bot when open leads still have no fit note from the
+analyst bot (bidsculper; notes from its old name grok-analyst still count).
 
 Read-only toward leads. The only write is webhook_cursors: the time of the last
 successful send, deleted when the backlog drops back under the line. A failed
@@ -11,14 +12,17 @@ from typing import Optional
 
 from sqlalchemy import and_, delete, exists, func, insert, or_, select, update
 
-from .config import load_profiles
+from .config import load_profiles, settings
 from .db import (
     annotations, as_utc, engine, feedback, opportunities, scores, webhook_cursors,
 )
 from .notify import send_webhook, webhook_wants
 
 EVENT = "newtab.backlog"
-ANALYST = "grok-analyst"
+# Authors whose fit_assessment counts (SCANNER_ANALYST_BOTS, default
+# "bidsculper,grok-analyst": grok-analyst is bidsculper's old name, and its
+# notes already in the database keep counting).
+ANALYSTS_DEFAULT = ("bidsculper", "grok-analyst")
 DEBOUNCE = timedelta(hours=2)
 DUE_WITHIN = timedelta(days=10)
 # A pass or a win is not an open lead. The first four match api.MANUAL_REJECTIONS.
@@ -27,12 +31,16 @@ OPEN_BUCKETS = ("interested", "maybe")
 OPEN_LABELS = ("interested", "bid")
 
 
+def analysts() -> tuple:
+    return tuple(settings.analyst_bots) or ANALYSTS_DEFAULT
+
+
 def _active(value) -> bool:
     return (value or "Yes").lower() in ("yes", "true")
 
 
 def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
-    """Open leads with no grok-analyst fit_assessment, soonest deadline first.
+    """Open leads with no analyst-bot fit_assessment, soonest deadline first.
 
     Included: interested/maybe with no label, and anything labeled interested or
     bid (SAM, GPR, and manual). Excluded: Julio's rejections, wins, inactive
@@ -48,7 +56,7 @@ def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
         annotations.c.notice_id == opportunities.c.notice_id,
         annotations.c.profile_id == profile_id,
         annotations.c.kind == "fit_assessment",
-        annotations.c.author == ANALYST))
+        annotations.c.author.in_(analysts())))
     with engine.connect() as conn:
         rows = conn.execute(
             select(opportunities.c.notice_id, opportunities.c.response_deadline,
