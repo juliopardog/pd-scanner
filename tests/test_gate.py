@@ -531,3 +531,55 @@ def test_unclear_visit_is_listed_only_for_notices_you_labelled(db, label, n):
             conn.execute(insert(feedback).values(notice_id="u1", profile_id=PID, label=label, author="julio"))
     got = gate.upcoming_site_visits(load_profiles(), date(2026, 12, 8))
     assert len(got) == n and all(a["tier"] == "optional" for a in got)
+
+
+def test_failed_site_visit_webhook_does_not_re_send_the_email(db, channels, monkeypatch):
+    profiles = load_profiles()
+    add_notice("m1", desc="A mandatory site visit is scheduled for December 3, 2026.")
+    gate.run(profiles, now=NOW)
+    monkeypatch.setattr(notify, "send_webhook", lambda body: (False, "HTTP 401"))
+    for _ in range(4):                                       # every scan that day
+        gate.site_visit_alerts(profiles, today=date(2026, 12, 2))
+    assert len(channels["email"]) == 1                       # emailed once, not once per scan
+    with engine.connect() as conn:
+        r = conn.execute(select(sv_table)).one()
+    assert (r.email_status, r.webhook_status) == ("sent", "failed") and r.webhook_attempts == 4
+    monkeypatch.setattr(notify, "send_webhook", lambda body: channels["webhook"].append(body) or (True, "HTTP 204"))
+    s = gate.site_visit_alerts(profiles, today=date(2026, 12, 2))
+    assert len(channels["webhook"]) == 1 and len(channels["email"]) == 1 and s["sent"] == 1
+
+
+def test_failed_site_visit_email_retries_only_the_email(db, channels, monkeypatch):
+    profiles = load_profiles()
+    add_notice("m1", desc="A mandatory site visit is scheduled for December 3, 2026.")
+    gate.run(profiles, now=NOW)
+    monkeypatch.setattr(notify, "send_email", lambda *a, **k: (False, "SMTP down"))
+    assert gate.site_visit_alerts(profiles, today=date(2026, 12, 2))["failed"] == 1
+    monkeypatch.setattr(notify, "send_email", lambda to, subject, rows, intro="": channels["email"].append(
+        (to, subject, rows, intro)) or (True, "sent"))
+    gate.site_visit_alerts(profiles, today=date(2026, 12, 2))
+    gate.site_visit_alerts(profiles, today=date(2026, 12, 2))
+    assert len(channels["email"]) == 1 and len(channels["webhook"]) == 1
+
+
+def test_site_visit_failed_channel_gives_up_after_the_cap(db, channels, monkeypatch):
+    monkeypatch.setattr(settings, "alert_max_attempts", 2)
+    profiles = load_profiles()
+    add_notice("m1", desc="A mandatory site visit is scheduled for December 3, 2026.")
+    gate.run(profiles, now=NOW)
+    calls = []
+    monkeypatch.setattr(notify, "send_webhook", lambda body: calls.append(1) or (False, "HTTP 500"))
+    for _ in range(5):
+        gate.site_visit_alerts(profiles, today=date(2026, 12, 2))
+    assert len(calls) == 2 and len(channels["email"]) == 1
+
+
+def test_site_visit_emails_digest_mode_webhook_still_fires(db, channels, monkeypatch):
+    monkeypatch.setattr(settings, "alert_emails", "site_visit:digest")
+    profiles = load_profiles()
+    add_notice("m1", desc="A mandatory site visit is scheduled for December 3, 2026.")
+    gate.run(profiles, now=NOW)
+    gate.site_visit_alerts(profiles, today=date(2026, 12, 2))
+    assert channels["email"] == [] and len(channels["webhook"]) == 1
+    text, _ = gate.digest_pending(profiles, PID, today=date(2026, 12, 2))
+    assert "MANDATORY site visit" in text
