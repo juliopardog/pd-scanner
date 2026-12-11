@@ -179,9 +179,38 @@ The estimate is on the notice page (Contract value), in webhooks (`value`) and a
 - `OTHER`: entered by hand on the notice page (`POST /opportunities/{id}/deadlines`).
 
 A changed date supersedes the old one and keeps it as history. Your hand-entered dates are never overwritten: a different SAM value is logged as "reported". For notices labelled **Bid**, email + webhook alerts (`event: opportunity.deadline`) go out at 7 days, 72 h, 24 h and 4 h before each deadline:
-- each threshold fires once per deadline version, and only the tightest one crossed is sent;
-- a changed date re-arms them;
-- the worker checks every 15 minutes between scans.
+- each milestone (notice + kind + deadline time + threshold) is emailed **at most once**, and only the tightest threshold crossed is sent. The deadline row being re-created with the same time (a re-sync, a supersede) does not count as new;
+- a changed date, a new tighter threshold or a newly Bid-labelled notice alerts again;
+- the worker checks every 15 minutes between scans;
+- **email routing (default `split`)**: the long-range reminders (7 d, 72 h: anything with more than
+  `SCANNER_DEADLINE_EMAIL_INSTANT_WITHIN` / `notify.email.deadline_instant_within` left, default
+  `24h`) are **not** emailed one by one. They are held and listed once in the next daily digest,
+  grouped by notice. The 24 h and 4 h ones are emailed at once, several in the same tick share one
+  email. The webhook (`opportunity.deadline`) still fires at once for every milestone.
+  Why: SAM deadlines sit on different clock hours, so with every crossing emailed at once the
+  7 d / 72 h reminders trickled in as one email per hour.
+- a held reminder is never lost and never stale: if the 24 h email goes out first, it carries the
+  news and the reminder is dropped from the digest (`covered`). If the profile has no threshold inside
+  the window, a held reminder that reaches the window before a digest is emailed at once. A reminder
+  whose deadline passed (`expired`) or whose date changed is never emailed; the new date alerts on its own.
+  `SCANNER_ALERT_EMAILS=deadline:instant` brings back the old one-email-per-crossing behaviour;
+  `deadline:digest` and `deadline:off` also work.
+
+**Alert emails: once, per channel, and optionally digest-only.** Deadline, site-visit
+and RE-VALIDATION alerts track email and webhook separately (stored in the database,
+so restarts don't re-send). A failed webhook is retried alone (the email that already
+went out is not sent again) and a failed email is retried alone. A failed channel is
+tried at most `SCANNER_ALERT_MAX_ATTEMPTS` times (default 5); deadline alerts wait
+`SCANNER_ALERT_RETRY_MINUTES` (default 15), then 2x, 4x, ... between tries. A channel that
+gives up stays `failed` on the notice page / dashboard. Each alert email kind can be
+`instant` (default; deadlines default to `split`, above), `digest` (held and listed once in the next daily digest) or `off`,
+set per kind in the profile (`notify.email.alerts: {match, deadline, site_visit,
+revalidation}`) or for all of them at once in `.env`, which wins:
+`SCANNER_ALERT_EMAILS=digest` or `SCANNER_ALERT_EMAILS=deadline:digest,site_visit:off`.
+Webhooks to the bots keep firing in every mode. With `digest` on any kind, the daily
+digest goes out even when `daily_digest` is false, so nothing held is dropped. Note: a
+4-hour deadline alert held for a 7 AM digest can arrive after the deadline; `digest`
+suits the 7-day / 72-hour reminders best.
 
 A document date without a time is read as 9:00 AM ET (early, to be safe) and marked LOW. Run it now with `python -m scanner deadlines [--notice ID] [--dry-run]`.
 

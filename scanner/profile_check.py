@@ -217,6 +217,9 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
                     if ev not in WEBHOOK_EVENTS:
                         errors.append(f"notify.webhook.events: unknown event {ev!r} "
                                       f"(known: {', '.join(sorted(WEBHOOK_EVENTS))})")
+        from .alerting import check_alerts_block, check_instant_within
+        errors += check_alerts_block((notify.get("email") or {}).get("alerts"))
+        errors += check_instant_within((notify.get("email") or {}).get("deadline_instant_within"))
 
     # ---- GPR source ----
     if "gpr" in profile:

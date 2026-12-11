@@ -291,12 +291,15 @@ def test_bulk_records_csv_info_and_folds_versions_in_any_order(tmp_path):
 
 def test_award_date_is_stored_quietly_and_rejects_the_notice(tmp_path):
     p = tmp_path / "a.csv"
-    _csv(p, [_row("n1", "2026-11-20 10:00:00-05")])
+    # One deadline for both ingests: it is hashed, so a second boundary between two
+    # _row() calls (slow CI runner) would bump the version and fail the check below.
+    due = (datetime.now(timezone.utc) + timedelta(days=20)).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    _csv(p, [_row("n1", "2026-11-20 10:00:00-05", ResponseDeadLine=due)])
     ingest.ingest_bulk(local_file=p)
     with engine.connect() as conn:
         v1 = conn.execute(select(opportunities.c.version, opportunities.c.award_date)).first()
     assert v1.award_date is None
-    _csv(p, [_row("n1", "2026-11-20 10:00:00-05", AwardDate="2026-11-28")])
+    _csv(p, [_row("n1", "2026-11-20 10:00:00-05", ResponseDeadLine=due, AwardDate="2026-11-28")])
     ingest.ingest_bulk(local_file=p, force=True)
     with engine.connect() as conn:
         v2 = conn.execute(select(opportunities.c.version, opportunities.c.award_date)).first()

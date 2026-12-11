@@ -45,7 +45,7 @@ import httpx
 from sqlalchemy import and_, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import business_days, jev, notify
+from . import alerting, business_days, jev, notify
 from .config import settings
 from .db import (
     as_utc, document_gates, engine, feedback, notice_documents, opportunities, scores,
@@ -722,18 +722,30 @@ def site_visit_alerts(profiles: dict[str, dict], today: Optional[date] = None, d
     """Email + webhook for site visits inside the window; once per notice per day; silent otherwise.
 
     Mandatory visits trigger the email; optional ones are listed below them at
-    a lower tier (and sent to the bots with priority "low")."""
+    a lower tier (and sent to the bots with priority "low"). Email and webhook
+    are tracked apart: a failed one is retried alone the same day (capped,
+    scanner/alerting.py); the one that went out is not sent again. The email
+    can be held for the daily digest or turned off (notify.email.alerts.site_visit)."""
     today = today or datetime.now(ET).date()
     day = today.isoformat()
+    now = utcnow()
     todo = upcoming_site_visits(profiles, today)
     stats = {"in_window": len(todo), "mandatory": 0, "optional": 0, "sent": 0, "failed": 0, "already": 0}
     with engine.connect() as conn:
-        done = {(r.notice_id, r.profile_id) for r in conn.execute(
-            select(sv_table.c.notice_id, sv_table.c.profile_id, sv_table.c.email_status, sv_table.c.webhook_status)
-            .where(sv_table.c.alert_day == day)) if "failed" not in (r.email_status, r.webhook_status)}
+        prev = {(r.notice_id, r.profile_id): r for r in conn.execute(
+            select(sv_table).where(sv_table.c.alert_day == day))}
+
+    def retry(r, channel: str) -> bool:
+        return alerting.retry_due(getattr(r, f"{channel}_status"), getattr(r, f"{channel}_attempts"),
+                                  getattr(r, f"{channel}_at") or r.created_at, now, use_backoff=False)
+
     by_profile: dict[str, list[tuple[dict, dict]]] = {}
     for a in todo:
-        if (a["notice_id"], a["profile_id"]) in done:
+        p = prev.get((a["notice_id"], a["profile_id"]))
+        a["prev"] = p
+        a["email"] = p is None or (a["tier"] == "mandatory" and retry(p, "email"))
+        a["webhook"] = p is None or retry(p, "webhook")
+        if not (a["email"] or a["webhook"]):
             stats["already"] += 1
             continue
         stats[a["tier"]] += 1
@@ -753,8 +765,11 @@ def site_visit_alerts(profiles: dict[str, dict], today: Optional[date] = None, d
         email_cfg = cfg.get("email") or {}
         to = email_cfg.get("to") or []
         email_on = bool(email_cfg.get("enabled") and settings.smtp_host and to)
-        hook_status = {}
+        mode = alerting.email_mode(cfg, "site_visit")
+        hook_status: dict[str, str] = {}
         for a, row in items:
+            if not a["webhook"]:
+                continue
             if not hook_on:
                 hook_status[a["notice_id"]] = "off"
                 continue
@@ -766,10 +781,15 @@ def site_visit_alerts(profiles: dict[str, dict], today: Optional[date] = None, d
                          "priority": "high" if a["tier"] == "mandatory" else "low"})
             ok, _ = notify.send_webhook(body)
             hook_status[a["notice_id"]] = "sent" if ok else "failed"
-        mandatory = [(a, r) for a, r in items if a["tier"] == "mandatory"]
-        email_status = "off" if not email_on else ("skipped" if not mandatory else None)
-        if email_status is None:
-            optional = [(a, r) for a, r in items if a["tier"] == "optional"]
+        mandatory = [(a, r) for a, r in items if a["tier"] == "mandatory" and a["email"]]
+        optional = [(a, r) for a, r in items if a["tier"] == "optional" and a["prev"] is None]
+        if not email_on or mode == "off":
+            email_status = "off"
+        elif mode == "digest":
+            email_status = "digest"          # the daily digest lists the visits in the window
+        elif not mandatory:
+            email_status = "skipped"
+        else:
             body = "\n\n".join(_sv_line(a, r) for a, r in mandatory)
             if optional:
                 body += "\n\nOptional site visits (lower priority):\n\n" + "\n\n".join(_sv_line(a, r) for a, r in optional)
@@ -778,22 +798,52 @@ def site_visit_alerts(profiles: dict[str, dict], today: Optional[date] = None, d
             ok, _ = notify.send_email(to, subject, [r for _, r in mandatory + optional], intro=body)
             email_status = "sent" if ok else "failed"
         for a, _ in items:
-            es = email_status if a["tier"] == "mandatory" else ("listed" if email_status == "sent" else "skipped")
-            hs = hook_status.get(a["notice_id"], "off")
-            failed = "failed" in (es, hs)
-            stats["failed" if failed else "sent"] += 1
-            values = dict(notice_id=a["notice_id"], profile_id=pid, alert_day=day, visit_date=a["visit_date"],
-                          tier=a["tier"], email_status=es, webhook_status=hs, created_at=utcnow())
+            p = a["prev"]
+            es = None
+            if a["tier"] == "mandatory" and a["email"]:
+                es = email_status
+            elif a["tier"] == "optional" and p is None:
+                es = "listed" if email_status == "sent" else (email_status if email_status in ("off", "digest")
+                                                              else "skipped")
+            hs = hook_status.get(a["notice_id"])
+            stats["failed" if "failed" in (es, hs) else "sent"] += 1
+            values: dict[str, Any] = {}
+            if es is not None:
+                values.update(email_status=es, email_at=now,
+                              email_attempts=(((p.email_attempts or 1) if p is not None else 0)
+                                              + (1 if es in ("sent", "failed") else 0)))
+            if hs is not None:
+                values.update(webhook_status=hs, webhook_at=now,
+                              webhook_attempts=(((p.webhook_attempts or 1) if p is not None else 0)
+                                                + (1 if hs in ("sent", "failed") else 0)))
             with engine.begin() as conn:
-                existing = conn.execute(select(sv_table.c.id).where(
-                    sv_table.c.notice_id == a["notice_id"], sv_table.c.profile_id == pid,
-                    sv_table.c.alert_day == day)).scalar()
-                if existing:
-                    conn.execute(update(sv_table).where(sv_table.c.id == existing).values(**values))
-                else:
-                    try:
-                        with conn.begin_nested():
-                            conn.execute(insert(sv_table).values(**values))
-                    except IntegrityError:
-                        pass
+                if p is not None:
+                    if values:
+                        conn.execute(update(sv_table).where(sv_table.c.id == p.id).values(**values))
+                    continue
+                values.setdefault("email_status", "off")
+                values.setdefault("webhook_status", "off")
+                values.update(notice_id=a["notice_id"], profile_id=pid, alert_day=day, visit_date=a["visit_date"],
+                              tier=a["tier"], created_at=now)
+                try:
+                    with conn.begin_nested():
+                        conn.execute(insert(sv_table).values(**values))
+                except IntegrityError:
+                    pass
     return stats
+
+
+def digest_pending(profiles: dict[str, dict], profile_id: str,
+                   today: Optional[date] = None) -> tuple[str, Callable[[], None]]:
+    """(text, mark) for the daily digest when site-visit emails are set to "digest":
+    the visits inside the alert window today (nothing to mark: re-listed daily, like the alert)."""
+    items = [a for a in upcoming_site_visits(profiles, today or datetime.now(ET).date())
+             if a["profile_id"] == profile_id]
+    if not items:
+        return "", lambda: None
+    lines = []
+    with engine.connect() as conn:
+        for a in items:
+            opp = conn.execute(select(opportunities).where(opportunities.c.notice_id == a["notice_id"])).first()
+            lines.append(_sv_line(a, dict(opp._mapping) if opp else {}))
+    return "Site visits in the alert window:\n\n" + "\n\n".join(lines), lambda: None
