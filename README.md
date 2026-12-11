@@ -355,7 +355,7 @@ the public URL.
 | `GET /proposals?status=pending` / `PATCH /proposals/{id}` `{status, note}` | List proposals with the YAML edit; accept/reject is **human only** (bots get 403) |
 | `GET /bots`, `GET /settings` | Per-author activity; read-only setup (no secrets) |
 | `GET /command-center?needs_limit=25&bids_limit=25&research_limit=10` | One read-only call for a command-center page: Needs Julio (pending proposals, open questions), open bids he marked bid (soonest deadline first), newest award/competitor/partner facts and award lookups. Limits capped at 100/100/50. Writes nothing, not even the token's last-used time |
-| `POST /subscriptions` `{url, events, kinds, secret?, send_bearer?}` | Targeted webhooks for a bot (docs/bots.md). Signed with `X-Scanner-Signature` and `X-Hub-Signature-256` (same HMAC-SHA256 of the body). `secret` = the endpoint's own (else one is generated and shown once; never listed). `send_bearer` (default off) also sends `Authorization: Bearer <secret>` |
+| `POST /subscriptions` `{url, events, kinds, secret?, send_bearer?}` | Targeted webhooks for a bot (docs/bots.md). Signed with `X-Scanner-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>." + body)>` (Stripe style) and `X-Hub-Signature-256: sha256=<hex HMAC-SHA256(secret, body)>` (GitHub style; the old `sha256=` value of `X-Scanner-Signature` moved here). Verification: docs/bots.md. `secret` = the endpoint's own (else one is generated and shown once; never listed). `send_bearer` (default off) also sends `Authorization: Bearer <secret>` |
 
 History is kept from now on: `opportunity_versions` stores a notice's content before
 each amendment, and `score_history` records every score/bucket change. Older amendments
@@ -366,7 +366,8 @@ This keeps a bad bot from silently hiding opportunities.
 
 **Webhook:** each new or updated `interested`/`maybe` match is POSTed as JSON
 (`event`, `score`, `reasons`, `sam_link`, `api_link`, …). To verify it came from the
-scanner:
+scanner (this main webhook keeps the plain `sha256=<hex>` format; bot subscriptions
+use `t=…,v1=…`, see docs/bots.md):
 
 ```python
 expected = "sha256=" + hmac.new(SECRET, raw_body, hashlib.sha256).hexdigest()
