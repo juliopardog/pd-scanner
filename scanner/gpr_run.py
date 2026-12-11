@@ -772,6 +772,11 @@ def run(profiles: Optional[dict] = None, dry_run: bool = False, force: bool = Fa
         stats["calls"] = dict(gc.calls)
         stats["call_failures"] = dict(gc.failures)
         stats["seconds"] = round(time.monotonic() - t0, 1)
+        try:   # same backlog signal as a SAM cycle; never fails this run
+            from . import backlog
+            stats["backlog"] = backlog.consider(profiles, now=now, dry_run=dry_run)
+        except Exception as e:
+            stats["backlog"] = f"error: {type(e).__name__}: {e}"[:300]
         if stats["details"]["failed"] and stats["details"]["failed"] > max(5, len(targets) // 4):
             status = "partial"
         return stats

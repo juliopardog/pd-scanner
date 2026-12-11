@@ -94,6 +94,11 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
         except Exception as e:
             step("deadlines", f"error: {type(e).__name__}: {e}"[:500])
         step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))
+        try:   # newtab.backlog. Read-only toward leads; a failed send is not a failed scan.
+            from . import backlog
+            step("backlog", backlog.consider(profiles, dry_run=dry_run))
+        except Exception as e:
+            step("backlog", f"error: {type(e).__name__}: {e}"[:500])
         if read_documents:
             try:   # after notify: award history never delays an alert
                 aw = awards.run(profiles)

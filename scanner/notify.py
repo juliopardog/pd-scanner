@@ -154,10 +154,10 @@ def _value(notice_id: str) -> dict | None:
 # Webhook events sent when the profile's notify.webhook.events is not set. Each
 # webhook wakes the bot routine (one run each), so the default is only what it
 # acts on; site-visit and deadline alerts still go out by email.
-DEFAULT_WEBHOOK_EVENTS = ("opportunity.match", "opportunity.updated", "gpr.daily")
+DEFAULT_WEBHOOK_EVENTS = ("opportunity.match", "opportunity.updated", "gpr.daily", "newtab.backlog")
 WEBHOOK_EVENTS = {"opportunity.match", "opportunity.updated", "opportunity.site_visit",
                   "opportunity.deadline", "gpr.daily", "gpr.prebid", "gpr.match", "gpr.updated",
-                  "gpr.closed"}
+                  "gpr.closed", "newtab.backlog"}
 
 
 def webhook_wants(notify_cfg: dict | None, event: str) -> bool:

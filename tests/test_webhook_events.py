@@ -9,6 +9,7 @@ def test_webhook_wants_default_and_explicit(monkeypatch):
     on = {"webhook": {"enabled": True}}
     assert notify.webhook_wants(on, "opportunity.match")
     assert notify.webhook_wants(on, "gpr.daily")
+    assert notify.webhook_wants(on, "newtab.backlog")
     assert not notify.webhook_wants(on, "opportunity.site_visit")
     assert not notify.webhook_wants(on, "opportunity.deadline")
     listed = {"webhook": {"enabled": True, "events": ["opportunity.deadline"]}}
@@ -23,7 +24,7 @@ def test_real_profile_sends_only_what_the_bot_acts_on(monkeypatch):
     monkeypatch.setattr(settings, "webhook_url", "https://bots.example.test/hook")
     n = load_profiles()["pardo-digital"]["notify"]
     assert {e for e in notify.WEBHOOK_EVENTS if notify.webhook_wants(n, e)} == {
-        "opportunity.match", "opportunity.updated", "gpr.daily"}
+        "opportunity.match", "opportunity.updated", "gpr.daily", "newtab.backlog"}
 
 
 def test_check_profile_rejects_unknown_event():
