@@ -330,6 +330,26 @@ assert hmac.compare_digest(expected, request.headers["X-Scanner-Signature"])
 A suggested loop for the bots: on each webhook, read `/opportunities/{id}`, post a
 `fit_assessment` annotation, and once a week read `/tuning` and post proposals.
 
+**`newtab.backlog`.** After each SAM scan and each GPR check, the scanner looks
+at open leads that still have no `fit_assessment` from `grok-analyst`. A lead is
+open when it is active, its deadline has not passed, and Julio has not rejected
+it (`not_interested`, `no_bid`, `lost`, `not_useful`) or marked it won. That
+includes `interested` / `maybe` matches and anything he labeled `interested` or
+`bid`, SAM and Georgia and hand-entered leads alike. The event is sent when
+more than three of those are waiting, or any one of them is due within 10 days:
+
+```json
+{"event": "newtab.backlog", "profile_id": "pardo-digital", "unscoped_count": 4,
+ "soonest_due": "2026-12-18T17:00:00+00:00", "notice_ids": ["…"]}
+```
+
+It uses the same URL, token, and `X-Scanner-Signature` as `opportunity.match`.
+While the condition stays true it is sent at most once every two hours. The
+last successful send is stored in `webhook_cursors` and cleared when the
+backlog drops back under the line. A failed send does not start that wait, and
+it does not change any lead. The event only reads opportunities, scores,
+feedback, and annotations.
+
 ## Monitoring & backups
 
 Three layers, all optional and all shown in the app under **Settings → Monitoring & backups**.

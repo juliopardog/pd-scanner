@@ -123,6 +123,15 @@ rejections = Table(
     Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
+# Last successful send of a repeating webhook (newtab.backlog). The only write
+# that event makes. Cleared when the condition goes false.
+webhook_cursors = Table(
+    "webhook_cursors", metadata,
+    Column("profile_id", String(64), primary_key=True),
+    Column("event", String(64), primary_key=True),
+    Column("last_sent_at", DateTime(timezone=True), nullable=False),
+)
+
 # Human or bot judgement. This is the training signal for tuning the profile.
 feedback = Table(
     "feedback", metadata,
@@ -658,6 +667,8 @@ def ensure_schema() -> None:
             "ON opportunities (sam_notice_id)"))
         if "rejections" not in inspect(conn).get_table_names():
             rejections.create(conn)
+        if "webhook_cursors" not in inspect(conn).get_table_names():
+            webhook_cursors.create(conn)
 
 
 def init_db() -> None:

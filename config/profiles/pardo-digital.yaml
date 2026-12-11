@@ -565,9 +565,9 @@ notify:
     # Which events go to the webhook. Each one starts a bot run, so only list what
     # the bot acts on; the rest still go out by email. Known: opportunity.match,
     # opportunity.updated, opportunity.site_visit, opportunity.deadline, gpr.daily,
-    # gpr.prebid, gpr.match, gpr.updated, gpr.closed (the gpr.* item events only
-    # with gpr.webhook: per_event).
-    events: [opportunity.match, opportunity.updated, gpr.daily]
+    # gpr.prebid, gpr.match, gpr.updated, gpr.closed, newtab.backlog (the gpr.*
+    # item events only with gpr.webhook: per_event).
+    events: [opportunity.match, opportunity.updated, gpr.daily, newtab.backlog]
     # URL + key come from .env (SCANNER_WEBHOOK_URL / SCANNER_WEBHOOK_TOKEN)
 
 # ---- Georgia Procurement Registry (GPR) daily check --------------------------
