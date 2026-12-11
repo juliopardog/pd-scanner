@@ -49,6 +49,8 @@ class Settings:
     sam_api_ptype: str = os.getenv("SAM_API_PTYPE", "o,k,p,r").strip()
     # "name:token,name2:token2" — each bot gets its own token so actions are attributable.
     api_tokens: dict[str, str] = field(default_factory=dict)
+    # Tokens listed as "name:token:owner" act as Julio (may set a bid's status).
+    owner_tokens: set[str] = field(default_factory=set)
     smtp_host: str = os.getenv("SMTP_HOST", "")
     smtp_port: int = int(os.getenv("SMTP_PORT", "587"))
     smtp_user: str = os.getenv("SMTP_USER", "")
@@ -85,9 +87,12 @@ class Settings:
     def __post_init__(self) -> None:
         raw = os.getenv("SCANNER_API_TOKENS", "")
         for pair in filter(None, (p.strip() for p in raw.split(","))):
-            name, _, token = pair.partition(":")
+            name, _, rest = pair.partition(":")
+            token, _, role = rest.partition(":")
             if token:
                 self.api_tokens[token] = name
+                if role.strip().lower() == "owner":
+                    self.owner_tokens.add(token)
         self.data_dir.mkdir(parents=True, exist_ok=True)
 
 

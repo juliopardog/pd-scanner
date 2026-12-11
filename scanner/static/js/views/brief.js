@@ -125,7 +125,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       // Everything he chose to bid on, open or closed, until it is Won or rejected.
       get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["bid", "won"], open_only: false,
                               sort: "deadline", limit: 200 }),
-      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["interested"], sort: "deadline", limit: 100 }),
+      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["interested", "research"], sort: "deadline", limit: 100 }),
       get("/opportunities", { mine: true, unanswered: true, bucket: ["interested", "maybe"], limit: 50,
                               pursuit: "capture", sort: "deadline" }),
       get("/opportunities", { mine: true, rejected: true, sort: "updated", limit: 30 }),
@@ -231,7 +231,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
 
       <div data-brief-panel="interested" ${tab === "interested" ? "" : "hidden"}>
         <div class="section-head"><h2>${INTERESTED_TAB}</h2></div>
-        <p class="small muted" style="margin-top:0">You marked these Interested. Click Bid when you decide to go, or Reject.</p>
+        <p class="small muted" style="margin-top:0">You marked these Interested or Research. Click Bid when you decide to go, or Reject.</p>
         <div class="picks" data-answerable>
           ${interested.items.length ? interested.items.map((o) => pickCard(o))
             : empty("Nothing marked Interested.", "Click Interested on a notice in New and it moves here.")}

@@ -99,6 +99,12 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
             step("backlog", backlog.consider(profiles, dry_run=dry_run))
         except Exception as e:
             step("backlog", f"error: {type(e).__name__}: {e}"[:500])
+        if not dry_run:
+            try:   # bot subscriptions: retry deliveries that failed after the request
+                from . import subscriptions
+                step("bot_deliveries", subscriptions.deliver_pending())
+            except Exception as e:  # never block alerts
+                step("bot_deliveries", f"error: {type(e).__name__}: {e}"[:500])
         if read_documents:
             try:   # after notify: award history never delays an alert
                 aw = awards.run(profiles)

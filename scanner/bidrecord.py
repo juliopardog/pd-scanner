@@ -1,0 +1,505 @@
+"""The shared bid record: short facts every bot adds, status proposals only
+Julio can turn into a real status, and the one-page brief bots read instead of
+the full history (docs/bots.md).
+
+Rules enforced here, not in the bots:
+- a fact is never edited; a newer fact supersedes it and both are kept;
+- a lead's real status is Julio's feedback label; bots only propose;
+- a bot's no-bid on a resell/supply or IT lead needs award history first.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+from sqlalchemy import func, insert, select, update
+
+from .config import load_profiles
+from .db import (
+    annotations, award_lookups, bid_briefs, bid_facts, engine, feedback, opportunities, rejections, scores,
+    status_proposals, utcnow,
+)
+
+FACT_KINDS = (
+    "award_history",      # who won similar work before, sizes, set-asides
+    "awards_check",       # an award search was run (even if it found nothing)
+    "scope",              # what the work is, quantities, place, period
+    "requirement",        # bonds, licenses, site visit, documents to submit
+    "risk",
+    "price",              # cost, price, margin, cash exposure
+    "partner",            # teaming partner, supplier, subcontractor
+    "competitor",
+    "status_note",        # where the bid stands (drafting, submitted, waiting...)
+    "question_for_julio",
+    "history",            # an imported change log line
+    "other",
+)
+SUMMARY_MAX = 600
+STATUSES = ("bid", "no_bid", "research")
+# Julio's labels. "research" = keep looking before deciding.
+REJECTION_LABELS = ("not_interested", "no_bid", "lost", "not_useful")
+AWARD_EVIDENCE_KINDS = ("award_history", "awards_check")
+# Resell/supply and IT work: small companies often win these, so a no-bid on a
+# rule assumption must be checked against who actually won before.
+GUARDED_TRACKS = ("cloud_it", "resell_supply")
+GUARDED_LANES = ("B", "C")
+GUARDED_NAICS = ("42", "5112", "5132", "517", "5182", "5415", "334")
+
+
+class RecordError(Exception):
+    """A refused write. `status` is the HTTP status the API returns."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _iso(v) -> Optional[str]:
+    if v is None:
+        return None
+    if isinstance(v, datetime):
+        if v.tzinfo is None:
+            v = v.replace(tzinfo=timezone.utc)
+        return v.isoformat()
+    return str(v)
+
+
+def _clip(text: Optional[str], n: int) -> Optional[str]:
+    if text is None:
+        return None
+    t = " ".join(str(text).split())
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
+def _profile_id() -> str:
+    return next(iter(load_profiles()))
+
+
+def _require_notice(conn, notice_id: str) -> None:
+    if not conn.execute(select(opportunities.c.notice_id).where(opportunities.c.notice_id == notice_id)).first():
+        raise RecordError(404, "notice not found")
+
+
+def fact_row(r) -> dict:
+    d = dict(r._mapping)
+    for k in ("created_at", "superseded_at", "resolved_at"):
+        d[k] = _iso(d.get(k))
+    d["state"] = ("superseded" if d.get("superseded_by_id") else
+                  "answered" if d.get("resolved_at") else "active")
+    return d
+
+
+# ----------------------------------------------------------------- facts ---
+
+def add_fact(notice_id: str, author: str, kind: str, summary: str, source_url: Optional[str] = None,
+             supersedes: Optional[int] = None, created_at: Optional[datetime] = None, conn=None,
+             emit_events: bool = True, clip: bool = False) -> dict:
+    """Add one fact. With `supersedes`, the older fact is marked replaced (kept)."""
+    if kind not in FACT_KINDS:
+        raise RecordError(422, f"kind must be one of: {', '.join(FACT_KINDS)}")
+    summary = " ".join((summary or "").split())
+    if not summary:
+        raise RecordError(422, "summary is empty")
+    if len(summary) > SUMMARY_MAX:
+        if not clip:
+            raise RecordError(422, f"summary is {len(summary)} characters; the cap is {SUMMARY_MAX}. "
+                                   "Distill it: put the long version behind source_url.")
+        summary = _clip(summary, SUMMARY_MAX)
+    if source_url and len(source_url) > 2000:
+        raise RecordError(422, "source_url is too long")
+
+    def run(c) -> dict:
+        _require_notice(c, notice_id)
+        old = None
+        if supersedes is not None:
+            old = c.execute(select(bid_facts).where(bid_facts.c.id == supersedes)).first()
+            if not old or old.notice_id != notice_id:
+                raise RecordError(404, f"fact {supersedes} not found on this notice")
+            if old.superseded_by_id:
+                raise RecordError(409, f"fact {supersedes} was already superseded by fact "
+                                       f"{old.superseded_by_id}; supersede that one")
+        now = utcnow()
+        fid = c.execute(insert(bid_facts).values(
+            notice_id=notice_id, author=author, kind=kind, summary=summary, source_url=source_url,
+            created_at=created_at or now, supersedes_id=supersedes)).inserted_primary_key[0]
+        if old is not None:
+            c.execute(update(bid_facts).where(bid_facts.c.id == supersedes)
+                      .values(superseded_by_id=fid, superseded_at=now))
+        row = fact_row(c.execute(select(bid_facts).where(bid_facts.c.id == fid)).one())
+        if emit_events:
+            from .subscriptions import emit
+            payload = {"fact": {k: row[k] for k in ("id", "kind", "summary", "author", "source_url",
+                                                    "supersedes_id", "created_at")}}
+            emit(c, "fact.added", notice_id, author, kind=kind, payload=payload)
+            if old is not None:
+                emit(c, "fact.superseded", notice_id, author, kind=kind,
+                     payload={"old_id": supersedes, "new_id": fid})
+        return row
+
+    if conn is not None:
+        return run(conn)
+    with engine.begin() as c:
+        return run(c)
+
+
+def list_facts(notice_id: str, include_superseded: bool = False, kind: Optional[str] = None) -> list[dict]:
+    q = select(bid_facts).where(bid_facts.c.notice_id == notice_id)
+    if not include_superseded:
+        q = q.where(bid_facts.c.superseded_by_id.is_(None))
+    if kind:
+        q = q.where(bid_facts.c.kind == kind)
+    with engine.connect() as conn:
+        return [fact_row(r) for r in conn.execute(q.order_by(bid_facts.c.id.desc()))]
+
+
+def answer_question(fact_id: int, who: str, answer: str) -> dict:
+    answer = " ".join((answer or "").split())
+    if not answer:
+        raise RecordError(422, "answer is empty")
+    with engine.begin() as conn:
+        row = conn.execute(select(bid_facts).where(bid_facts.c.id == fact_id)).first()
+        if not row:
+            raise RecordError(404, "fact not found")
+        if row.kind != "question_for_julio":
+            raise RecordError(422, "only a question_for_julio fact can be answered")
+        if row.resolved_at or row.superseded_by_id:
+            raise RecordError(409, "this question is already closed")
+        conn.execute(update(bid_facts).where(bid_facts.c.id == fact_id).values(
+            resolved_at=utcnow(), resolved_by=who, resolution=_clip(answer, 4000)))
+        out = fact_row(conn.execute(select(bid_facts).where(bid_facts.c.id == fact_id)).one())
+        from .subscriptions import emit
+        emit(conn, "question.answered", row.notice_id, who, kind="question_for_julio",
+             payload={"fact_id": fact_id, "question": row.summary, "answer": out["resolution"]})
+    return out
+
+
+# ------------------------------------------------------- status and guard ---
+
+def set_status(notice_id: str, label: str, author: str, note: Optional[str] = None, conn=None,
+               profile_id: Optional[str] = None) -> None:
+    """Julio's decision (a feedback label). Callers check that `author` is Julio."""
+    pid = profile_id or _profile_id()
+
+    def run(c) -> None:
+        _require_notice(c, notice_id)
+        c.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid, label=label, note=note,
+                                          author=author))
+        if label in REJECTION_LABELS:
+            from .scoring import profile_hash
+            opp = c.execute(select(opportunities.c.type).where(opportunities.c.notice_id == notice_id)).first()
+            sc = c.execute(select(scores.c.score, scores.c.pursuit)
+                           .where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
+            c.execute(insert(rejections).values(
+                notice_id=notice_id, profile_id=pid, reason=label, note=note, author=author,
+                notice_type=opp.type if opp else None, score=sc.score if sc else None,
+                pursuit=sc.pursuit if sc else None, profile_hash=profile_hash(load_profiles()[pid])))
+        from .subscriptions import emit
+        emit(c, "status.changed", notice_id, author, payload={"status": label, "note": _clip(note, 300)})
+
+    if conn is not None:
+        run(conn)
+    else:
+        with engine.begin() as c:
+            run(c)
+
+
+def needs_award_history(conn, notice_id: str) -> Optional[str]:
+    """Why a no-bid here needs award history first (resell/supply or IT), else None."""
+    pid = _profile_id()
+    sc = conn.execute(select(scores.c.track, scores.c.lane)
+                      .where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
+    if sc and sc.track in GUARDED_TRACKS:
+        return f"its business line is {sc.track}"
+    if sc and sc.lane in GUARDED_LANES:
+        return f"it is in lane {sc.lane} ({'IT' if sc.lane == 'B' else 'supply/resell'})"
+    naics = conn.execute(select(opportunities.c.naics).where(opportunities.c.notice_id == notice_id)).scalar()
+    if naics and str(naics).startswith(GUARDED_NAICS):
+        return f"its NAICS {naics} is resell/supply or IT"
+    return None
+
+
+def award_evidence(conn, notice_id: str) -> Optional[str]:
+    """What shows the award history was checked, else None."""
+    f = conn.execute(select(bid_facts.c.id, bid_facts.c.kind).where(
+        bid_facts.c.notice_id == notice_id, bid_facts.c.kind.in_(AWARD_EVIDENCE_KINDS),
+        bid_facts.c.superseded_by_id.is_(None)).limit(1)).first()
+    if f:
+        return f"{f.kind} fact {f.id}"
+    look = conn.execute(select(award_lookups.c.fetched_at).where(
+        award_lookups.c.notice_id == notice_id, award_lookups.c.error.is_(None))).first()
+    if look:
+        return "awards lookup (USAspending)"
+    return None
+
+
+def propose_status(notice_id: str, author: str, status: str, reason: str, conn=None,
+                   emit_events: bool = True) -> dict:
+    if status not in STATUSES:
+        raise RecordError(422, f"status must be one of: {', '.join(STATUSES)}")
+    reason = " ".join((reason or "").split())
+    if len(reason) < 10:
+        raise RecordError(422, "give a reason (at least 10 characters) Julio can judge")
+    reason = _clip(reason, 1000)
+
+    def run(c) -> dict:
+        _require_notice(c, notice_id)
+        if status == "no_bid":
+            why = needs_award_history(c, notice_id)
+            if why and not award_evidence(c, notice_id):
+                raise RecordError(
+                    422,
+                    f"No-bid refused: this is a resell/supply or IT lead ({why}), and nobody has checked "
+                    "who won this kind of work before. Missing: an award_history fact (or an awards check). "
+                    f"Add one with POST /opportunities/{notice_id}/facts "
+                    '{"kind": "award_history", "summary": "who won similar awards, their size, amounts"}, '
+                    f"or run the lookup with POST /opportunities/{notice_id}/awards, then propose again.")
+        now = utcnow()
+        # A bot's newer proposal replaces its own older pending one.
+        c.execute(update(status_proposals).where(
+            status_proposals.c.notice_id == notice_id, status_proposals.c.author == author,
+            status_proposals.c.state == "pending").values(state="superseded", decided_at=now))
+        pid_ = c.execute(insert(status_proposals).values(
+            notice_id=notice_id, author=author, status=status, reason=reason, state="pending",
+            created_at=now)).inserted_primary_key[0]
+        row = _proposal(c.execute(select(status_proposals).where(status_proposals.c.id == pid_)).one())
+        if emit_events:
+            from .subscriptions import emit
+            emit(c, "status.proposed", notice_id, author, payload={"proposal": row})
+        return row
+
+    if conn is not None:
+        return run(conn)
+    with engine.begin() as c:
+        return run(c)
+
+
+def _proposal(r) -> dict:
+    d = dict(r._mapping)
+    for k in ("created_at", "decided_at"):
+        d[k] = _iso(d.get(k))
+    return d
+
+
+def decide_proposal(proposal_id: int, who: str, accept: bool, note: Optional[str] = None) -> dict:
+    with engine.begin() as conn:
+        p = conn.execute(select(status_proposals).where(status_proposals.c.id == proposal_id)).first()
+        if not p:
+            raise RecordError(404, "proposal not found")
+        if p.state != "pending":
+            raise RecordError(409, f"proposal is already {p.state}")
+        now = utcnow()
+        conn.execute(update(status_proposals).where(status_proposals.c.id == proposal_id).values(
+            state="accepted" if accept else "rejected", decided_at=now, decided_by=who,
+            decision_note=_clip(note, 1000)))
+        if accept:
+            # The other open proposals on this bid are answered by this decision.
+            conn.execute(update(status_proposals).where(
+                status_proposals.c.notice_id == p.notice_id, status_proposals.c.state == "pending",
+                status_proposals.c.id != proposal_id).values(state="superseded", decided_at=now, decided_by=who))
+            set_status(p.notice_id, p.status, who,
+                       note=_clip(f"Accepted {p.author}'s proposal #{p.id}: {p.reason}"
+                                  + (f" Julio: {note}" if note else ""), 4000), conn=conn)
+        out = _proposal(conn.execute(select(status_proposals).where(status_proposals.c.id == proposal_id)).one())
+        from .subscriptions import emit
+        emit(conn, "status.decided", p.notice_id, who, payload={"proposal": out})
+    return out
+
+
+def list_proposals(notice_id: Optional[str] = None, state: Optional[str] = "pending") -> list[dict]:
+    q = select(status_proposals)
+    if notice_id:
+        q = q.where(status_proposals.c.notice_id == notice_id)
+    if state:
+        q = q.where(status_proposals.c.state == state)
+    with engine.connect() as conn:
+        return [_proposal(r) for r in conn.execute(q.order_by(status_proposals.c.id.desc()))]
+
+
+def julio_status(conn, notice_id: str) -> Optional[dict]:
+    from .credentials import owner_names
+    r = conn.execute(select(feedback.c.label, feedback.c.author, feedback.c.created_at, feedback.c.note)
+                     .where(feedback.c.notice_id == notice_id, feedback.c.author.in_(sorted(owner_names())))
+                     .order_by(feedback.c.id.desc()).limit(1)).first()
+    if not r:
+        return None
+    return {"status": r.label, "by": r.author, "at": _iso(r.created_at), "note": _clip(r.note, 200)}
+
+
+# ----------------------------------------------------------------- brief ---
+
+def _fingerprint(conn, notice_id: str) -> str:
+    parts: list[Any] = [notice_id]
+    o = conn.execute(select(opportunities.c.version, opportunities.c.updated_at, opportunities.c.response_deadline)
+                     .where(opportunities.c.notice_id == notice_id)).first()
+    parts += list(o) if o else [None]
+    parts.append(conn.execute(select(func.max(bid_facts.c.id), func.count(bid_facts.c.superseded_by_id),
+                                     func.count(bid_facts.c.resolved_at))
+                              .where(bid_facts.c.notice_id == notice_id)).first())
+    parts.append(conn.execute(select(func.max(status_proposals.c.id), func.count(status_proposals.c.decided_at))
+                              .where(status_proposals.c.notice_id == notice_id)).first())
+    parts.append(conn.execute(select(func.max(feedback.c.id)).where(feedback.c.notice_id == notice_id)).scalar())
+    parts.append(conn.execute(select(func.max(annotations.c.id)).where(annotations.c.notice_id == notice_id)).scalar())
+    parts.append(conn.execute(select(award_lookups.c.fetched_at).where(award_lookups.c.notice_id == notice_id)).scalar())
+    parts.append(conn.execute(select(scores.c.score, scores.c.bucket, scores.c.scored_at)
+                              .where(scores.c.notice_id == notice_id)
+                              .order_by(scores.c.id).limit(1)).first())
+    raw = json.dumps([list(p) if isinstance(p, tuple) or hasattr(p, "_mapping") else p for p in parts],
+                     default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:20]
+
+
+def _awards_compact(conn, notice_id: str) -> Optional[dict]:
+    r = conn.execute(select(award_lookups.c.result, award_lookups.c.fetched_at, award_lookups.c.error)
+                     .where(award_lookups.c.notice_id == notice_id)).first()
+    if not r or r.error:
+        return None
+    res = r.result or {}
+    sim = res.get("similar") or {}
+    cur = res.get("likely_current") or {}
+    out = {"checked_at": _iso(r.fetched_at), "similar_count": sim.get("count"),
+           "sdvosb_count": sim.get("sdvosb_count")}
+    if cur:
+        out["likely_incumbent"] = _clip(f"{cur.get('recipient') or cur.get('recipient_name') or '?'}"
+                                        f" ({cur.get('amount') or cur.get('total') or '?'})", 160)
+    return out
+
+
+def build_brief(notice_id: str, use_cache: bool = True) -> dict:
+    """About one page: core fields, Julio's status, open proposals and
+    questions, and the latest fact of each kind. Cached until anything changes."""
+    with engine.begin() as conn:
+        _require_notice(conn, notice_id)
+        fp = _fingerprint(conn, notice_id)
+        if use_cache:
+            hit = conn.execute(select(bid_briefs).where(bid_briefs.c.notice_id == notice_id)).first()
+            if hit and hit.fingerprint == fp:
+                return hit.body
+        o = conn.execute(select(opportunities).where(opportunities.c.notice_id == notice_id)).one()._mapping
+        pid = _profile_id()
+        sc = conn.execute(select(scores).where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
+        facts = [fact_row(r) for r in conn.execute(
+            select(bid_facts).where(bid_facts.c.notice_id == notice_id, bid_facts.c.superseded_by_id.is_(None))
+            .order_by(bid_facts.c.id.desc()))]
+        latest: dict[str, dict] = {}
+        questions, answered = [], []
+        for f in facts:
+            if f["kind"] == "question_for_julio":
+                (answered if f["resolved_at"] else questions).append(
+                    {"id": f["id"], "q": f["summary"], "by": f["author"], "at": f["created_at"],
+                     **({"answer": _clip(f["resolution"], 300)} if f["resolved_at"] else {})})
+                continue
+            if f["kind"] not in latest:
+                latest[f["kind"]] = {"id": f["id"], "summary": f["summary"], "by": f["author"],
+                                     "at": f["created_at"], **({"source": f["source_url"]} if f["source_url"] else {})}
+        props = [{"id": p["id"], "status": p["status"], "by": p["author"], "reason": _clip(p["reason"], 300),
+                  "at": p["created_at"]}
+                 for p in (_proposal(r) for r in conn.execute(
+                     select(status_proposals).where(status_proposals.c.notice_id == notice_id,
+                                                    status_proposals.c.state == "pending")
+                     .order_by(status_proposals.c.id)))]
+        note = conn.execute(select(annotations.c.author, annotations.c.fit_score, annotations.c.body,
+                                   annotations.c.created_at)
+                            .where(annotations.c.notice_id == notice_id, annotations.c.kind == "fit_assessment")
+                            .order_by(annotations.c.id.desc()).limit(1)).first()
+        place = ", ".join(x for x in (o.get("pop_city"), o.get("pop_state")) if x) or None
+        agency = " / ".join(x for x in (o.get("department"), o.get("subtier"), o.get("office")) if x) or None
+        guard = needs_award_history(conn, notice_id)
+        body = {
+            "notice_id": notice_id, "brief_version": fp, "built_at": utcnow().isoformat(),
+            "notice": {k: v for k, v in {
+                "title": o.get("title"), "solicitation_number": o.get("solicitation_number"),
+                "agency": agency, "type": o.get("type"), "set_aside": o.get("set_aside_code"),
+                "naics": o.get("naics"), "psc": o.get("psc"), "place": place,
+                "due": _iso(o.get("response_deadline")), "link": o.get("link"), "source": o.get("source"),
+            }.items() if v},
+            "fit": ({"score": round(sc.score) if sc.score is not None else None, "bucket": sc.bucket,
+                     "track": sc.track, "lane": sc.lane, "pursuit": sc.pursuit} if sc else None),
+            "status": julio_status(conn, notice_id),
+            "proposals": props,
+            "open_questions": questions,
+            "answered_questions": answered[:3],
+            "facts": latest,
+            "awards": _awards_compact(conn, notice_id),
+            "bot_assessment": ({"by": note.author, "fit": note.fit_score, "text": _clip(note.body, 300)}
+                               if note else None),
+            "no_bid_guard": ({"applies": True, "why": guard,
+                              "award_evidence": award_evidence(conn, notice_id)} if guard else {"applies": False}),
+            "counts": {"facts": len(facts), "superseded": conn.execute(
+                select(func.count()).select_from(bid_facts).where(
+                    bid_facts.c.notice_id == notice_id, bid_facts.c.superseded_by_id.is_not(None))).scalar() or 0},
+        }
+        if conn.execute(select(bid_briefs.c.notice_id).where(bid_briefs.c.notice_id == notice_id)).first():
+            conn.execute(update(bid_briefs).where(bid_briefs.c.notice_id == notice_id)
+                         .values(fingerprint=fp, body=body, built_at=utcnow()))
+        else:
+            conn.execute(insert(bid_briefs).values(notice_id=notice_id, fingerprint=fp, body=body))
+    return body
+
+
+def brief_text(b: dict) -> str:
+    """The brief as plain text (fewest tokens)."""
+    n = b.get("notice") or {}
+    lines = [f"{n.get('title', '')} [{b['notice_id']}]",
+             " | ".join(x for x in (n.get("solicitation_number"), n.get("agency"), n.get("type"),
+                                    n.get("set_aside") and f"set-aside {n['set_aside']}",
+                                    n.get("naics") and f"NAICS {n['naics']}", n.get("place"),
+                                    n.get("due") and f"due {n['due']}") if x)]
+    if n.get("link"):
+        lines.append(n["link"])
+    if b.get("fit"):
+        f = b["fit"]
+        lines.append(f"Fit: {f.get('score')} {f.get('bucket')} · {f.get('track')} lane {f.get('lane')} · {f.get('pursuit')}")
+    s = b.get("status")
+    lines.append(f"STATUS (Julio): {s['status']} by {s['by']} {s['at']}" + (f" — {s['note']}" if s.get("note") else "")
+                 if s else "STATUS (Julio): not decided")
+    for p in b.get("proposals") or []:
+        lines.append(f"PROPOSED {p['status']} by {p['by']} (#{p['id']}): {p['reason']}")
+    for q in b.get("open_questions") or []:
+        lines.append(f"OPEN QUESTION #{q['id']} ({q['by']}): {q['q']}")
+    for kind, f in (b.get("facts") or {}).items():
+        lines.append(f"{kind}: {f['summary']} ({f['by']}, #{f['id']})")
+    if b.get("awards"):
+        a = b["awards"]
+        lines.append(f"awards lookup {a.get('checked_at')}: {a.get('similar_count')} similar, "
+                     f"{a.get('sdvosb_count')} SDVOSB" + (f", incumbent {a['likely_incumbent']}" if a.get("likely_incumbent") else ""))
+    if b.get("bot_assessment"):
+        a = b["bot_assessment"]
+        lines.append(f"assessment ({a['by']}, fit {a['fit']}): {a['text']}")
+    g = b.get("no_bid_guard") or {}
+    if g.get("applies") and not g.get("award_evidence"):
+        lines.append(f"NOTE: no-bid needs award history first ({g['why']}).")
+    return "\n".join(lines) + "\n"
+
+
+# ----------------------------------------------------------- needs julio ---
+
+def needs_julio(limit: int = 200) -> dict:
+    """Pending status proposals and open questions, grouped by bid, soonest first."""
+    with engine.connect() as conn:
+        props = [_proposal(r) for r in conn.execute(
+            select(status_proposals).where(status_proposals.c.state == "pending").order_by(status_proposals.c.id))]
+        qs = [fact_row(r) for r in conn.execute(
+            select(bid_facts).where(bid_facts.c.kind == "question_for_julio", bid_facts.c.resolved_at.is_(None),
+                                    bid_facts.c.superseded_by_id.is_(None)).order_by(bid_facts.c.id))]
+        ids = sorted({p["notice_id"] for p in props} | {q["notice_id"] for q in qs})
+        opps = {r.notice_id: r for r in conn.execute(
+            select(opportunities.c.notice_id, opportunities.c.title, opportunities.c.response_deadline,
+                   opportunities.c.solicitation_number).where(opportunities.c.notice_id.in_(ids)))} if ids else {}
+        items = []
+        for nid in ids:
+            o = opps.get(nid)
+            items.append({
+                "notice_id": nid, "title": o.title if o else nid,
+                "solicitation_number": o.solicitation_number if o else None,
+                "due": _iso(o.response_deadline) if o else None,
+                "status": julio_status(conn, nid),
+                "proposals": [p for p in props if p["notice_id"] == nid],
+                "questions": [{"id": q["id"], "q": q["summary"], "by": q["author"], "at": q["created_at"],
+                               "source_url": q["source_url"]} for q in qs if q["notice_id"] == nid],
+            })
+    items.sort(key=lambda i: (i["due"] is None, i["due"] or ""))
+    return {"counts": {"proposals": len(props), "questions": len(qs), "bids": len(items)},
+            "items": items[:limit]}

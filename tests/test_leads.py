@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
 from sqlalchemy import func, insert, select
 
-from conftest import BOT_TOKEN
+from conftest import BOT_TOKEN, OWNER_TOKEN
 from scanner import api as api_mod
 from scanner import gpr_run, scoring
 from scanner.config import load_profiles
@@ -12,6 +12,7 @@ from scanner.db import engine, feedback, gpr_events, metadata, opportunities, sc
 
 ORIGIN = "https://testserver"
 BOT = {"Authorization": f"Bearer {BOT_TOKEN}"}
+OWNER = {"Authorization": f"Bearer {OWNER_TOKEN}"}
 NOW = datetime.now(timezone.utc)
 EVENT = "PE-63310-NONST-2027-000000265"
 
@@ -51,8 +52,8 @@ def test_promote_is_idempotent_and_bid_label_lists_the_event():
         assert body["notice_id"] == EVENT and body["created"] is True and body["source"] == "gpr"
         again = c.post(f"/gpr/events/{EVENT}/promote", headers=BOT)
         assert again.status_code == 200 and again.json()["created"] is False
-        assert c.post(f"/opportunities/{EVENT}/feedback", headers=BOT, json={"label": "bid"}).status_code == 201
-        assert c.post(f"/opportunities/{EVENT}/feedback", headers=BOT, json={"label": "bid"}).status_code == 201
+        assert c.post(f"/opportunities/{EVENT}/feedback", headers=OWNER, json={"label": "bid"}).status_code == 201
+        assert c.post(f"/opportunities/{EVENT}/feedback", headers=OWNER, json={"label": "bid"}).status_code == 201
         found = bids(c)
     assert [i["notice_id"] for i in found["items"]] == [EVENT]
     assert found["items"][0]["source"] == "gpr"
@@ -67,7 +68,7 @@ def test_rescan_and_rescore_do_not_drop_a_gpr_bid():
     gpr_event()
     with client() as c:
         assert c.post(f"/gpr/events/{EVENT}/promote", headers=BOT).status_code == 200
-        assert c.post(f"/opportunities/{EVENT}/feedback", headers=BOT, json={"label": "bid"}).status_code == 201
+        assert c.post(f"/opportunities/{EVENT}/feedback", headers=OWNER, json={"label": "bid"}).status_code == 201
     with engine.begin() as conn:
         gpr_run.sync_listing(conn, [{
             "esourceNumber": EVENT, "title": "Renamed by the registry", "agencyName": "Fulton County",
@@ -93,7 +94,7 @@ def test_manual_lead_can_be_labeled_bid():
         assert made.status_code == 201
         nid = made.json()["notice_id"]
         assert made.json()["source"] == "manual" and made.json()["created"] is True
-        assert c.post(f"/opportunities/{nid}/feedback", headers=BOT, json={"label": "bid"}).status_code == 201
+        assert c.post(f"/opportunities/{nid}/feedback", headers=OWNER, json={"label": "bid"}).status_code == 201
         found = bids(c)
     assert [i["notice_id"] for i in found["items"]] == [nid]
     assert found["items"][0]["source"] == "manual"
@@ -105,7 +106,7 @@ def test_promoted_gpr_bid_is_not_sent_to_sam():
     gpr_event()
     with client() as c:
         assert c.post(f"/gpr/events/{EVENT}/promote", headers=BOT).status_code == 200
-        assert c.post(f"/opportunities/{EVENT}/feedback", headers=BOT, json={"label": "bid"}).status_code == 201
+        assert c.post(f"/opportunities/{EVENT}/feedback", headers=OWNER, json={"label": "bid"}).status_code == 201
     profiles = load_profiles()
     assert EVENT not in {t["notice_id"] for t in watcher.tracked(profiles)}
     assert EVENT not in documents.candidates(profiles)
@@ -125,5 +126,5 @@ def test_promoted_gpr_bid_is_not_sent_to_sam():
 
 def test_feedback_on_an_unknown_gpr_id_is_still_404():
     with client() as c:
-        assert c.post(f"/opportunities/{EVENT}/feedback", headers=BOT, json={"label": "bid"}).status_code == 404
+        assert c.post(f"/opportunities/{EVENT}/feedback", headers=OWNER, json={"label": "bid"}).status_code == 404
         assert c.post(f"/gpr/events/{EVENT}/promote", headers=BOT).status_code == 404
