@@ -179,14 +179,15 @@ def answer_question(fact_id: int, who: str, answer: str) -> dict:
 # ------------------------------------------------------- status and guard ---
 
 def set_status(notice_id: str, label: str, author: str, note: Optional[str] = None, conn=None,
-               profile_id: Optional[str] = None) -> None:
-    """Julio's decision (a feedback label). Callers check that `author` is Julio."""
+               profile_id: Optional[str] = None, on_behalf_of: Optional[str] = None) -> None:
+    """Julio's decision (a feedback label). Callers check that `author` is Julio,
+    or that a bot is acting on his instruction (use set_status_for_julio)."""
     pid = profile_id or _profile_id()
 
     def run(c) -> None:
         _require_notice(c, notice_id)
         c.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid, label=label, note=note,
-                                          author=author))
+                                          author=author, on_behalf_of=on_behalf_of))
         if label in REJECTION_LABELS:
             from .scoring import profile_hash
             opp = c.execute(select(opportunities.c.type).where(opportunities.c.notice_id == notice_id)).first()
@@ -197,13 +198,45 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
                 notice_type=opp.type if opp else None, score=sc.score if sc else None,
                 pursuit=sc.pursuit if sc else None, profile_hash=profile_hash(load_profiles()[pid])))
         from .subscriptions import emit
-        emit(c, "status.changed", notice_id, author, payload={"status": label, "note": _clip(note, 300)})
+        emit(c, "status.changed", notice_id, author,
+             payload={"status": label, "note": _clip(note, 300), "on_behalf_of": on_behalf_of})
 
     if conn is not None:
         run(conn)
     else:
         with engine.begin() as c:
             run(c)
+
+
+JULIO = "julio"
+JULIO_SAID_MIN = 3
+
+
+def set_status_for_julio(notice_id: str, label: str, bot: str, julio_said: Optional[str],
+                         note: Optional[str] = None, profile_id: Optional[str] = None) -> None:
+    """A bot marks a status because Julio told it to. Refused without his words.
+    A no-bid on resell/supply or IT still needs award history first."""
+    said = (julio_said or "").strip()
+    if len(said) < JULIO_SAID_MIN:
+        raise RecordError(403, "Bots set a status only when Julio tells them to. Send what he said in "
+                               '"julio_said" (e.g. {"status": "bid", "julio_said": "mark it bid"}); '
+                               "otherwise propose it: POST /opportunities/{id}/status-proposals (docs/bots.md)")
+    full = f'Julio said: "{_clip(said, 500)}"' + (f" | {note}" if note else "")
+    with engine.begin() as c:
+        _require_notice(c, notice_id)
+        if label == "no_bid":
+            why = needs_award_history(c, notice_id)
+            if why and not award_evidence(c, notice_id):
+                raise RecordError(422, _guard_message(notice_id, why))
+        set_status(notice_id, label, bot, full, conn=c, profile_id=profile_id, on_behalf_of=JULIO)
+
+
+def _guard_message(notice_id: str, why: str) -> str:
+    return (f"No-bid refused: this is a resell/supply or IT lead ({why}), and nobody has checked "
+            "who won this kind of work before. Missing: an award_history fact (or an awards check). "
+            f"Add one with POST /opportunities/{notice_id}/facts "
+            '{"kind": "award_history", "summary": "who won similar awards, their size, amounts"}, '
+            f"or run the lookup with POST /opportunities/{notice_id}/awards, then try again.")
 
 
 def needs_award_history(conn, notice_id: str) -> Optional[str]:
@@ -249,13 +282,7 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
         if status == "no_bid":
             why = needs_award_history(c, notice_id)
             if why and not award_evidence(c, notice_id):
-                raise RecordError(
-                    422,
-                    f"No-bid refused: this is a resell/supply or IT lead ({why}), and nobody has checked "
-                    "who won this kind of work before. Missing: an award_history fact (or an awards check). "
-                    f"Add one with POST /opportunities/{notice_id}/facts "
-                    '{"kind": "award_history", "summary": "who won similar awards, their size, amounts"}, '
-                    f"or run the lookup with POST /opportunities/{notice_id}/awards, then propose again.")
+                raise RecordError(422, _guard_message(notice_id, why))
         now = utcnow()
         # A bot's newer proposal replaces its own older pending one.
         c.execute(update(status_proposals).where(
@@ -321,11 +348,19 @@ def list_proposals(notice_id: Optional[str] = None, state: Optional[str] = "pend
 def julio_status(conn, notice_id: str) -> Optional[dict]:
     from .credentials import owner_names
     r = conn.execute(select(feedback.c.label, feedback.c.author, feedback.c.created_at, feedback.c.note)
-                     .where(feedback.c.notice_id == notice_id, feedback.c.author.in_(sorted(owner_names())))
+                     .where(feedback.c.notice_id == notice_id, julio_answered())
                      .order_by(feedback.c.id.desc()).limit(1)).first()
     if not r:
         return None
     return {"status": r.label, "by": r.author, "at": _iso(r.created_at), "note": _clip(r.note, 200)}
+
+
+def julio_answered():
+    """Feedback that counts as Julio's answer: his own, or a bot's on his say-so."""
+    from sqlalchemy import or_
+    from .credentials import owner_names
+    names = sorted(owner_names())
+    return or_(feedback.c.author.in_(names), feedback.c.on_behalf_of.in_(names))
 
 
 # ----------------------------------------------------------------- brief ---

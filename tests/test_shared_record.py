@@ -290,3 +290,44 @@ def test_init_db_adds_the_new_tables_to_an_existing_database():
     init_db()
     with engine.connect() as conn:
         assert set(new) <= set(inspect(conn).get_table_names())
+
+
+# ------------------------------------------------- bots on Julio's say-so ---
+
+def test_bot_sets_status_only_when_julio_told_it(client):
+    seed(notice("n1"), notice("n2"))
+    for blank in ({}, {"julio_said": ""}, {"julio_said": "  "}):
+        r = client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "bid", **blank})
+        assert r.status_code == 403 and "julio_said" in r.json()["detail"]
+    r = client.post("/opportunities/n1/feedback", headers=BOT,
+                    json={"label": "bid", "julio_said": "mark the Atlanta flooring one bid"})
+    assert r.status_code == 201
+    r = client.post("/opportunities/n2/status", headers=BOT,
+                    json={"status": "no_bid", "julio_said": "no-bid n2, too far", "note": "300 mi"})
+    assert r.status_code == 201
+    with engine.connect() as conn:
+        rows = conn.execute(select(feedback.c.notice_id, feedback.c.label, feedback.c.author,
+                                   feedback.c.on_behalf_of, feedback.c.note).order_by(feedback.c.id)).all()
+    assert [(r.notice_id, r.label, r.author, r.on_behalf_of) for r in rows] == \
+        [("n1", "bid", "grok-test", "julio"), ("n2", "no_bid", "grok-test", "julio")]
+    assert rows[1].note == 'Julio said: "no-bid n2, too far" | 300 mi'
+    # It counts as Julio's answer: off the New inbox, onto Pursuing, and the brief's status.
+    new = client.get("/opportunities", headers=OWNER, params={"mine": "true", "unanswered": "true"}).json()
+    assert not {o["notice_id"] for o in new["items"]} & {"n1", "n2"}
+    pursuing = client.get("/opportunities", headers=OWNER,
+                          params={"mine": "true", "labels": ["bid"], "open_only": "false"}).json()
+    assert {o["notice_id"] for o in pursuing["items"]} == {"n1"}
+    st = client.get("/opportunities/n1/brief", headers=BOT).json()["status"]
+    assert st["status"] == "bid" and st["by"] == "grok-test" and "Atlanta" in st["note"]
+
+
+def test_told_no_bid_on_it_still_needs_award_history(client):
+    seed(notice("g1", **IT))
+    body = {"label": "no_bid", "julio_said": "no-bid the cloud licenses"}
+    r = client.post("/opportunities/g1/feedback", headers=BOT, json=body)
+    assert r.status_code == 422 and "award_history" in r.json()["detail"]
+    client.post("/opportunities/g1/facts", headers=BOT,
+                json={"kind": "award_history", "summary": "Last 3 awards went to the OEM's partners."})
+    assert client.post("/opportunities/g1/feedback", headers=BOT, json=body).status_code == 201
+    assert client.post("/opportunities/g1/feedback", headers=BOT,
+                       json={"label": "bid", "julio_said": "actually bid it"}).status_code == 201

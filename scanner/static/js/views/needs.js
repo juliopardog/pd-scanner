@@ -41,7 +41,7 @@ export async function render(el, { ctx, isCurrent }) {
       <section class="hero" aria-labelledby="needs-h">
         <div class="label primary">Needs Julio</div>
         <h1 id="needs-h">${c.proposals + c.questions ? `${c.proposals + c.questions} waiting` : "All clear"}</h1>
-        <p class="summary">${c.proposals} status proposal${c.proposals === 1 ? "" : "s"} and ${c.questions} question${c.questions === 1 ? "" : "s"} from the bots, across ${c.bids} bid${c.bids === 1 ? "" : "s"}. Only you can set a bid's status.</p>
+        <p class="summary">${c.proposals} status proposal${c.proposals === 1 ? "" : "s"} and ${c.questions} question${c.questions === 1 ? "" : "s"} from the bots, across ${c.bids} bid${c.bids === 1 ? "" : "s"}. Bots set a status only when you tell them to.</p>
       </section>
       <div class="needs-list section">
         ${data.items.length ? data.items.map((i) => html`
