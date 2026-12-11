@@ -55,6 +55,13 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
   and USAspending award lookups). Limits: `needs_limit` and `bids_limit` (default 25, max
   100), `research_limit` (default 10, max 50). It writes nothing, so poll it freely
   (every few minutes is plenty).
+- `GET /opportunities/{notice_id}/outreach/summary`: the bid's Outreach & Quotes summary.
+  `line` is one sentence on what blocks the bid and the next deadline (e.g. `0/3 supplier
+  quotes in · Blocked: Dell Federal (Not onboarded) · Waiting on Scott's formal quote ·
+  kill gate Tue Dec 15 3:00 PM`); also `quotes` (in / asked, no-bids apart), `blocked`,
+  `waiting_on`, `next_deadline` (`overdue` flagged) and `kill_gate`. The same summary is
+  in the brief (`outreach`) and in `GET /opportunities/{notice_id}` (`outreach_summary`).
+  `GET /opportunities/{notice_id}/outreach` has every contact with its email trail.
 - `GET /tuning/pardo-digital`: where labels disagree with the rules
   (`missed_good_opportunities`, `false_positives`).
 - `GET /proposals?status=pending|accepted|rejected|all`: rule proposals and Julio's
@@ -81,6 +88,22 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
   `{"status": "bid|no_bid|research", "reason": "..."}`. Julio accepts or rejects it.
   A no-bid on resell/supply or IT work needs award history first (that refusal does not
   use up the code).
+- **Outreach & Quotes** (one row per company or person we contacted about a bid, with
+  every email under it): `POST /opportunities/{notice_id}/outreach`
+  `{"company": "Dell Federal", "contact_name": "Pat Lee", "email": "pat.lee@dell.com",
+  "role": "Supplier", "ask": "3x Multi-user AutoCAD", "status": "Sent",
+  "waiting_on": "Dell's quote", "follow_up": "2026-12-14"}`. Roles: `Installer`,
+  `Supplier`, `Teaming`, `Buyer`. Statuses: `Sent`, `Waiting`, `Replied`, `Quoted`,
+  `Blocked`, `No-bid`, `Selected` (any case). Also `quote_price` (number, 0 or more),
+  `net_terms`, `flags` (e.g. `["Competitor risk"]`, `["Not onboarded"]`) and `next_step`.
+  Change a row with `PATCH /opportunities/{notice_id}/outreach/{contact_id}` (only the
+  fields that change; `null` clears one). Log every email you send or get:
+  `POST /opportunities/{notice_id}/outreach/{contact_id}/messages`
+  `{"direction": "outbound" | "inbound", "summary": "one sentence",
+  "outlook_thread_id": "<Outlook conversation id>", "sent_at": "<ISO with offset>"}`.
+  Kill gate: `PUT /opportunities/{notice_id}/outreach/gate`
+  `{"kill_gate_at": "2026-12-15T15:00:00-05:00", "note": "..."}`. A contact's status is
+  not the bid's status, and there is no delete. Details: [docs/bots.md](bots.md#5-outreach--quotes-who-we-asked-what-they-said-what-blocks-the-bid).
 - Nothing you do may remove, delete, archive or rewrite a lead or opportunity. Bots can't
   send `DELETE` at all; correct a fact by posting a new one that supersedes it.
 - Shared facts and the one-page brief per bid (read this before the full notice):
@@ -193,17 +216,27 @@ Julio's approval code (above).
   / `status.decided` events). Read the brief and `/documents`.
 - Record what the bid needs and where it stands as facts: `requirement`, `price`,
   `status_note` (drafting, questions sent, submitted…). Ask Julio with `question_for_julio`.
+- Keep the Outreach & Quotes rows current as quotes come in: `PATCH` the contact's
+  `status` (`Replied`, `Quoted`, `Blocked`, `No-bid`, `Selected`), `quote_price`,
+  `net_terms`, `flags`, `waiting_on`, `next_step` and `follow_up`, and log each email.
+  Set the kill gate (`PUT .../outreach/gate`) when Julio names a go / no-go cut-off.
 
 ### board-keeper (`SCANNER_API_TOKEN_BOARD_KEEPER`)
 - Log status and milestones as `status_note` facts (submitted, Q&A due, award expected…)
   and keep the team's tracker in sync with the scanner's record, not the other way around.
 - Watch `GET /needs-julio` and remind Julio of what is waiting on him.
+- For each active bid read `GET /opportunities/{id}/outreach/summary` (or the brief's
+  `outreach`). Tell Julio its `line` when something is `overdue`, a contact is `Blocked`,
+  or the kill gate is within two days. Subscribe to `outreach.updated` instead of polling.
 
 ### partner-finder (`SCANNER_API_TOKEN_TEAM`)
 - For leads being worked, look up who won this kind of work before
   (`GET`/`POST /opportunities/{id}/awards`) and record it as `award_history`,
   `competitor` (incumbents) and `partner` (teaming partners, suppliers, subs) facts.
 - Your `award_history` facts are what let a no-bid on resell/supply or IT go through.
+- Log every teaming partner, installer and supplier you contact as an Outreach & Quotes
+  row (`POST /opportunities/{id}/outreach`, with `ask`, `waiting_on` and `follow_up`), and
+  every email you send or get as a message with its Outlook thread id.
 
 ## Setting up the bot accounts (Julio / admin)
 On the scanner box, make one credential per bot. Each token is shown once and stored
