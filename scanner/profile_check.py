@@ -21,7 +21,7 @@ TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
     "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts", "value_ladder",
-    "deadlines",
+    "deadlines", "discovery",
     "gpr",   # Georgia Procurement Registry source (scanner/gpr_fit.py validates it)
 }
 # reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these
@@ -62,6 +62,14 @@ INTAKE_KEYS = {"uncertified_set_asides", "capture_types", "capture_phrases",
 LANE_KEYS = {"label", "track", "geography", "flooring_dominant", "never_no_bid", "remote_regex",
              "delivery_regex", "title_regex", "states", "min_bucket"}
 LANE_GEOGRAPHY = {"onsite", "remote", "delivery", "states"}
+# discovery re-aim (Dec 12 audit; scanner/scoring.py DISCOVERY_DEFAULTS): sub-block -> its keys
+DISCOVERY_BLOCKS = {
+    "vet_set_aside": {"enabled", "points", "codes"},
+    "va_nco7": {"enabled", "points", "flag", "solicitation_prefixes", "office_regex", "tracks", "naics"},
+    "hubzone_watch": {"enabled", "points", "flag", "set_aside_codes", "text_regex", "tracks"},
+    "low_priority_naics": {"enabled", "points", "flag", "naics", "flooring_track"},
+    "oem_resale": {"enabled", "points", "flag", "regex", "tracks", "partners_on_file"},
+}
 FLOORING_RULE_KEYS = {"title_regex", "exclude_title_regex", "min_description_matches",
                       "construction_naics_prefixes", "construction_psc_prefixes"}
 
@@ -192,6 +200,8 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
         errors += _check_document_gate(profile["document_gate"])
     if profile.get("deadlines") is not None:
         errors += _check_deadlines(profile["deadlines"])
+    if profile.get("discovery") is not None:
+        errors += _check_discovery(profile, profile["discovery"])
     if profile.get("value_ladder") is not None:
         errors += _check_value_ladder(profile, profile["value_ladder"])
     if profile.get("site_visit_alerts") is not None:
@@ -722,4 +732,65 @@ def _check_watch(w: Any) -> list[str]:
         v = w.get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < lo):
             errors.append(f"watch.{key} must be a whole number >= {lo}")
+    return errors
+
+
+def _check_discovery(profile: dict, d: Any) -> list[str]:
+    """The discovery re-aim block: points >= 0, lists of strings, regexes compile,
+    tracks exist. HUBZone stays watch-only: its codes may not be in set_asides."""
+    if not isinstance(d, dict):
+        return ["'discovery' must be a mapping (enabled, vet_set_aside, va_nco7, hubzone_watch, "
+                "low_priority_naics, oem_resale)"]
+    known = set(DISCOVERY_BLOCKS) | {"enabled"}
+    errors = [f"discovery: unknown key '{k}' (known: {', '.join(sorted(known))})" for k in d if k not in known]
+    if "enabled" in d and not isinstance(d["enabled"], bool):
+        errors.append("discovery.enabled must be true or false")
+    tracks = set(profile.get("tracks") or {}) if isinstance(profile.get("tracks"), dict) else set()
+    set_asides = {str(c).upper() for c in (profile.get("set_asides") or {})} \
+        if isinstance(profile.get("set_asides"), dict) else set()
+    for name, keys in DISCOVERY_BLOCKS.items():
+        b = d.get(name)
+        if b is None:
+            continue
+        w = f"discovery.{name}"
+        if not isinstance(b, dict):
+            errors.append(f"{w} must be a mapping")
+            continue
+        errors += [f"{w}: unknown key '{k}' (known: {', '.join(sorted(keys))})" for k in b if k not in keys]
+        if "enabled" in b and not isinstance(b["enabled"], bool):
+            errors.append(f"{w}.enabled must be true or false")
+        if "points" in b and (not _num(b["points"]) or not 0 <= b["points"] <= 50):
+            errors.append(f"{w}.points must be a number from 0 to 50, got {b['points']!r}")
+        if "flag" in b and not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(b["flag"])):
+            errors.append(f"{w}.flag '{b['flag']}' must be UPPER_SNAKE_CASE")
+        for k in ("codes", "solicitation_prefixes", "set_aside_codes", "naics"):
+            if k in b:
+                errors += _str_list(f"{w}.{k}", b[k])
+        if "partners_on_file" in b and not (isinstance(b["partners_on_file"], list) and all(
+                isinstance(x, str) and x.strip() for x in b["partners_on_file"])):
+            errors.append(f"{w}.partners_on_file must be a list of brand/OEM names (may be empty: [])")
+        if "tracks" in b:
+            t = b["tracks"]
+            if not isinstance(t, list) or not all(isinstance(x, str) for x in t):
+                errors.append(f"{w}.tracks must be a list of track names")
+            elif tracks and [x for x in t if x not in tracks]:
+                errors.append(f"{w}.tracks: unknown {[x for x in t if x not in tracks]} (not in tracks)")
+        if "flooring_track" in b and tracks and b["flooring_track"] not in tracks:
+            errors.append(f"{w}.flooring_track must name one of the tracks, got {b['flooring_track']!r}")
+        for k in ("office_regex", "text_regex", "regex"):
+            if k in b:
+                errors += _regex_error(f"{w}.{k}", b[k])
+        if isinstance(b.get("naics"), list):
+            for code in b["naics"]:
+                if not (isinstance(code, str) and code.isdigit() and len(code) == 6):
+                    errors.append(f"{w}.naics: '{code}' is not a 6-digit NAICS code (quote it)")
+    hz = d.get("hubzone_watch")
+    if isinstance(hz, dict):
+        codes = hz.get("set_aside_codes", ["HZC", "HZS"])
+        clash = sorted({str(c).upper() for c in codes or [] if isinstance(c, str)} & set_asides) \
+            if isinstance(codes, list) else []
+        if clash:
+            errors.append(f"discovery.hubzone_watch: {', '.join(clash)} is in set_asides, which would make HUBZone "
+                          "notices eligible. HUBZone is watch-only while certification is pending: keep it under "
+                          "intake.uncertified_set_asides")
     return errors

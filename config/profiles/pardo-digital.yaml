@@ -18,6 +18,7 @@ set_asides:
   SDVOSBS: 20   # SDVOSB sole source
   VSA: 15       # VA veteran-owned set-aside
   VSS: 15       # VA veteran-owned sole source
+  VOSB: 15      # veteran-owned small business set-aside (Pardo: VetCert VOSB since 2026-11-03)
   SBA: 5        # Total small business set-aside
   SBP: 3        # Partial small business set-aside
   # No set-aside / unrestricted (SAM code NONE, blank or null). Only tracks with
@@ -407,6 +408,65 @@ intake:
     clearance: '(ts/sci|top secret|secret clearance|security clearance)'
     multiple_award_vehicle: '\b(matoc|satoc|macc|design[- ]build|joc|job order contract|multiple[- ]award)\b'
     whole_building: '(whole[- ]building|new construction|renovat\w* (of )?(the )?building|building renovation)'
+
+# ---- Discovery re-aim (Dec 12 audit) ------------------------------------------
+# Ranking only: boosts, watch flags and down-ranks on top of the score above.
+# Nothing here rejects, hides, labels or changes the status of a notice, and a
+# down-rank never pushes a notice that would be shown (maybe+) to "not useful".
+# Remove a sub-block (or set `enabled: false`) to turn that rule off; missing
+# keys take the defaults in scanner/scoring.py (DISCOVERY_DEFAULTS).
+discovery:
+  enabled: true
+  # 1a. SDVOSB / VOSB set-asides (Pardo is SBA VetCert SDVOSB + VOSB since
+  # 2026-11-03): extra points on top of set_asides. The codes also exempt a
+  # notice from the 236220 and OEM-resale down-ranks below.
+  vet_set_aside:
+    points: 5
+    codes: [SDVOSBC, SDVOSBS, VOSB, VSA, VSS]
+  # 1b. VA Network Contract Office 7 (Southeast: GA/SC/AL), solicitation 36C247...
+  # or an office naming NCO 7, for the IT/cloud track and flooring (238330).
+  va_nco7:
+    points: 8
+    flag: VA_NCO7
+    solicitation_prefixes: ["36C247"]
+    office_regex: 'network contract office 0?7\b|\bnco[- ]?0?7\b'
+    tracks: [cloud_it]
+    naics: ["238330"]
+  # 1c. HUBZone WATCH ONLY. 181 Lake Dr is a verified Qualified HUBZone location
+  # but SBA HUBZone certification is IN PROGRESS, not approved. HZC/HZS stay in
+  # intake.uncertified_set_asides (bids rejected, capture leads capped at maybe).
+  # IT/cloud work under a HUBZone set-aside or with a HUBZone price-preference
+  # mention gets the HUBZONE_WATCH flag ("HUBZone watch (certification pending,
+  # not bid-ready)") and a few ranking points that never change the bucket or
+  # trigger an alert. Never add HZC/HZS to set_asides here.
+  hubzone_watch:
+    points: 4
+    flag: HUBZONE_WATCH
+    set_aside_codes: [HZC, HZS]
+    text_regex: 'hub ?zone (price )?(evaluation )?preference|price evaluation preference for hub ?zone|52\.219-4\b'
+    tracks: [cloud_it]
+  # 2. NAICS 236220 (commercial building construction) is low priority: down-
+  # ranked and flagged, UNLESS it is an SDVOSB/VOSB set-aside where flooring is
+  # the main work (intake.flooring_rule), which scores like normal flooring.
+  # 238330 flooring is untouched.
+  low_priority_naics:
+    points: 10
+    flag: LOW_PRIORITY_NAICS
+    naics: ["236220"]
+    flooring_track: flooring
+  # 3. Brand-name resale needing OEM/manufacturer authorization (authorized
+  # reseller/distributor, letter of authorization/supply, brand name only) is
+  # low odds unless it is an SDVOSB/VOSB set-aside or the brand is one we have
+  # a partner/distributor relationship with. tracks: [] = every track.
+  # partners_on_file: brand/OEM names (whole word, case-insensitive) with an
+  # authorization or distributor relationship on file; a match skips the
+  # penalty. Add a name only once the letter/agreement is actually on file.
+  oem_resale:
+    points: 15
+    flag: OEM_AUTHORIZATION
+    regex: 'authori[sz]ed (re-?seller|distributor|dealer|partner)|letter of (authori[sz]ation|supply)|(oem|manufacturer)\W+(\w+\W+){0,4}?authori[sz]ation|brand[- ]name only'
+    tracks: [resell_supply, cloud_it]
+    partners_on_file: []
 
 # ---- SAM amendment / cancellation watcher (Gap 2) ----------------------------
 # Once a day, re-checks every tracked notice on SAM.gov's public (keyless)

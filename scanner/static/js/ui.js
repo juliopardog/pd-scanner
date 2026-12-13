@@ -163,6 +163,10 @@ export const FLAGS = {
   SPECIAL_PROGRAM: "Special program (CSO/OTA/prototype), not a FAR quote", SIZE: "May be large",
   OUT_OF_CAPABILITY: "Title suggests work outside your capability", CLEARANCE: "Security clearance",
   DEADLINE: "Very short deadline", JEV_LOW_FIT: "Jev doubts the fit",
+  VA_NCO7: "VA Network Contract Office 7 (Southeast GA/SC/AL): priority agency",
+  HUBZONE_WATCH: "HUBZone watch (certification pending, not bid-ready)",
+  LOW_PRIORITY_NAICS: "Low-priority NAICS (236220 general construction): down-ranked, not hidden",
+  OEM_AUTHORIZATION: "Brand-name resale needing OEM/manufacturer authorization: down-ranked, not hidden",
 };
 export const laneBadge = (l) => (l ? html`<span class="badge lane" title="Lane ${l}: ${LANES[l] || ""}">Lane ${l}</span>` : "");
 export const captureBadge = (p) => (p === "capture" ? html`<span class="badge warnb" title="Market research: sources sought, RFI, presolicitation, special notice, or a white-paper call. Not a bid yet.">Capture lead</span>` : "");
