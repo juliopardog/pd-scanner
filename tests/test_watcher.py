@@ -416,6 +416,7 @@ def test_failed_alert_is_sent_again_next_run(channels, monkeypatch):
     out = watcher.run(load_profiles(), client=FakeSam(routes(R0131, "r0131", resources=_changed_resources())),
                       pace=0)
     assert out["resent"] == 1 and len(channels["webhook"]) == 1
+    assert len(channels["email"]) == 1                   # only the failed webhook was sent again
     with engine.connect() as conn:
         assert conn.execute(select(watch_events.c.webhook_status)).scalar() == "sent"
 
@@ -460,3 +461,44 @@ def test_check_profile_validates_the_watch_block():
     errors = profile_check.check({k: v for k, v in bad.items() if not k.startswith("_")})[0]
     text = " | ".join(errors)
     assert "watch.enabled" in text and "intrested" in text and "watch.grace_days" in text and "colour" in text
+
+
+def test_failed_webhook_retry_does_not_re_send_the_email(channels, monkeypatch):
+    """RE-VALIDATION: a failing bot webhook used to re-send the email on every watcher run."""
+    add_notice("lab", label="interested")
+    watcher.run(load_profiles(), client=FakeSam(routes(R0131, "r0131")), pace=0)
+    monkeypatch.setattr(notify, "send_webhook", lambda body: (False, "HTTP 401 bad signature"))
+    changed = lambda: FakeSam(routes(R0131, "r0131", resources=_changed_resources()))  # noqa: E731
+    watcher.run(load_profiles(), client=changed(), pace=0)
+    for _ in range(3):
+        watcher.run(load_profiles(), client=changed(), pace=0)
+    assert len(channels["email"]) == 1
+    with engine.connect() as conn:
+        ev = conn.execute(select(watch_events)).one()
+    assert (ev.email_status, ev.email_attempts, ev.webhook_status, ev.webhook_attempts) == ("sent", 1, "failed", 4)
+
+
+def test_failed_email_retry_does_not_re_send_the_webhook(channels, monkeypatch):
+    add_notice("lab", label="interested")
+    watcher.run(load_profiles(), client=FakeSam(routes(R0131, "r0131")), pace=0)
+    monkeypatch.setattr(notify, "send_email", lambda *a, **k: (False, "SMTP down"))
+    changed = lambda: FakeSam(routes(R0131, "r0131", resources=_changed_resources()))  # noqa: E731
+    watcher.run(load_profiles(), client=changed(), pace=0)
+    monkeypatch.setattr(notify, "send_email", lambda to, subject, rows, intro="": channels["email"].append(
+        (to, subject, rows, intro)) or (True, "sent"))
+    out = watcher.run(load_profiles(), client=changed(), pace=0)
+    assert out["resent"] == 1 and len(channels["email"]) == 1 and len(channels["webhook"]) == 1
+    watcher.run(load_profiles(), client=changed(), pace=0)
+    assert len(channels["email"]) == 1 and len(channels["webhook"]) == 1
+
+
+def test_revalidation_email_digest_mode(channels, monkeypatch):
+    monkeypatch.setattr(settings, "alert_emails", "revalidation:digest")
+    add_notice("lab", label="interested")
+    watcher.run(load_profiles(), client=FakeSam(routes(R0131, "r0131")), pace=0)
+    watcher.run(load_profiles(), client=FakeSam(routes(R0131, "r0131", resources=_changed_resources())), pace=0)
+    assert channels["email"] == [] and len(channels["webhook"]) == 1
+    text, mark = watcher.digest_pending("pardo-digital")
+    assert "Amendment to 36C24726R0131" in text and "Amendment 0001.pdf" in text
+    mark()
+    assert watcher.digest_pending("pardo-digital")[0] == ""

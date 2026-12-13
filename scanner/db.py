@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    JSON, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
+    JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
     Text, UniqueConstraint, create_engine, event,
 )
 
@@ -140,7 +140,7 @@ feedback = Table(
     Column("profile_id", String(64), index=True),
     Column("label", String(32)),        # interested|not_interested|bid|no_bid|won|lost
     Column("note", Text),
-    Column("author", String(64)),       # token name, e.g. "grok-analyst" or "julio"
+    Column("author", String(64)),       # token name, e.g. "bidsculper" or "julio"
     # A bot that set this on Julio's say-so: author is the bot, this is "julio",
     # and note starts with what he said. Counts as Julio's answer.
     Column("on_behalf_of", String(64)),
@@ -233,9 +233,12 @@ notification_failures = Table(
     Column("notice_id", String(64), index=True),
     Column("profile_id", String(64), index=True),
     Column("channel", String(16)),
-    Column("notice_version", Integer),
+    Column("notice_version", Integer),               # content version (scores.notice_version)
     Column("detail", Text),
     Column("failed_at", DateTime(timezone=True), default=utcnow, index=True),
+    # Alert version (opportunities.alert_version) the retry cap counts by. Added
+    # later (nullable, ensure_schema); NULL on older rows.
+    Column("alert_version", Integer),
 )
 
 # A human decision on a bot proposal (proposals.status is updated too).
@@ -497,6 +500,12 @@ watch_events = Table(
     Column("webhook_status", String(16)),
     Column("detail", Text),
     Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+    # Per-channel retry tracking (scanner/alerting.py). Nullable, added later by
+    # ensure_schema; NULL on older rows means "one try".
+    Column("email_attempts", Integer),
+    Column("webhook_attempts", Integer),
+    Column("email_at", DateTime(timezone=True)),    # last email try
+    Column("webhook_at", DateTime(timezone=True)),  # last webhook try
 )
 
 # Solicitation-document gate (Gap 4, scanner.gate): structured risk fields from
@@ -540,6 +549,12 @@ site_visit_alerts = Table(
     Column("webhook_status", String(16)),
     Column("detail", Text),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+    # Per-channel retry tracking (scanner/alerting.py). Nullable, added later by
+    # ensure_schema; NULL on older rows means "one try".
+    Column("email_attempts", Integer),
+    Column("webhook_attempts", Integer),
+    Column("email_at", DateTime(timezone=True)),    # last email try
+    Column("webhook_at", DateTime(timezone=True)),  # last webhook try
     UniqueConstraint("notice_id", "profile_id", "alert_day", name="uq_site_visit_alert"),
 )
 
@@ -600,6 +615,15 @@ deadline_alerts = Table(
     Column("email_status", String(16)),             # sent | failed | off
     Column("webhook_status", String(16)),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+    # The milestone is (notice, kind, slot, deadline_at, threshold): a re-created
+    # deadline row with the same time is the same milestone (no second alert).
+    Column("slot", String(64)),
+    # Per-channel retry tracking (scanner/alerting.py). Nullable, added later by
+    # ensure_schema; NULL on older rows means "one try".
+    Column("email_attempts", Integer),
+    Column("webhook_attempts", Integer),
+    Column("email_at", DateTime(timezone=True)),    # last email try
+    Column("webhook_at", DateTime(timezone=True)),  # last webhook try
     UniqueConstraint("deadline_id", "profile_id", "threshold", name="uq_deadline_alert"),
 )
 
@@ -678,11 +702,17 @@ bot_subscriptions = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("bot", String(64), index=True),
     Column("url", Text),
-    Column("secret", String(64)),                     # signs X-Scanner-Signature
+    Column("secret", String(64)),                     # generated secrets made before signing_secret
     Column("events", JSON),
     Column("kinds", JSON, nullable=True),
     Column("active", Boolean, default=True),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+    # Added later (ensure_schema adds them to an existing table). signing_secret
+    # holds every new secret, generated or the bot's own (up to 256 chars);
+    # deliveries use it, else the older `secret`. send_bearer: also send
+    # "Authorization: Bearer <secret>" (opt-in; off by default).
+    Column("signing_secret", Text, nullable=True),
+    Column("send_bearer", Boolean, nullable=True),
 )
 
 bot_events = Table(
@@ -706,6 +736,31 @@ bot_deliveries = Table(
     Column("detail", Text, nullable=True),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
     UniqueConstraint("event_id", "subscription_id", name="uq_delivery"),
+)
+
+# Retired: Julio's one-time approval codes (removed in PR #25; bots now set
+# statuses freely). Kept so old rows stay as history; nothing writes here now.
+status_approvals = Table(
+    "status_approvals", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("nonce", String(32), unique=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("label", String(32)),
+    Column("minted_by", String(64)),
+    Column("minted_at", DateTime(timezone=True), default=utcnow),
+    Column("expires_at", DateTime(timezone=True)),
+    Column("used_at", DateTime(timezone=True), nullable=True),
+    Column("used_by", String(64), nullable=True),
+    Column("feedback_id", Integer, nullable=True),
+)
+
+# Server-made secrets that must survive a restart when no env var is set
+# (it held the retired approval-code key).
+server_secrets = Table(
+    "server_secrets", metadata,
+    Column("name", String(64), primary_key=True),
+    Column("value", String(128)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
 )
 
 # Past awards brought in from other bots' stores (pardo.db). Keyed like USAspending.
@@ -739,6 +794,62 @@ import_log = Table(
     Column("target", String(200)),
     Column("created_at", DateTime(timezone=True), default=utcnow),
     UniqueConstraint("source", "source_table", "source_key", name="uq_import_key"),
+)
+
+
+# ------------------------------------------------- outreach & quotes (bots) ---
+# Who we asked for what on one bid (installers, suppliers, teaming partners,
+# the buyer), the email trail with each, and an optional kill gate. New tables
+# only (scanner/outreach.py). Nothing here touches the lead or its status, and
+# no row is ever deleted: a contact changes by update, a message is append-only.
+
+# One row per contact on a bid. status is the contact's, never the lead's.
+outreach_contacts = Table(
+    "outreach_contacts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("company", String(255)),
+    Column("contact_name", String(255), nullable=True),
+    Column("email", String(320), nullable=True),
+    Column("role", String(16)),                       # Installer | Supplier | Teaming | Buyer
+    Column("ask", Text, nullable=True),               # what we asked for, one line
+    Column("status", String(16), index=True),         # Sent | Waiting | Replied | Quoted | Blocked | No-bid | Selected
+    Column("quote_cents", BigInteger, nullable=True), # price in whole cents (exact on SQLite and Postgres)
+    Column("net_terms", String(64), nullable=True),   # e.g. "Net 30"
+    Column("flags", JSON, nullable=True),             # ["Competitor risk", "Not onboarded"]
+    Column("waiting_on", Text, nullable=True),        # who has the ball
+    Column("next_step", Text, nullable=True),
+    Column("follow_up_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("follow_up_all_day", Boolean, nullable=True),   # a date with no time (end of that day, Eastern)
+    Column("created_by", String(64)),
+    Column("updated_by", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Every email sent to / received from a contact, one line each. Append-only.
+outreach_messages = Table(
+    "outreach_messages", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("contact_id", Integer, ForeignKey("outreach_contacts.id"), index=True),
+    Column("notice_id", String(64), index=True),
+    Column("sent_at", DateTime(timezone=True), index=True),
+    Column("direction", String(8)),                   # outbound | inbound
+    Column("summary", Text),
+    Column("outlook_thread_id", Text, nullable=True),
+    Column("created_by", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Optional explicit kill gate per bid (go / no-go cut-off). Not lead data.
+outreach_gates = Table(
+    "outreach_gates", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("kill_gate_at", DateTime(timezone=True), nullable=True),
+    Column("kill_gate_all_day", Boolean, nullable=True),
+    Column("note", Text, nullable=True),
+    Column("updated_by", String(64)),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
 )
 
 
@@ -805,6 +916,38 @@ def ensure_schema() -> None:
             conn.execute(text("ALTER TABLE feedback ADD COLUMN on_behalf_of VARCHAR(64)"))
         if "webhook_cursors" not in inspect(conn).get_table_names():
             webhook_cursors.create(conn)
+        # Subscriptions: a bot's own signing secret and opt-in Bearer header (additive).
+        if "bot_subscriptions" in inspect(conn).get_table_names():
+            sub_cols = {c["name"] for c in inspect(conn).get_columns("bot_subscriptions")}
+            if "signing_secret" not in sub_cols:
+                conn.execute(text("ALTER TABLE bot_subscriptions ADD COLUMN signing_secret TEXT"))
+            if "send_bearer" not in sub_cols:
+                conn.execute(text("ALTER TABLE bot_subscriptions ADD COLUMN send_bearer BOOLEAN"))
+        # Outreach & Quotes: new tables only (create_all makes them too; this
+        # keeps ensure_schema alone enough on an older database).
+        have = set(inspect(conn).get_table_names())
+        for t in (outreach_contacts, outreach_messages, outreach_gates):
+            if t.name not in have:
+                t.create(conn)
+        # Alert dedupe / per-channel retries (additive, nullable; nothing is rewritten).
+        retry = (("email_attempts", "INTEGER"), ("webhook_attempts", "INTEGER"), ("email_at", ts), ("webhook_at", ts))
+        for table, extra in (("deadline_alerts", (("slot", "VARCHAR(64)"),) + retry),
+                             ("site_visit_alerts", retry), ("watch_events", retry)):
+            if table not in inspect(conn).get_table_names():
+                continue
+            have = {c["name"] for c in inspect(conn).get_columns(table)}
+            for name, ddl in extra:
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        if "notification_failures" in inspect(conn).get_table_names() and "alert_version" not in {
+                c["name"] for c in inspect(conn).get_columns("notification_failures")}:
+            conn.execute(text("ALTER TABLE notification_failures ADD COLUMN alert_version INTEGER"))
+        # Alert rows from before the slot column: copy the slot from the deadline row they
+        # point at (alert bookkeeping only; deadlines and leads are not touched).
+        if "deadline_alerts" in inspect(conn).get_table_names() and "notice_deadlines" in inspect(conn).get_table_names():
+            conn.execute(text(
+                "UPDATE deadline_alerts SET slot = COALESCE((SELECT nd.slot FROM notice_deadlines nd "
+                "WHERE nd.id = deadline_alerts.deadline_id), '') WHERE slot IS NULL"))
 
 
 def init_db() -> None:

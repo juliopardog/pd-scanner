@@ -176,6 +176,20 @@ def test_analyst_notes_rejections_and_expired_leads_are_not_unscoped(monkeypatch
     assert "rejected" not in calls[0]["notice_ids"]
 
 
+def test_bidsculper_and_old_grok_analyst_notes_both_count(monkeypatch):
+    """bidsculper is grok-analyst's new name: notes from either take a lead off
+    the backlog; other bots' notes do not. SCANNER_ANALYST_BOTS overrides."""
+    add("new-name", author="bidsculper")
+    add("old-name", author="grok-analyst")
+    add("writer", author="bid-writer")
+    add("plain")
+    assert {r["notice_id"] for r in backlog.unscoped(PID, NOW)} == {"writer", "plain"}
+    monkeypatch.setattr(settings, "analyst_bots", ("bidsculper",))
+    assert {r["notice_id"] for r in backlog.unscoped(PID, NOW)} == {"writer", "plain", "old-name"}
+    monkeypatch.setattr(settings, "analyst_bots", ())             # blank env -> the default pair
+    assert {r["notice_id"] for r in backlog.unscoped(PID, NOW)} == {"writer", "plain"}
+
+
 def test_a_failed_send_does_not_start_the_debounce_or_raise(monkeypatch):
     monkeypatch.setattr(settings, "webhook_url", "https://bots.example.test/hook")
     monkeypatch.setattr(backlog, "send_webhook", lambda body: (False, "HTTP 500"))

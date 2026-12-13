@@ -5,6 +5,8 @@ why a notice landed where it did and propose a precise rule change.
 
 score = relevance (NAICS + PSC + keywords − negatives, per business track)
       + context  (set-aside + notice type + geography − tight deadline)
+      + discovery (SDVOSB/VOSB + VA NCO 7 boosts, HUBZone watch; 236220 and
+                   OEM-authorization resale down-ranks; see `discovery:`)
 clamped to 0..100. Hard filters short-circuit to "not_useful".
 
 Attachment text (statement of work etc., see scanner.documents) counts too when
@@ -305,6 +307,168 @@ def _geography(mode: str, lane_cfg: dict, loc: dict, targets: dict, title: str, 
     return 0, None, why
 
 
+# ------------------------------------------------------------- discovery ---
+# Dec 12 audit: re-aim ranking at high-leverage set-asides and agencies, and
+# down-rank low-odds noise. All rules live in the profile's `discovery:` block
+# (each sub-block on when present; defaults below). A profile without the block
+# scores exactly as before. These rules change points, reasons and flags only:
+# they never reject a notice, never touch a label or status, and a down-rank
+# never pushes a notice that would be shown (maybe+) to "not useful".
+
+VET_CODES = ("SDVOSBC", "SDVOSBS", "VOSB", "VSA", "VSS")   # Pardo: VetCert SDVOSB + VOSB
+HUBZONE_WATCH_TEXT = "HUBZone watch (certification pending, not bid-ready)"
+DISCOVERY_DEFAULTS = {
+    "vet_set_aside": {"points": 5, "codes": list(VET_CODES)},
+    "va_nco7": {
+        "points": 8, "flag": "VA_NCO7", "solicitation_prefixes": ["36C247"],
+        "office_regex": r"network contract office 0?7\b|\bnco[- ]?0?7\b",
+        "tracks": ["cloud_it"], "naics": ["238330"],
+    },
+    "hubzone_watch": {
+        "points": 4, "flag": "HUBZONE_WATCH", "set_aside_codes": ["HZC", "HZS"],
+        "text_regex": r"hub ?zone (price )?(evaluation )?preference|price evaluation preference for hub ?zone"
+                      r"|52\.219-4\b",
+        "tracks": ["cloud_it"],
+    },
+    "low_priority_naics": {
+        "points": 10, "flag": "LOW_PRIORITY_NAICS", "naics": ["236220"], "flooring_track": "flooring",
+    },
+    "oem_resale": {
+        "points": 15, "flag": "OEM_AUTHORIZATION",
+        "regex": r"authori[sz]ed (re-?seller|distributor|dealer|partner)|letter of (authori[sz]ation|supply)"
+                 r"|(oem|manufacturer)\W+(\w+\W+){0,4}?authori[sz]ation|brand[- ]name only",
+        "tracks": [], "partners_on_file": [],
+    },
+}
+
+
+def _num_or_none(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def _disc_block(profile: dict, key: str) -> dict | None:
+    """One discovery sub-block merged over its defaults, or None when off."""
+    d = profile.get("discovery")
+    if not isinstance(d, dict) or not d.get("enabled", True):
+        return None
+    v = d.get(key)
+    if not isinstance(v, dict) or not v.get("enabled", True):
+        return None
+    return {**DISCOVERY_DEFAULTS[key], **v}
+
+
+def _vet_codes(profile: dict) -> set[str]:
+    cfg = _disc_block(profile, "vet_set_aside") or DISCOVERY_DEFAULTS["vet_set_aside"]
+    return {str(c).upper() for c in cfg.get("codes") or VET_CODES}
+
+
+def _hubzone_signal(opp: dict, code: str | None, title: str, body: str, cfg: dict) -> str | None:
+    if code and code.upper() in {str(c).upper() for c in cfg.get("set_aside_codes") or []}:
+        return f"HUBZone set-aside {code}"
+    rx = _rx(str(cfg.get("text_regex") or DISCOVERY_DEFAULTS["hubzone_watch"]["text_regex"]))
+    m = rx.search(title) or rx.search(body)
+    return f"'{m.group(0)}' in the notice" if m else None
+
+
+def _hubzone_note(why: str) -> str:
+    return (f"{HUBZONE_WATCH_TEXT}: {why}. Pardo's HUBZone certification is pending, not approved, "
+            "so this never makes a notice eligible or bid-ready")
+
+
+def hubzone_watch_on_reject(opp: dict, profile: dict, code: str | None) -> tuple[str, str] | None:
+    """For a HUBZone set-aside bid that the set-aside rule rejects anyway: the
+    watch note when the notice is IT/cloud/AI work (a watch track reaches
+    min_relevance), as (flag, note). Informational only; the reject stands."""
+    cfg = _disc_block(profile, "hubzone_watch")
+    if not cfg:
+        return None
+    title = (opp.get("title") or "").lower()
+    body = (opp.get("description") or "").lower()
+    why = _hubzone_signal(opp, code, title, body, cfg)
+    if not why:
+        return None
+    tracks = profile.get("tracks") or {}
+    need = profile.get("min_relevance", 15)
+    for tid in cfg.get("tracks") or []:
+        if tid in tracks and _score_track(opp, tracks[tid], title, body)[0] >= need:
+            return str(cfg["flag"]), _hubzone_note(f"{why}, {tracks[tid].get('label') or tid} work")
+    return None
+
+
+def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None, title: str, body: str,
+                      flag, flags: list[str], reasons: list[str]) -> tuple[float, float, float]:
+    """(boost, down, hubzone) points for the winning track. Appends reasons/flags."""
+    if not isinstance(profile.get("discovery"), dict) or not profile["discovery"].get("enabled", True):
+        return 0.0, 0.0, 0.0
+    boost = down = hz = 0.0
+    vet = _vet_codes(profile)
+    is_vet = bool(code) and code.upper() in vet
+    naics = (opp.get("naics") or "").strip()
+
+    def tag(name: str) -> None:
+        if name not in flags:
+            flags.append(name)
+
+    cfg = _disc_block(profile, "vet_set_aside")
+    if cfg and is_vet:
+        p = float(cfg["points"])
+        boost += p
+        reasons.append(f"+{p:g} SDVOSB/VOSB priority: set-aside {code} (Pardo is VetCert SDVOSB + VOSB)")
+
+    cfg = _disc_block(profile, "va_nco7")
+    if cfg and (track_id in (cfg.get("tracks") or []) or naics in {str(n) for n in cfg.get("naics") or []}):
+        sol = (opp.get("solicitation_number") or "").strip().upper()
+        pre = next((str(x) for x in cfg.get("solicitation_prefixes") or [] if sol.startswith(str(x).upper())), None)
+        why = f"solicitation {sol} starts {pre}" if pre else None
+        if not why and cfg.get("office_regex"):
+            office = " ".join(str(opp.get(k) or "") for k in ("office", "subtier", "department"))
+            m = _rx(str(cfg["office_regex"])).search(office)
+            why = f"office '{m.group(0)}'" if m else None
+        if why:
+            p = float(cfg["points"])
+            boost += p
+            reasons.append(f"+{p:g} VA Network Contract Office 7, Southeast GA/SC/AL ({why})")
+            tag(str(cfg["flag"]))
+
+    cfg = _disc_block(profile, "hubzone_watch")
+    if cfg and track_id in (cfg.get("tracks") or []):
+        why = _hubzone_signal(opp, code, title, body, cfg)
+        if why:
+            hz = float(cfg["points"])
+            flag(str(cfg["flag"]), _hubzone_note(why))
+
+    cfg = _disc_block(profile, "low_priority_naics")
+    if cfg and naics in {str(n) for n in cfg.get("naics") or []}:
+        rule = _intake(profile).get("flooring_rule") or {}
+        floor_ok = track_id == cfg.get("flooring_track") and flooring_dominant(title, body, rule)[0]
+        if is_vet and floor_ok:
+            reasons.append(f"NAICS {naics} scored as normal flooring: {code} set-aside and flooring is the main work")
+        else:
+            p = float(cfg["points"])
+            down += p
+            flag(str(cfg["flag"]), f"NAICS {naics} is low priority (general construction); -{p:g}, "
+                                   "down-ranked only, never hidden")
+
+    cfg = _disc_block(profile, "oem_resale")
+    if cfg and (not cfg.get("tracks") or track_id in cfg["tracks"]):
+        rx = _rx(str(cfg.get("regex") or DISCOVERY_DEFAULTS["oem_resale"]["regex"]))
+        m = rx.search(title) or rx.search(body)
+        if m:
+            partner = next((str(p) for p in cfg.get("partners_on_file") or []
+                            if str(p).strip() and (_kw_rx(str(p)).search(title) or _kw_rx(str(p)).search(body))),
+                           None)
+            if is_vet:
+                reasons.append(f"no OEM-resale penalty: {code} set-aside ('{m.group(0)}')")
+            elif partner:
+                reasons.append(f"no OEM-resale penalty: {partner} is a partner/distributor on file ('{m.group(0)}')")
+            else:
+                p = float(cfg["points"])
+                down += p
+                flag(str(cfg["flag"]), f"'{m.group(0)}': brand-name resale needing OEM/manufacturer "
+                                       f"authorization under {code or 'no set-aside'}; -{p:g}, penalty only")
+    return boost, down, hz
+
+
 # Your latest label on a notice beats the judgement filters (relevance, flooring,
 # geography, capability, short deadline, Jev): it is flagged, never dropped.
 # Facts still reject: ineligible set-aside, inactive, awarded, cancelled,
@@ -382,6 +546,9 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     result["pursuit"] = pursuit
     if sa_status == "uncertified":
         if pursuit == "bid":
+            hz_watch = hubzone_watch_on_reject(opp, profile, code)
+            if hz_watch:
+                flag(*hz_watch)     # watch only: the reject below stands
             return reject("set_aside", f"set-aside {code} is one you are not certified for")
         flag("CERTIFICATION", f"set-aside {code} is one you are not certified for; "
                               "capture lead only (teaming angle?)")
@@ -515,15 +682,36 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     if days_left is not None and days_left < profile.get("tight_deadline_days", 0):
         total -= 10; reasons.append(f"-10 tight deadline ({days_left:.1f} days)")
 
+    # ---- discovery re-aim (profile `discovery:`): boosts, watch flags, down-ranks
+    disc_boost, disc_down, disc_hz = _discovery_adjust(opp, profile, best["track"], code, title, body,
+                                                       flag, flags, reasons)
+    total += disc_boost
+    before_down = max(0.0, min(100.0, total))
+    total -= disc_down
+
     total = max(0.0, min(100.0, total))
     th = profile.get("thresholds") or {}
     if promote and total < jev_fit:
         reasons.append(f"↑ raised from {total:g} to {jev_fit:.0f}: Jev rates it a strong fit "
                        f"({jev_fit:.0f} ≥ {promote_at:g})")
         total = float(jev_fit)
-    result["score"] = round(total, 1)
     bucket = ("interested" if total >= th.get("interested", 60)
               else "maybe" if total >= th.get("maybe", 35) else "not_useful")
+    if disc_down and bucket == "not_useful" and before_down >= th.get("maybe", 35):
+        # a down-rank lowers the order; it never hides a notice that would be shown
+        reasons.append(f"kept as maybe: down-ranked -{disc_down:g}, never hidden (score {total:g})")
+        bucket = "maybe"
+    if disc_hz:
+        # HUBZone watch points re-order only: never across the maybe /
+        # interested / instant-alert line (certification is pending)
+        lines = sorted(float(v) for v in (th.get("maybe", 35), th.get("interested", 60), th.get("instant_alert"))
+                       if _num_or_none(v) is not None and float(v) > total)
+        raised = min(100.0, total + disc_hz)
+        if lines and raised >= lines[0]:
+            raised = max(total, round(lines[0] - 0.1, 1))
+        reasons.append(f"+{raised - total:g} {HUBZONE_WATCH_TEXT}: ranking only, never changes the bucket or alerts")
+        total = raised
+    result["score"] = round(total, 1)
     floor = lane_cfg.get("min_bucket")
     if floor == "maybe" and bucket == "not_useful":
         reasons.append(f"kept as maybe: lane {best['lane']} is never auto-no-bid (score {total:g})")

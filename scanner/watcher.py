@@ -52,7 +52,7 @@ from sqlalchemy import and_, func, insert, or_, select, update
 
 from .leads import LEAD_SOURCES, is_lead_source
 
-from . import documents, notify
+from . import alerting, documents, notify
 from .config import load_profiles, settings
 from .db import (
     as_utc, engine, feedback, notice_documents, notice_watch, opportunities, runs, scores, utcnow,
@@ -499,32 +499,57 @@ def revalidation_payload(row: dict, pid: str, diffs: list[dict], watch: dict) ->
     return body
 
 
-def _send(profile: dict, row: dict, pid: str, diffs: list[dict], watch: dict) -> tuple[str, str, str]:
-    """(email_status, webhook_status, detail). 'off' = channel not set up."""
+def _send(profile: dict, row: dict, pid: str, diffs: list[dict], watch: dict,
+          email: bool = True, webhook: bool = True) -> tuple[str, str, str]:
+    """(email_status, webhook_status, detail). 'off' = channel not set up.
+
+    `email` / `webhook` False: that channel is not tried (status None), so a
+    retry of a failed webhook never sends the email again, and the other way round."""
     cfg = profile.get("notify") or {}
     details = []
-    webhook_status = "off"
-    if notify.webhook_wants(cfg, "opportunity.updated"):
-        ok, d = notify.send_webhook(revalidation_payload(row, pid, diffs, watch))
-        webhook_status = "sent" if ok else "failed"
-        details.append(f"webhook {d}")
-    email_status = "off"
-    email = cfg.get("email") or {}
-    to = email.get("to") or []
-    if email.get("enabled") and settings.smtp_host and to:
-        sol = (row.get("solicitation_number") or "").strip() or row["notice_id"]
-        intro = "RE-VALIDATION REQUIRED. SAM.gov changed this notice you are tracking:\n" + \
-                "\n".join(f"- {d['text']}" for d in diffs)
-        r = {**row, "title": row["title"], "alert_version": 1}      # plain headline in the email body
-        ok, d = notify.send_email(to, f"[{pid}] RE-VALIDATION REQUIRED: Amendment to {sol}", [r], intro=intro)
-        email_status = "sent" if ok else "failed"
-        details.append(f"email {d}")
+    webhook_status = None
+    if webhook:
+        webhook_status = "off"
+        if notify.webhook_wants(cfg, "opportunity.updated"):
+            ok, d = notify.send_webhook(revalidation_payload(row, pid, diffs, watch))
+            webhook_status = "sent" if ok else "failed"
+            details.append(f"webhook {d}")
+    email_status = None
+    if email:
+        email_status = "off"
+        em = cfg.get("email") or {}
+        to = em.get("to") or []
+        mode = alerting.email_mode(cfg, "revalidation")
+        if em.get("enabled") and settings.smtp_host and to and mode == "digest":
+            email_status = "digest"          # listed once in the next daily digest
+        elif em.get("enabled") and settings.smtp_host and to and mode == "instant":
+            sol = (row.get("solicitation_number") or "").strip() or row["notice_id"]
+            intro = "RE-VALIDATION REQUIRED. SAM.gov changed this notice you are tracking:\n" + \
+                    "\n".join(f"- {d['text']}" for d in diffs)
+            r = {**row, "title": row["title"], "alert_version": 1}      # plain headline in the email body
+            ok, d = notify.send_email(to, f"[{pid}] RE-VALIDATION REQUIRED: Amendment to {sol}", [r], intro=intro)
+            email_status = "sent" if ok else "failed"
+            details.append(f"email {d}")
     return email_status, webhook_status, "; ".join(details)
 
 
+def _attempt_values(email: Optional[str], hook: Optional[str], now: datetime, prev=None) -> dict:
+    """Per-channel status / attempts / last try for a watch_events row (only channels tried)."""
+    values: dict = {}
+    for channel, status in (("email", email), ("webhook", hook)):
+        if status is None:
+            continue
+        before = (getattr(prev, f"{channel}_attempts") or 1) if prev is not None else 0
+        values.update({f"{channel}_status": status, f"{channel}_at": now,
+                       f"{channel}_attempts": before + (1 if status in ("sent", "failed") else 0)})
+    return values
+
+
 def _retry_failed_alerts(profiles: dict[str, dict], since: datetime) -> int:
-    """Alerts that failed to send on an earlier run are sent again (once per run)."""
+    """Alerts that failed to send on an earlier run are sent again: only the failed
+    channel, at most SCANNER_ALERT_MAX_ATTEMPTS tries in all (scanner/alerting.py)."""
     sent = 0
+    now = utcnow()
     with engine.connect() as conn:
         rows = conn.execute(select(watch_events).where(
             watch_events.c.revalidate.is_(True), watch_events.c.created_at >= since,
@@ -533,21 +558,60 @@ def _retry_failed_alerts(profiles: dict[str, dict], since: datetime) -> int:
         profile = profiles.get(ev.profile_id)
         if profile is None:
             continue
+        want_email = alerting.retry_due(ev.email_status, ev.email_attempts, ev.email_at or ev.created_at, now,
+                                        use_backoff=False)
+        want_hook = alerting.retry_due(ev.webhook_status, ev.webhook_attempts, ev.webhook_at or ev.created_at, now,
+                                       use_backoff=False)
+        if not (want_email or want_hook):
+            continue                         # gave up: stays "failed" on the dashboard
         with engine.connect() as conn:
             row = _alert_row(conn, ev.notice_id, ev.profile_id)
             watch = _watch_row(conn, ev.notice_id) or {}
         if row is None:
             continue
-        email, hook, detail = _send(profile, row, ev.profile_id, ev.diffs or [], watch)
-        values = {"detail": f"resent: {detail}"[:2000]}
-        if ev.email_status == "failed":
-            values["email_status"] = email
-        if ev.webhook_status == "failed":
-            values["webhook_status"] = hook
+        email, hook, detail = _send(profile, row, ev.profile_id, ev.diffs or [], watch,
+                                    email=want_email, webhook=want_hook)
+        values = {"detail": f"resent: {detail}"[:2000], **_attempt_values(email, hook, now, ev)}
         with engine.begin() as conn:
             conn.execute(update(watch_events).where(watch_events.c.id == ev.id).values(**values))
         sent += 1
     return sent
+
+
+def cancel_held(profile_id: str, now: Optional[datetime] = None) -> int:
+    """Re-validation emails turned off: alerts held for the digest are not emailed later."""
+    now = now or utcnow()
+    with engine.begin() as conn:
+        return conn.execute(update(watch_events).where(
+            watch_events.c.profile_id == profile_id, watch_events.c.email_status == "digest")
+            .values(email_status="off", email_at=now)).rowcount or 0
+
+
+def digest_pending(profile_id: str, now: Optional[datetime] = None) -> tuple[str, Callable[[], None]]:
+    """(text, mark) for RE-VALIDATION REQUIRED alerts held for the daily digest
+    (notify.email.alerts.revalidation: digest). Each one is listed in one digest."""
+    now = now or utcnow()
+    with engine.connect() as conn:
+        held = conn.execute(select(watch_events, opportunities.c.title, opportunities.c.solicitation_number,
+                                   opportunities.c.link)
+                            .select_from(watch_events.outerjoin(
+                                opportunities, opportunities.c.notice_id == watch_events.c.notice_id))
+                            .where(watch_events.c.profile_id == profile_id, watch_events.c.email_status == "digest")
+                            .order_by(watch_events.c.id)).all()
+    if not held:
+        return "", lambda: None
+    blocks = []
+    for h in held:
+        sol = (h.solicitation_number or "").strip() or h.notice_id
+        blocks.append(f"Amendment to {sol}: {h.title or h.notice_id}\n" +
+                      "\n".join(f"  - {d.get('text')}" for d in (h.diffs or [])) + (f"\n  {h.link}" if h.link else ""))
+    text = "RE-VALIDATION REQUIRED (SAM.gov changed notices you are tracking):\n\n" + "\n\n".join(blocks)
+
+    def mark() -> None:
+        with engine.begin() as conn:
+            conn.execute(update(watch_events).where(watch_events.c.id.in_([h.id for h in held]))
+                         .values(email_status="digested", email_at=now))
+    return text, mark
 
 
 # ------------------------------------------------------------------- run ---
@@ -623,11 +687,13 @@ def run(profiles: Optional[dict[str, dict]] = None, notice_ids: Optional[list[st
                     stats["alerts_failed"] += 1
             else:
                 stats["logged_only"] += 1
+            tries = _attempt_values(email, hook, utcnow()) if revalidate and row is not None else {}
             with engine.begin() as conn:
                 conn.execute(insert(watch_events).values(
                     notice_id=nid, profile_id=pid, sam_latest_id=snap["latest_id"], diffs=out["diffs"],
                     stage=t["stage"], revalidate=revalidate, email_status=email, webhook_status=hook,
-                    detail=detail[:2000], created_at=utcnow()))
+                    detail=detail[:2000], created_at=utcnow(), **{k: v for k, v in tries.items()
+                                                                  if k.endswith(("_attempts", "_at"))}))
         if reread:
             try:
                 docs = documents.run(profiles, notice_ids=list(reread), client=client, sam_ids=reread)

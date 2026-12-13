@@ -57,7 +57,9 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
   `no_set_aside: true`. Sources Sought / Presolicitation notices are `pursuit: capture`
   ("not a bid yet"), even under a set-aside you are not certified for (flag
   `CERTIFICATION`). Review flags (`NO_SET_ASIDE`, `LARGE_VEHICLE`,
-  `INCUMBENT_FOLLOW_ON`, `SPECIAL_PROGRAM`, `SIZE`, `DEADLINE`, ...) never reject.
+  `INCUMBENT_FOLLOW_ON`, `SPECIAL_PROGRAM`, `SIZE`, `DEADLINE`, ...) and discovery
+  flags (`VA_NCO7`, `HUBZONE_WATCH`, `LOW_PRIORITY_NAICS`, `OEM_AUTHORIZATION`; see
+  Scoring) never reject.
 - **Attachments:** about a third of notices have a one-line or empty description and
   put the real scope in attached files. Each cycle, after scoring, the scanner reads
   the attachments of up to 60 promising notices (current matches, plus "not relevant"
@@ -179,9 +181,38 @@ The estimate is on the notice page (Contract value), in webhooks (`value`) and a
 - `OTHER`: entered by hand on the notice page (`POST /opportunities/{id}/deadlines`).
 
 A changed date supersedes the old one and keeps it as history. Your hand-entered dates are never overwritten: a different SAM value is logged as "reported". For notices labelled **Bid**, email + webhook alerts (`event: opportunity.deadline`) go out at 7 days, 72 h, 24 h and 4 h before each deadline:
-- each threshold fires once per deadline version, and only the tightest one crossed is sent;
-- a changed date re-arms them;
-- the worker checks every 15 minutes between scans.
+- each milestone (notice + kind + deadline time + threshold) is emailed **at most once**, and only the tightest threshold crossed is sent. The deadline row being re-created with the same time (a re-sync, a supersede) does not count as new;
+- a changed date, a new tighter threshold or a newly Bid-labelled notice alerts again;
+- the worker checks every 15 minutes between scans;
+- **email routing (default `split`)**: the long-range reminders (7 d, 72 h: anything with more than
+  `SCANNER_DEADLINE_EMAIL_INSTANT_WITHIN` / `notify.email.deadline_instant_within` left, default
+  `24h`) are **not** emailed one by one. They are held and listed once in the next daily digest,
+  grouped by notice. The 24 h and 4 h ones are emailed at once, several in the same tick share one
+  email. The webhook (`opportunity.deadline`) still fires at once for every milestone.
+  Why: SAM deadlines sit on different clock hours, so with every crossing emailed at once the
+  7 d / 72 h reminders trickled in as one email per hour.
+- a held reminder is never lost and never stale: if the 24 h email goes out first, it carries the
+  news and the reminder is dropped from the digest (`covered`). If the profile has no threshold inside
+  the window, a held reminder that reaches the window before a digest is emailed at once. A reminder
+  whose deadline passed (`expired`) or whose date changed is never emailed; the new date alerts on its own.
+  `SCANNER_ALERT_EMAILS=deadline:instant` brings back the old one-email-per-crossing behaviour;
+  `deadline:digest` and `deadline:off` also work.
+
+**Alert emails: once, per channel, and optionally digest-only.** Deadline, site-visit
+and RE-VALIDATION alerts track email and webhook separately (stored in the database,
+so restarts don't re-send). A failed webhook is retried alone (the email that already
+went out is not sent again) and a failed email is retried alone. A failed channel is
+tried at most `SCANNER_ALERT_MAX_ATTEMPTS` times (default 5); deadline alerts wait
+`SCANNER_ALERT_RETRY_MINUTES` (default 15), then 2x, 4x, ... between tries. A channel that
+gives up stays `failed` on the notice page / dashboard. Each alert email kind can be
+`instant` (default; deadlines default to `split`, above), `digest` (held and listed once in the next daily digest) or `off`,
+set per kind in the profile (`notify.email.alerts: {match, deadline, site_visit,
+revalidation}`) or for all of them at once in `.env`, which wins:
+`SCANNER_ALERT_EMAILS=digest` or `SCANNER_ALERT_EMAILS=deadline:digest,site_visit:off`.
+Webhooks to the bots keep firing in every mode. With `digest` on any kind, the daily
+digest goes out even when `daily_digest` is false, so nothing held is dropped. Note: a
+4-hour deadline alert held for a 7 AM digest can arrive after the deadline; `digest`
+suits the 7-day / 72-hour reminders best.
 
 A document date without a time is read as 9:00 AM ET (early, to be safe) and marked LOW. Run it now with `python -m scanner deadlines [--notice ID] [--dry-run]`.
 
@@ -207,6 +238,19 @@ Score = **relevance** (NAICS + PSC + keywords, title counts 2×, minus negatives
 **context** (set-aside bonus + notice type + state bonus − tight deadline), clamped
 to 0–100. Notices scoring 50 or more are `interested`, 35 or more are `maybe`, and an
 instant alert (email + bot webhook) goes out at 55 or more. All of this is in the YAML.
+
+**Discovery re-aim** (`discovery:` in the YAML, Dec 12 audit; defaults in
+`scanner/scoring.py` `DISCOVERY_DEFAULTS`). Ranking only: these rules add or subtract
+points and add flags, and never reject, hide, delete or label a notice. A down-rank
+never pushes a notice that would be shown (`maybe`+) to `not_useful`.
+
+| Rule (sub-block) | Effect (default points) | Flag |
+| --- | --- | --- |
+| `vet_set_aside` | +5 on top of the set-aside bonus for SDVOSBC, SDVOSBS, VOSB, VSA, VSS (Pardo: VetCert SDVOSB + VOSB). `VOSB` is also a targeted set-aside (+15) | (reason only) |
+| `va_nco7` | +8 for VA Network Contract Office 7 (solicitation `36C247…` or office naming NCO 7) on the `cloud_it` track or NAICS 238330 | `VA_NCO7` |
+| `hubzone_watch` | +4 for IT/cloud work under HZC/HZS or citing the HUBZone price preference (52.219-4). **Watch only:** HUBZone certification is pending; HZC/HZS stay uncertified (bids rejected, capture leads capped at maybe), and these points never change the bucket or cross the alert line | `HUBZONE_WATCH` "HUBZone watch (certification pending, not bid-ready)" |
+| `low_priority_naics` | −10 for NAICS 236220, except an SDVOSB/VOSB set-aside where flooring is the main work (scored as normal flooring). 238330 is untouched | `LOW_PRIORITY_NAICS` |
+| `oem_resale` | −15 for brand-name resale needing OEM/manufacturer authorization ("authorized reseller/distributor", "letter of authorization", "brand name only") unless SDVOSB/VOSB, or a brand in `partners_on_file` (empty until an authorization/distributor agreement is actually on file) | `OEM_AUTHORIZATION` |
 
 **Attachment text** (`documents:` in the YAML) counts more cautiously than the
 description, because contract boilerplate mentions "website", "network" or "floor"
@@ -287,11 +331,56 @@ edit; it does **not** edit the profile. Apply it by hand in `config/profiles/*.y
 
 **Shared bid record:** bots read a one-page brief per bid, add short facts, set
 statuses (any bot can move a bid; it counts as Julio's answer) or propose them and subscribe to the changes they care about. See
-[docs/bots.md](docs/bots.md). Per-bot tokens: `python -m scanner credentials create NAME`.
+[docs/bots.md](docs/bots.md).
 
-Auth is `Authorization: Bearer <token>`, with one token per bot set in `.env` under
-`SCANNER_API_TOKENS`. The token name is recorded as the author of everything the bot
-writes. Every endpoint also accepts the dashboard's session cookie. The full schema is
+**Outreach & Quotes.** Each lead page has an *Outreach & Quotes* section: one row per
+company or person contacted about the bid (who and role `Installer` / `Supplier` /
+`Teaming` / `Buyer`, the ask, a status badge `Sent` / `Waiting` / `Replied` / `Quoted` /
+`Blocked` / `No-bid` / `Selected`, quote and terms with flags such as *Competitor risk*
+or *Not onboarded*, who has the ball and the follow-up date, overdue in red), a
+one-click email trail under each row (time, ↗ outbound / ↙ inbound, one sentence,
+Outlook thread id), and one *Waiting on / kill gate* line at the top, e.g. `0/3
+supplier quotes in · Blocked: Dell Federal (Not onboarded) · Waiting on Scott's formal
+quote · kill gate Tue Dec 15 3:00 PM`. That line, the quotes count, who is blocked
+and the next deadline also go into the bid brief (text and JSON), so every bot reads
+it. Bots log contacts and emails through the API (docs/bots.md section 5) and changes
+send the `outreach.updated` event. A contact's status is not the bid's status: none
+of this changes a lead, and there is no delete. Three new tables
+(`outreach_contacts`, `outreach_messages`, `outreach_gates`) are created on start;
+existing tables are not altered.
+
+**The four bots.** Each is a `role: bot` account with its own token, kept in its own
+variable on the bot box:
+
+| Bot | Token env var on the bot box | Lane |
+|---|---|---|
+| `bidsculper` | `SCANNER_API_TOKEN` | Scoping/triage: rates and comments on leads, judges fit and bid / no-bid (can set the status) |
+| `bid-writer` | `SCANNER_API_TOKEN_BID_WRITER` | Live bids: prepares and tracks bids/proposals for leads Julio approved |
+| `board-keeper` | `SCANNER_API_TOKEN_BOARD_KEEPER` | Status logging: logs status and milestones, keeps team tracking in sync |
+| `partner-finder` | `SCANNER_API_TOKEN_TEAM` | Capture & relationships: prior awards, incumbents, teaming partners |
+
+Make each account on the scanner box (the token is printed once, stored only as a hash):
+
+```bash
+docker compose -p sam-scanner exec api python -m scanner credentials create bidsculper
+docker compose -p sam-scanner exec api python -m scanner credentials create bid-writer
+docker compose -p sam-scanner exec api python -m scanner credentials create board-keeper
+docker compose -p sam-scanner exec api python -m scanner credentials create partner-finder
+```
+
+`credentials list`, `credentials create NAME --rotate` (lost token) and
+`credentials revoke NAME` manage them. Duties per bot: [docs/BOT_INSTRUCTIONS.md](docs/BOT_INSTRUCTIONS.md#the-four-bots).
+
+**Bots move bids freely.** Any bot can set a lead's status with
+`POST /opportunities/{id}/feedback {"label": "bid", "note": "why"}`. It is stored under
+the bot's name with `on_behalf_of = julio`, counts as Julio's answer and moves the card
+in the Brief. No code, approval or award-history check is required (PR #25 retired the
+one-time approval codes; the `status_approvals` table stays as history). Two nullable
+`bot_subscriptions` columns, `signing_secret` and `send_bearer`, are created on start.
+
+Auth is `Authorization: Bearer <token>`, one token per bot: the per-bot credentials
+above (preferred), or `name:token` pairs in `.env` under `SCANNER_API_TOKENS`. The
+token name is recorded as the author of everything the bot writes. Every endpoint also accepts the dashboard's session cookie. The full schema is
 at `/docs` when started with `serve --docs` (or `SCANNER_PUBLIC_DOCS=1`); it is off on
 the public URL.
 
@@ -302,7 +391,7 @@ the public URL.
 | `GET /jev` | Jev test results: notices the rules rejected but Jev rates 60+ (`rescues`), matches Jev rates under 40 (`doubts`), fit vs your labels, cost |
 | `GET /opportunities/{id}/documents?max_chars=100000` | The attachments' extracted text (statement of work etc.), newest files first |
 | `POST /opportunities/{id}/annotations` `{kind, fit_score, body, data}` | Bot analysis: summary, fit assessment, risks, action items |
-| `POST /opportunities/{id}/feedback` `{label, note}` | `interested`, `not_interested`, `bid`, `no_bid`, `won`, `lost`. `interested` and `bid` keep a notice on the list: relevance, flooring, geography, capability, short-deadline and Jev filters only flag it (facts such as a passed deadline or an ineligible set-aside still reject) |
+| `POST /opportunities/{id}/feedback` `{label, note}` (bots too; optional `julio_said`) | `interested`, `not_interested`, `bid`, `no_bid`, `won`, `lost`. `interested` and `bid` keep a notice on the list: relevance, flooring, geography, capability, short-deadline and Jev filters only flag it (facts such as a passed deadline or an ineligible set-aside still reject) |
 | `GET /tuning/{profile}` | Where the labels disagree with the rules: missed good notices and false positives |
 | `POST /profiles/{profile}/proposals` `{summary, change, evidence}` | Propose a rule change, e.g. `{"tracks.cloud_it.negative_keywords.training device": 20}` |
 | `GET /stats`, `GET /profiles` | Monitoring |
@@ -314,6 +403,13 @@ the public URL.
 | `GET /opportunities?...&set_aside=SDVOSBC&due_within_days=7&sort=deadline&labels=bid` | Extra filters; each item now also carries `label`, `annotation_count` and the latest `fit_score` |
 | `GET /proposals?status=pending` / `PATCH /proposals/{id}` `{status, note}` | List proposals with the YAML edit; accept/reject is **human only** (bots get 403) |
 | `GET /bots`, `GET /settings` | Per-author activity; read-only setup (no secrets) |
+| `GET /command-center?needs_limit=25&bids_limit=25&research_limit=10` | One read-only call for a command-center page: Needs Julio (pending proposals, open questions), open bids he marked bid (soonest deadline first), newest award/competitor/partner facts and award lookups. Limits capped at 100/100/50. Writes nothing, not even the token's last-used time |
+| `GET`/`POST /opportunities/{id}/outreach` | Outreach & Quotes: list contacts (each with its email trail, oldest first), the kill gate and the summary / add a contact `{company, role, status, contact_name?, email?, ask?, quote_price?, net_terms?, flags?, waiting_on?, next_step?, follow_up?}` |
+| `GET`/`PATCH /opportunities/{id}/outreach/{contact_id}` | One contact / change any of its fields (send only what changes; `null` clears) |
+| `GET`/`POST /opportunities/{id}/outreach/{contact_id}/messages` | Its email trail / log an email `{direction: outbound\|inbound, summary, outlook_thread_id?, sent_at?}` |
+| `PUT /opportunities/{id}/outreach/gate` `{kill_gate_at, note}` | Set (null clears) the bid's explicit kill gate |
+| `GET /opportunities/{id}/outreach/summary` | The "Waiting on / kill gate" summary: `line`, quotes in / asked, blocked, who has the ball, next deadline (overdue flagged) |
+| `POST /subscriptions` `{url, events, kinds, secret?, send_bearer?}` | Targeted webhooks for a bot (docs/bots.md). Signed with `X-Scanner-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>." + body)>` (Stripe style) and `X-Hub-Signature-256: sha256=<hex HMAC-SHA256(secret, body)>` (GitHub style; the old `sha256=` value of `X-Scanner-Signature` moved here). Verification: docs/bots.md. `secret` = the endpoint's own (else one is generated and shown once; never listed). `send_bearer` (default off) also sends `Authorization: Bearer <secret>` |
 
 History is kept from now on: `opportunity_versions` stores a notice's content before
 each amendment, and `score_history` records every score/bucket change. Older amendments
@@ -324,7 +420,8 @@ This keeps a bad bot from silently hiding opportunities.
 
 **Webhook:** each new or updated `interested`/`maybe` match is POSTed as JSON
 (`event`, `score`, `reasons`, `sam_link`, `api_link`, …). To verify it came from the
-scanner:
+scanner (this main webhook keeps the plain `sha256=<hex>` format; bot subscriptions
+use `t=…,v1=…`, see docs/bots.md):
 
 ```python
 expected = "sha256=" + hmac.new(SECRET, raw_body, hashlib.sha256).hexdigest()
@@ -335,7 +432,9 @@ A suggested loop for the bots: on each webhook, read `/opportunities/{id}`, post
 `fit_assessment` annotation, and once a week read `/tuning` and post proposals.
 
 **`newtab.backlog`.** After each SAM scan and each successful GPR check, the scanner looks
-at open leads that still have no `fit_assessment` from `grok-analyst`. A lead is
+at open leads that still have no `fit_assessment` from the analyst bot
+(`SCANNER_ANALYST_BOTS`, default `bidsculper,grok-analyst`: notes under the old
+name still count). A lead is
 open when it is active, its deadline has not passed, and Julio has not rejected
 it (`not_interested`, `no_bid`, `lost`, `not_useful`) or marked it won. That
 includes `interested` / `maybe` matches and anything he labeled `interested` or

@@ -71,8 +71,9 @@ def list_all() -> list[dict]:
     return out
 
 
-def lookup(token: str) -> Optional[tuple[str, str]]:
-    """(name, role) for a live token, else None."""
+def lookup(token: str, touch: bool = True) -> Optional[tuple[str, str]]:
+    """(name, role) for a live token, else None. `touch=False` skips the
+    last_used_at update (strictly read-only endpoints)."""
     if not token:
         return None
     if token in settings.api_tokens:
@@ -90,7 +91,7 @@ def lookup(token: str) -> Optional[tuple[str, str]]:
     if last is not None and last.tzinfo is None:
         from datetime import timezone
         last = last.replace(tzinfo=timezone.utc)
-    if last is None or now - last > timedelta(minutes=10):      # not a write per request
+    if touch and (last is None or now - last > timedelta(minutes=10)):      # not a write per request
         with engine.begin() as conn:
             conn.execute(update(api_credentials).where(api_credentials.c.id == row.id).values(last_used_at=now))
     return row.name, row.role

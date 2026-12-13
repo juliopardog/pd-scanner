@@ -43,13 +43,19 @@ class DecisionIn(BaseModel):
 class StatusIn(BaseModel):
     status: Literal["bid", "no_bid", "research", "interested", "not_interested", "won", "lost", "not_useful"]
     note: Optional[str] = Field(default=None, max_length=4000)
-    julio_said: Optional[str] = Field(default=None, max_length=1000)   # bots: what Julio told you
+    approval: Optional[str] = Field(default=None, max_length=200)       # ignored (old approval codes are gone)
+    julio_said: Optional[str] = Field(default=None, max_length=1000)   # optional: what Julio told you
 
 
 class SubscriptionIn(BaseModel):
     url: str = Field(max_length=2000)
     events: list[str]
     kinds: Optional[list[str]] = None
+    # Your webhook endpoint's own secret (16-256 printable ASCII, no spaces).
+    # Omit it and the scanner makes one and shows it once. Checked in
+    # subscriptions.subscribe so a refusal never echoes the value back.
+    secret: Optional[str] = None
+    send_bearer: bool = Field(default=False, description="also send Authorization: Bearer <secret> (opt-in)")
 
 
 class SubscriptionPatch(BaseModel):
@@ -148,6 +154,7 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
     def set_status(notice_id: str, body: StatusIn, tasks: BackgroundTasks, who=Depends(auth)) -> dict:
         """Set the bid's real status: Julio or any bot (julio_said is optional)."""
         nid = canonical(notice_id)
+        out = {"ok": True, "notice_id": nid, "status": body.status}
         try:
             if who.is_owner:
                 rec.set_status(nid, body.status, who.name, body.note)
@@ -156,7 +163,7 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
         except Exception as e:
             fail(e)
         tasks.add_task(_deliver)
-        return {"ok": True, "notice_id": nid, "status": body.status}
+        return out
 
     @r.get("/needs-julio")
     def needs_julio(who=Depends(auth)) -> dict:
@@ -165,9 +172,10 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
 
     @r.post("/subscriptions", status_code=201)
     def subscribe(body: SubscriptionIn, who=Depends(auth)) -> dict:
-        """Wake this bot only for these events (and fact kinds). The secret is shown once."""
+        """Wake this bot only for these events (and fact kinds). Send your endpoint's
+        own `secret`, or omit it and use the generated one (shown once)."""
         try:
-            return subs.subscribe(who.name, body.url, body.events, body.kinds)
+            return subs.subscribe(who.name, body.url, body.events, body.kinds, body.secret, body.send_bearer)
         except Exception as e:
             fail(e)
 

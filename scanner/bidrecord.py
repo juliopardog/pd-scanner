@@ -179,15 +179,17 @@ def answer_question(fact_id: int, who: str, answer: str) -> dict:
 # ------------------------------------------------------- status and guard ---
 
 def set_status(notice_id: str, label: str, author: str, note: Optional[str] = None, conn=None,
-               profile_id: Optional[str] = None, on_behalf_of: Optional[str] = None) -> None:
+               profile_id: Optional[str] = None, on_behalf_of: Optional[str] = None,
+               approval_id: Optional[int] = None):
     """Julio's decision (a feedback label). Callers check that `author` is Julio,
-    or that a bot is acting on his instruction (use set_status_for_julio)."""
+    or that a bot is acting on his instruction (use set_status_for_julio).
+    Returns the new feedback row's id."""
     pid = profile_id or _profile_id()
 
-    def run(c) -> None:
+    def run(c):
         _require_notice(c, notice_id)
-        c.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid, label=label, note=note,
-                                          author=author, on_behalf_of=on_behalf_of))
+        fid = c.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid, label=label, note=note,
+                                                author=author, on_behalf_of=on_behalf_of)).inserted_primary_key[0]
         if label in REJECTION_LABELS:
             from .scoring import profile_hash
             opp = c.execute(select(opportunities.c.type).where(opportunities.c.notice_id == notice_id)).first()
@@ -198,14 +200,16 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
                 notice_type=opp.type if opp else None, score=sc.score if sc else None,
                 pursuit=sc.pursuit if sc else None, profile_hash=profile_hash(load_profiles()[pid])))
         from .subscriptions import emit
-        emit(c, "status.changed", notice_id, author,
-             payload={"status": label, "note": _clip(note, 300), "on_behalf_of": on_behalf_of})
+        payload = {"status": label, "note": _clip(note, 300), "on_behalf_of": on_behalf_of}
+        if approval_id is not None:
+            payload["approval_id"] = approval_id
+        emit(c, "status.changed", notice_id, author, payload=payload)
+        return fid
 
     if conn is not None:
-        run(conn)
-    else:
-        with engine.begin() as c:
-            run(c)
+        return run(conn)
+    with engine.begin() as c:
+        return run(c)
 
 
 JULIO = "julio"
@@ -346,7 +350,7 @@ def julio_answered():
 
 # ----------------------------------------------------------------- brief ---
 
-def _fingerprint(conn, notice_id: str) -> str:
+def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) -> str:
     parts: list[Any] = [notice_id]
     o = conn.execute(select(opportunities.c.version, opportunities.c.updated_at, opportunities.c.response_deadline)
                      .where(opportunities.c.notice_id == notice_id)).first()
@@ -362,6 +366,8 @@ def _fingerprint(conn, notice_id: str) -> str:
     parts.append(conn.execute(select(scores.c.score, scores.c.bucket, scores.c.scored_at)
                               .where(scores.c.notice_id == notice_id)
                               .order_by(scores.c.id).limit(1)).first())
+    if outreach_block is not None:      # leads with no outreach keep their old fingerprint
+        parts.append(["outreach", outreach_block])
     raw = json.dumps([list(p) if isinstance(p, tuple) or hasattr(p, "_mapping") else p for p in parts],
                      default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:20]
@@ -388,7 +394,9 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
     questions, and the latest fact of each kind. Cached until anything changes."""
     with engine.begin() as conn:
         _require_notice(conn, notice_id)
-        fp = _fingerprint(conn, notice_id)
+        from . import outreach
+        out_block = outreach.brief_block(conn, notice_id, utcnow())
+        fp = _fingerprint(conn, notice_id, out_block)
         if use_cache:
             hit = conn.execute(select(bid_briefs).where(bid_briefs.c.notice_id == notice_id)).first()
             if hit and hit.fingerprint == fp:
@@ -432,7 +440,8 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
                 "due": _iso(o.get("response_deadline")), "link": o.get("link"), "source": o.get("source"),
             }.items() if v},
             "fit": ({"score": round(sc.score) if sc.score is not None else None, "bucket": sc.bucket,
-                     "track": sc.track, "lane": sc.lane, "pursuit": sc.pursuit} if sc else None),
+                     "track": sc.track, "lane": sc.lane, "pursuit": sc.pursuit,
+                     **({"flags": list(sc.flags)} if sc.flags else {})} if sc else None),
             "status": julio_status(conn, notice_id),
             "proposals": props,
             "open_questions": questions,
@@ -446,6 +455,9 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
             "counts": {"facts": len(facts), "superseded": conn.execute(
                 select(func.count()).select_from(bid_facts).where(
                     bid_facts.c.notice_id == notice_id, bid_facts.c.superseded_by_id.is_not(None))).scalar() or 0},
+            # Outreach & Quotes (scanner/outreach.py): summary line, who has the
+            # ball, next deadline / kill gate, compact contacts. null = none logged.
+            "outreach": out_block,
         }
         if conn.execute(select(bid_briefs.c.notice_id).where(bid_briefs.c.notice_id == notice_id)).first():
             conn.execute(update(bid_briefs).where(bid_briefs.c.notice_id == notice_id)
@@ -487,7 +499,35 @@ def brief_text(b: dict) -> str:
     g = b.get("no_bid_guard") or {}
     if g.get("applies") and not g.get("award_evidence"):
         lines.append(f"NOTE: nobody has checked award history yet ({g['why']}); small companies often win these.")
+    from .outreach import brief_lines
+    lines += brief_lines(b.get("outreach"))
     return "\n".join(lines) + "\n"
+
+
+# ------------------------------------------------------ recent research ---
+
+RESEARCH_KINDS = ("award_history", "awards_check", "competitor", "partner")
+
+
+def recent_research(limit: int = 10) -> dict:
+    """Read-only: the newest live award/competitor/partner facts and the newest
+    completed USAspending lookups (compact), each with the lead's title."""
+    with engine.connect() as conn:
+        facts = [fact_row(r) for r in conn.execute(
+            select(bid_facts).where(bid_facts.c.kind.in_(RESEARCH_KINDS), bid_facts.c.superseded_by_id.is_(None))
+            .order_by(bid_facts.c.id.desc()).limit(limit))]
+        looked = conn.execute(select(award_lookups.c.notice_id).where(award_lookups.c.error.is_(None))
+                              .order_by(award_lookups.c.fetched_at.desc()).limit(limit)).scalars().all()
+        lookups = [{"notice_id": n, **(_awards_compact(conn, n) or {})} for n in looked]
+        ids = {f["notice_id"] for f in facts} | set(looked)
+        titles = dict(conn.execute(select(opportunities.c.notice_id, opportunities.c.title)
+                                   .where(opportunities.c.notice_id.in_(ids))).all()) if ids else {}
+    return {
+        "facts": [{"id": f["id"], "notice_id": f["notice_id"], "title": titles.get(f["notice_id"]),
+                   "kind": f["kind"], "summary": f["summary"], "by": f["author"], "at": f["created_at"],
+                   **({"source_url": f["source_url"]} if f["source_url"] else {})} for f in facts],
+        "award_lookups": [{**x, "title": titles.get(x["notice_id"])} for x in lookups],
+    }
 
 
 # ----------------------------------------------------------- needs julio ---

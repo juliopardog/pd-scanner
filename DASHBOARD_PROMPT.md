@@ -23,7 +23,7 @@ must be able to answer, without clicking around:
 3. **What should I act on today?** Top picks ranked, with deadlines and why they scored.
 4. **What got sent?** Which emails and bot webhooks went out, and did any fail?
 5. **What did my bots do?** Notes, fit assessments, feedback labels, and proposed rule changes
-   from `grok-analyst` / `grok-scout`.
+   from the bots (`bidsculper`, `bid-writer`, `board-keeper`, `partner-finder`).
 6. **What's due soon?** Everything I marked "bid" or "interested", sorted by deadline.
 
 Then he can drill into any opportunity, record a decision (interested / not interested /
