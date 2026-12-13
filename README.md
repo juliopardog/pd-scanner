@@ -57,7 +57,9 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
   `no_set_aside: true`. Sources Sought / Presolicitation notices are `pursuit: capture`
   ("not a bid yet"), even under a set-aside you are not certified for (flag
   `CERTIFICATION`). Review flags (`NO_SET_ASIDE`, `LARGE_VEHICLE`,
-  `INCUMBENT_FOLLOW_ON`, `SPECIAL_PROGRAM`, `SIZE`, `DEADLINE`, ...) never reject.
+  `INCUMBENT_FOLLOW_ON`, `SPECIAL_PROGRAM`, `SIZE`, `DEADLINE`, ...) and discovery
+  flags (`VA_NCO7`, `HUBZONE_WATCH`, `LOW_PRIORITY_NAICS`, `OEM_AUTHORIZATION`; see
+  Scoring) never reject.
 - **Attachments:** about a third of notices have a one-line or empty description and
   put the real scope in attached files. Each cycle, after scoring, the scanner reads
   the attachments of up to 60 promising notices (current matches, plus "not relevant"
@@ -236,6 +238,19 @@ Score = **relevance** (NAICS + PSC + keywords, title counts 2×, minus negatives
 **context** (set-aside bonus + notice type + state bonus − tight deadline), clamped
 to 0–100. Notices scoring 50 or more are `interested`, 35 or more are `maybe`, and an
 instant alert (email + bot webhook) goes out at 55 or more. All of this is in the YAML.
+
+**Discovery re-aim** (`discovery:` in the YAML, Dec 12 audit; defaults in
+`scanner/scoring.py` `DISCOVERY_DEFAULTS`). Ranking only: these rules add or subtract
+points and add flags, and never reject, hide, delete or label a notice. A down-rank
+never pushes a notice that would be shown (`maybe`+) to `not_useful`.
+
+| Rule (sub-block) | Effect (default points) | Flag |
+| --- | --- | --- |
+| `vet_set_aside` | +5 on top of the set-aside bonus for SDVOSBC, SDVOSBS, VOSB, VSA, VSS (Pardo: VetCert SDVOSB + VOSB). `VOSB` is also a targeted set-aside (+15) | (reason only) |
+| `va_nco7` | +8 for VA Network Contract Office 7 (solicitation `36C247…` or office naming NCO 7) on the `cloud_it` track or NAICS 238330 | `VA_NCO7` |
+| `hubzone_watch` | +4 for IT/cloud work under HZC/HZS or citing the HUBZone price preference (52.219-4). **Watch only:** HUBZone certification is pending; HZC/HZS stay uncertified (bids rejected, capture leads capped at maybe), and these points never change the bucket or cross the alert line | `HUBZONE_WATCH` "HUBZone watch (certification pending, not bid-ready)" |
+| `low_priority_naics` | −10 for NAICS 236220, except an SDVOSB/VOSB set-aside where flooring is the main work (scored as normal flooring). 238330 is untouched | `LOW_PRIORITY_NAICS` |
+| `oem_resale` | −15 for brand-name resale needing OEM/manufacturer authorization ("authorized reseller/distributor", "letter of authorization", "brand name only") unless SDVOSB/VOSB, or a brand in `partners_on_file` (empty until an authorization/distributor agreement is actually on file) | `OEM_AUTHORIZATION` |
 
 **Attachment text** (`documents:` in the YAML) counts more cautiously than the
 description, because contract boilerplate mentions "website", "network" or "floor"

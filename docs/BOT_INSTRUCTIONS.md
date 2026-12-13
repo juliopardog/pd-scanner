@@ -31,7 +31,9 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
   `include_description=true`, `limit` (max 500), `offset`. Each item includes `score`,
   `bucket`, `lane`, `pursuit`, `flags` (review flags such as `NO_SET_ASIDE`: competing
   with large businesses, `CERTIFICATION`: set-aside Julio is not certified for, capture
-  only), `location_confidence`, `reasons` (every point explained), `label` (Julio's
+  only, and the discovery flags `VA_NCO7`, `HUBZONE_WATCH` (HUBZone watch: certification
+  pending, NOT bid-ready; never describe Pardo as HUBZone-certified), `LOW_PRIORITY_NAICS`,
+  `OEM_AUTHORIZATION`; flags rank, they never reject), `location_confidence`, `reasons` (every point explained), `label` (Julio's
   latest decision), `annotation_count`, `fit_score`. Webhook payloads carry `lane`,
   `pursuit` and `flags` too.
 - `GET /opportunities/{notice_id}`: full notice plus `score`, `feedback`, `annotations`,
