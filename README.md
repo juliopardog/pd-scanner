@@ -86,6 +86,43 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
   work): number of contracts, typical price and middle half, how many went to SDVOSBs,
   and who wins most. About 5 requests per notice; refreshed when the notice is amended
   or after 7 days. `GET/POST /opportunities/{id}/awards`.
+- **Award intelligence (same lookup, `scanner/award_intel.py`, profile block
+  `award_intel`):** for federal notices only. GPR leads, and hand-entered or imported
+  leads without a federal contract number (or with a county/city/state buyer), show
+  **not applicable** and cost no request.
+  - **Likely incumbent:** candidates come only from awards USAspending returned. Each
+    one has a confidence and a reason. **HIGH** means the notice cites that contract
+    number, or the award is listed under this solicitation number, or it has the same
+    office code + NAICS, is still running, and shares 3 or more title keywords.
+    **MEDIUM** means same agency + NAICS + PSC + 2 or more title keywords. **LOW** is a
+    weaker tie. No match shows **"no incumbent found"**. For the top 3, the award page
+    (`/api/v2/awards/<id>/`) adds recipient + UEI, obligated, base + all options,
+    start / current end / potential end, extent competed, set-aside, number of offers,
+    and the usaspending.gov link.
+  - **Top recipients** for the notice's NAICS + agency over the last 3 fiscal years.
+    SDVOSB / VOSB / small flags come only from USAspending's recipient-type filters
+    for that scope. A flag the data can't settle shows *unknown*.
+  - **Subcontracting / teaming:** subawards of the likely incumbents
+    (`/api/v2/subawards/`), plus primes that subcontract under the same NAICS + agency
+    and their subs (sub UEI where USAspending has it, else null). Subaward data is
+    self-reported by primes (FSRS) and is often incomplete.
+  - **Recompete watch:** awards under Pardo's NAICS whose *potential* end date is 6–18
+    months out (`award_intel.recompete_watch`). Pardo's NAICS come from
+    `intake.naics_lanes` unless `recompete_watch.naics` is set. Sources are the likely
+    incumbents and a small per-NAICS sweep each cycle. An award with no potential end
+    date is never flagged. `GET /recompete-watch[?naics=541512]`, the **Recompetes**
+    page, and a badge on the notice's award card.
+  - Shown on the lead page ("Who won this before"), in `GET /opportunities/{id}/awards`
+    (`intel`), on `GET /opportunities/{id}` (`award_intel`), and in the bot brief
+    (`awards.intel`, plus plain-text lines).
+  - **Caching and politeness:** everything is cached in the DB for `cache_days` (7).
+    That covers the per-notice lookup, `award_details` (award pages + their subawards)
+    and `usaspending_cache` (NAICS + agency answers, sweeps). Requests are spaced 0.5 s
+    apart, capped at 400 per cycle (the rest waits for the next cycle and is marked
+    *partial*), and retried at most 3 times on 429/5xx/network errors with backoff
+    (2/4/8 s or Retry-After). Never the SAM.gov key or quota. Failures are stored per
+    part and retried after 12 h. They never block scoring, alerts or the cycle, and no
+    lead, label, status or score is ever changed.
 - **Versions:** an amended notice gets a new version and is re-scored. A material
   change (due date, set-aside, award value, location, …) re-alerts as
   `opportunity.updated` with `alert_label` set to `Amendment to <solicitation number>`.
@@ -403,6 +440,8 @@ the public URL.
 | `GET /opportunities?...&set_aside=SDVOSBC&due_within_days=7&sort=deadline&labels=bid` | Extra filters; each item now also carries `label`, `annotation_count` and the latest `fit_score` |
 | `GET /proposals?status=pending` / `PATCH /proposals/{id}` `{status, note}` | List proposals with the YAML edit; accept/reject is **human only** (bots get 403) |
 | `GET /bots`, `GET /settings` | Per-author activity; read-only setup (no secrets) |
+| `GET /opportunities/{id}/awards` | Award history + award intel (USAspending): `intel.incumbent` (candidates with `confidence` HIGH/MEDIUM/LOW + `reason`, or "no incumbent found"), `intel.top_recipients` (SDVOSB/VOSB/small true/false/null), `intel.subcontracting` (incumbents' subs, primes that subcontract + their subs), `intel.recompete_watch`. `status: "not applicable"` for state/local leads. `POST` refreshes now |
+| `GET /recompete-watch[?naics=541512]` | Cached federal awards under Pardo's NAICS whose potential end date is 6–18 months out, soonest first, with the notices whose likely incumbent they are. Read-only, no USAspending request |
 | `GET /command-center?needs_limit=25&bids_limit=25&research_limit=10` | One read-only call for a command-center page: Needs Julio (pending proposals, open questions), open bids he marked bid (soonest deadline first), newest award/competitor/partner facts and award lookups. Limits capped at 100/100/50. Writes nothing, not even the token's last-used time |
 | `GET`/`POST /opportunities/{id}/outreach` | Outreach & Quotes: list contacts (each with its email trail, oldest first), the kill gate and the summary / add a contact `{company, role, status, contact_name?, email?, ask?, quote_price?, net_terms?, flags?, waiting_on?, next_step?, follow_up?}` |
 | `GET`/`PATCH /opportunities/{id}/outreach/{contact_id}` | One contact / change any of its fields (send only what changes; `null` clears) |

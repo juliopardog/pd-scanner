@@ -21,7 +21,7 @@ TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
     "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts", "value_ladder",
-    "deadlines", "discovery",
+    "deadlines", "discovery", "award_intel",
     "gpr",   # Georgia Procurement Registry source (scanner/gpr_fit.py validates it)
 }
 # reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these
@@ -46,6 +46,11 @@ WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "grace_days", "max_noti
 VALUE_KEYS = {"enabled", "max_spread_ratio", "office_min_awards", "office_medium_awards", "agency_min_awards",
               "predecessor_from_likely_current", "resell_lanes", "resell_tracks", "resell_note", "needed"}
 VALUE_NEEDED = {"capture", "bid", "resell"}
+# award intelligence (scanner/award_intel.py DEFAULTS)
+AWARD_INTEL_KEYS = {"enabled", "cache_days", "max_requests_per_cycle", "request_spacing_seconds", "max_retries",
+                    "max_incumbents", "fiscal_years", "top_recipients", "recompete_watch", "subawards"}
+RECOMPETE_KEYS = {"enabled", "min_months", "max_months", "naics", "sweep_pages", "max_details_per_cycle"}
+SUBAWARD_KEYS = {"enabled", "per_award_limit", "search_limit", "max_primes", "max_subs_per_prime"}
 DEADLINE_KEYS = {"enabled", "alert_labels", "thresholds", "date_only_time", "extract_chars", "extract"}
 DEADLINE_EXTRACT = {"ORAL", "AMENDMENT_ACK"}
 WATCH_LABELS = {"interested", "not_interested", "bid", "no_bid", "won", "lost"}
@@ -204,6 +209,8 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
         errors += _check_discovery(profile, profile["discovery"])
     if profile.get("value_ladder") is not None:
         errors += _check_value_ladder(profile, profile["value_ladder"])
+    if profile.get("award_intel") is not None:
+        errors += _check_award_intel(profile["award_intel"])
     if profile.get("site_visit_alerts") is not None:
         e, w = _check_site_visit_alerts(profile["site_visit_alerts"])
         errors += e
@@ -793,4 +800,63 @@ def _check_discovery(profile: dict, d: Any) -> list[str]:
             errors.append(f"discovery.hubzone_watch: {', '.join(clash)} is in set_asides, which would make HUBZone "
                           "notices eligible. HUBZone is watch-only while certification is pending: keep it under "
                           "intake.uncertified_set_asides")
+    return errors
+
+
+def _whole(v: Any, lo: int, hi: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def _check_award_intel(v: Any) -> list[str]:
+    """USAspending award intelligence: cache TTL, politeness limits, recompete window."""
+    if not isinstance(v, dict):
+        return ["'award_intel' must be a mapping (enabled, cache_days, recompete_watch, ...)"]
+    errors = [f"award_intel: unknown key '{k}' (known: {', '.join(sorted(AWARD_INTEL_KEYS))})"
+              for k in v if k not in AWARD_INTEL_KEYS]
+    if "enabled" in v and not isinstance(v["enabled"], bool):
+        errors.append("award_intel.enabled must be true or false")
+    for key, lo, hi in (("cache_days", 1, 90), ("max_requests_per_cycle", 10, 5000), ("max_retries", 0, 6),
+                        ("max_incumbents", 1, 10), ("fiscal_years", 1, 10), ("top_recipients", 1, 100)):
+        if key in v and not _whole(v[key], lo, hi):
+            errors.append(f"award_intel.{key} must be a whole number from {lo} to {hi}, got {v[key]!r}")
+    sp = v.get("request_spacing_seconds")
+    if sp is not None and (not _num(sp) or not 0 <= sp <= 30):
+        errors.append(f"award_intel.request_spacing_seconds must be a number from 0 to 30, got {sp!r}")
+    rw = v.get("recompete_watch")
+    if rw is not None:
+        if not isinstance(rw, dict):
+            errors.append("award_intel.recompete_watch must be a mapping (enabled, min_months, max_months, naics)")
+        else:
+            errors += [f"award_intel.recompete_watch: unknown key '{k}' (known: {', '.join(sorted(RECOMPETE_KEYS))})"
+                       for k in rw if k not in RECOMPETE_KEYS]
+            if "enabled" in rw and not isinstance(rw["enabled"], bool):
+                errors.append("award_intel.recompete_watch.enabled must be true or false")
+            lo, hi = rw.get("min_months", 6), rw.get("max_months", 18)
+            for key, m in (("min_months", lo), ("max_months", hi)):
+                if not _whole(m, 0, 120):
+                    errors.append(f"award_intel.recompete_watch.{key} must be a whole number of months "
+                                  f"from 0 to 120, got {m!r}")
+            if _whole(lo, 0, 120) and _whole(hi, 0, 120) and lo >= hi:
+                errors.append(f"award_intel.recompete_watch: min_months ({lo}) must be below max_months ({hi})")
+            for key, a, b in (("sweep_pages", 1, 20), ("max_details_per_cycle", 0, 200)):
+                if key in rw and not _whole(rw[key], a, b):
+                    errors.append(f"award_intel.recompete_watch.{key} must be a whole number from {a} to {b}")
+            nc = rw.get("naics")
+            if nc is not None and (not isinstance(nc, list) or
+                                   not all(isinstance(c, str) and re.fullmatch(r"\d{6}", c) for c in nc)):
+                errors.append("award_intel.recompete_watch.naics must be a list of quoted 6-digit NAICS codes "
+                              "(leave it out to use intake.naics_lanes)")
+    sa = v.get("subawards")
+    if sa is not None:
+        if not isinstance(sa, dict):
+            errors.append("award_intel.subawards must be a mapping (enabled, per_award_limit, ...)")
+        else:
+            errors += [f"award_intel.subawards: unknown key '{k}' (known: {', '.join(sorted(SUBAWARD_KEYS))})"
+                       for k in sa if k not in SUBAWARD_KEYS]
+            if "enabled" in sa and not isinstance(sa["enabled"], bool):
+                errors.append("award_intel.subawards.enabled must be true or false")
+            for key, a, b in (("per_award_limit", 1, 100), ("search_limit", 1, 100), ("max_primes", 1, 50),
+                              ("max_subs_per_prime", 1, 50)):
+                if key in sa and not _whole(sa[key], a, b):
+                    errors.append(f"award_intel.subawards.{key} must be a whole number from {a} to {b}")
     return errors

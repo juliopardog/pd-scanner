@@ -587,6 +587,35 @@ value_ladder:
     bid: "quantities/line items or vendor quote"
     resell: "distributor quote for the line items"
 
+# ---- Award intelligence (USAspending.gov, scanner/award_intel.py) -------------
+# For federal notices only (state/local leads: "not applicable", no request).
+# Likely incumbent with a HIGH/MEDIUM/LOW confidence and reason (never guessed),
+# top recipients for NAICS + agency over the last fiscal_years with SDVOSB/VOSB/
+# small flags only where USAspending supports them, subcontracting (who subs to
+# whom), and the recompete watch: awards under Pardo's NAICS whose potential end
+# date is min_months..max_months out. Pardo's NAICS = recompete_watch.naics when
+# set, else intake.naics_lanes (minus intake.excluded_naics). No key, no SAM quota.
+award_intel:
+  enabled: true
+  cache_days: 7                  # TTL of lookups, award details and NAICS+agency answers
+  max_requests_per_cycle: 400    # hard cap per scan cycle (the rest waits for the next cycle)
+  request_spacing_seconds: 0.5   # polite gap between two requests
+  max_retries: 3                 # on 429 / 5xx / network error, exponential backoff
+  max_incumbents: 3              # candidates that get the award detail page
+  fiscal_years: 3
+  top_recipients: 10
+  recompete_watch:
+    enabled: true
+    min_months: 6
+    max_months: 18
+    sweep_pages: 3               # per NAICS, 100 awards a page, newest end date first
+    max_details_per_cycle: 15
+  subawards:
+    enabled: true
+    per_award_limit: 10
+    search_limit: 100
+    max_primes: 10
+
 # ---- Deadline ladder (Gap 7) --------------------------------------------------
 # Per-notice deadlines: DUE (SAM, or your own due date), QUESTIONS and SITE_VISIT
 # (document gate), ORAL and AMENDMENT_ACK (dates next to the regexes below, or

@@ -574,3 +574,17 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
   .oc-table tr.oc-detail[hidden] { display: none; }
   .oc-form { grid-template-columns: 1fr; }
 }
+
+/* Award intelligence (views/awardintel.js) */
+.awards-card .intel-list { list-style: none; margin: 0; padding: 0; }
+.awards-card .intel-cand { padding: 8px 0; border-bottom: 1px solid var(--border); }
+.awards-card .intel-cand:last-child { border-bottom: 0; }
+.intel-kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 4px 12px; margin: 8px 0; }
+.intel-kv dt { color: var(--muted-foreground); font: 600 10px/1.2 var(--font-mono); text-transform: uppercase; letter-spacing: .06em; }
+.intel-kv dd { margin: 2px 0 0; overflow-wrap: anywhere; }
+.intel-subs { margin: 4px 0 6px; padding-left: 18px; }
+.intel-subs li { margin: 2px 0; overflow-wrap: anywhere; }
+.flag { font: 600 11px/1 var(--font-mono); text-transform: uppercase; }
+.flag.yes { color: var(--primary); }
+.flag.no { color: var(--muted-foreground); }
+.flag.unk { color: var(--amber); }

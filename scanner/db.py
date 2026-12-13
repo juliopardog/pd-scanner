@@ -1,12 +1,4 @@
-"""Database schema (SQLAlchemy Core). SQLite locally, Postgres in production —
-only SCANNER_DATABASE_URL changes."""
-from __future__ import annotations
-
-from datetime import datetime, timezone
-
-from sqlalchemy import (
-    JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
-    Text, UniqueConstraint, create_engine, event,
+[... earlier output omitted: 9 lines, 371 characters dropped from the start ...]
 )
 
 from .config import settings
@@ -333,6 +325,43 @@ award_lookups = Table(
     Column("requests", Integer, default=0),
     Column("latency_ms", Integer),
     Column("error", Text),
+    Column("fetched_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Award intelligence (scanner.award_intel), cached from USAspending.gov. Read-only
+# toward leads: these rows describe federal awards, never an opportunity.
+# One row per award (GET /api/v2/awards/<generated id>/), fetched for a notice's
+# likely-incumbent candidates and for the recompete-watch sweep, plus that award's
+# subawards (POST /api/v2/subawards/). Dates are ISO "YYYY-MM-DD" strings so range
+# checks compare the same way on SQLite and Postgres.
+award_details = Table(
+    "award_details", metadata,
+    Column("generated_id", String(200), primary_key=True),   # e.g. CONT_AWD_36C24723C0011_3600_-NONE-_-NONE-
+    Column("award_id", String(64)),                          # the PIID
+    Column("naics", String(8), index=True),
+    Column("psc", String(8)),
+    Column("recipient_name", String(255)),
+    Column("recipient_uei", String(32)),
+    Column("potential_end_date", String(10), index=True),
+    Column("detail", JSON),                                  # award_intel.parse_detail(...)
+    Column("origin", String(16)),                            # incumbent | sweep
+    Column("error", Text),
+    Column("fetched_at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("subawards", JSON, nullable=True),                # {status, count, items[]}
+    Column("subawards_error", Text, nullable=True),
+    Column("subawards_fetched_at", DateTime(timezone=True), nullable=True),
+)
+
+# Scope-level USAspending answers shared by many notices (same NAICS + agency +
+# fiscal years): top recipients with SDVOSB/VOSB/small flags, primes that
+# subcontract and their subs, and the per-NAICS recompete sweep. Keyed by scope.
+usaspending_cache = Table(
+    "usaspending_cache", metadata,
+    Column("key", String(255), primary_key=True),
+    Column("kind", String(32), index=True),                  # recipients | subawards | sweep
+    Column("result", JSON),
+    Column("error", Text),
+    Column("requests", Integer, default=0),
     Column("fetched_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
@@ -927,6 +956,10 @@ def ensure_schema() -> None:
         # keeps ensure_schema alone enough on an older database).
         have = set(inspect(conn).get_table_names())
         for t in (outreach_contacts, outreach_messages, outreach_gates):
+            if t.name not in have:
+                t.create(conn)
+        # Award intelligence caches (USAspending): new tables only.
+        for t in (award_details, usaspending_cache):
             if t.name not in have:
                 t.create(conn)
         # Alert dedupe / per-channel retries (additive, nullable; nothing is rewritten).
