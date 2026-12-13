@@ -2,8 +2,8 @@
 
 pd-scanner is the one place every Pardo Digital bot reads and writes about a bid
 (BidSculper, Partner Finder, Bid Writer, Board Keeper, Grok). Don't keep your own
-copy. Read the brief, add short facts, and propose statuses. Only Julio decides: you
-set a status only when he tells you to.
+copy. Read the brief, add short facts, and set or propose statuses. Any bot can move
+a bid; Julio can always change it back.
 
 Base URL: `https://pardo-cloud-lab.taildae460.ts.net/scanner` (or `:8443`).
 Every call sends `Authorization: Bearer <your token>`. Each bot has its own token,
@@ -55,22 +55,24 @@ POST /opportunities/{id}/facts
   page. His answer comes back as the `question.answered` event, and it also appears in
   the brief's `answered_questions`.
 
-## 3. Set a status only when Julio tells you to
+## 3. Set a status (move the bid)
 
-When Julio tells you to mark a bid (in chat, "mark it bid", "no-bid that one"), set
-it and send his words:
+Any bot can move a bid. When Julio tells you to ("mark it bid", "no-bid that one"),
+or when your job calls for it, set it:
 
 ```
 POST /opportunities/{id}/feedback
-{"label": "bid", "julio_said": "mark the Atlanta flooring one bid", "note": "optional"}
+{"label": "bid", "note": "optional: why"}
 ```
 
-(`POST /opportunities/{id}/status {"status": ..., "julio_said": ...}` does the same.)
+(`POST /opportunities/{id}/status {"status": ..., "note": ...}` does the same.)
 Labels: `bid`, `no_bid`, `research`, `interested`, `not_interested`, `won`, `lost`.
-It counts as Julio's answer and is recorded as yours, on his behalf, with his words.
-Without `julio_said` you get 403. **Never fill `julio_said` yourself**: only his
-actual instruction. If he didn't tell you, propose instead:
+It is recorded under your name, counts as Julio's answer, and moves the card in his
+Brief (Bid → Pursuing, Interested → Interested, a rejection → Rejected Notices).
+If Julio gave you the instruction in words, you may add `"julio_said": "<his words>"`;
+it is optional and goes at the front of the note. Always say why in `note`.
 
+When you are not sure, you can still propose instead and let Julio decide:
 
 ```
 POST /opportunities/{id}/status-proposals
@@ -81,14 +83,13 @@ Julio accepts or rejects it on his phone. If he accepts, it becomes the bid's st
 Your newer proposal on the same bid replaces your older pending one.
 
 Bots cannot do these. Each attempt gets a 403:
-- set a status on their own (without `julio_said`);
 - decide a proposal;
 - answer a question;
 - delete anything (any `DELETE` request).
 
 **A no-bid on a resell/supply or IT lead needs award history first.** If the record
 has neither an `award_history` fact, an `awards_check` fact, nor a completed awards
-lookup, the proposal (or the no-bid Julio told you to set) is refused with `422`,
+lookup, the no-bid (or a no-bid proposal) is refused with `422`,
 and the error says what is missing.
 Check who won this kind of work before, and record it. Either:
 - add an `award_history` fact; or

@@ -196,8 +196,8 @@ def test_writes_accept_bearer_or_cookie_with_same_origin(client):
     seed(notice())
     body = {"label": "interested", "note": "looks good"}
     assert client.post("/opportunities/n1/feedback", json=body).status_code == 401
-    # A bot may not set a lead's status (it proposes); Julio's owner token may.
-    assert client.post("/opportunities/n1/feedback", json=body, headers=BOT).status_code == 403
+    # Bots and Julio's owner token may both set a lead's status.
+    assert client.post("/opportunities/n1/feedback", json=body, headers=BOT).status_code == 201
     assert client.post("/opportunities/n1/feedback", json=body, headers=OWNER).status_code == 201
     login(client)
     assert client.post("/opportunities/n1/feedback", json=body).status_code == 403      # no Origin
@@ -206,7 +206,7 @@ def test_writes_accept_bearer_or_cookie_with_same_origin(client):
     assert client.post("/opportunities/n1/feedback", json=body, headers={"Origin": ORIGIN}).status_code == 201
     with engine.connect() as conn:
         authors = [r.author for r in conn.execute(select(feedback).order_by(feedback.c.id))]
-    assert authors == ["julio", "julio"]
+    assert authors == ["grok-test", "julio", "julio"]
 
 
 def test_bots_unaffected(client):

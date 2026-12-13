@@ -285,8 +285,8 @@ edit; it does **not** edit the profile. Apply it by hand in `config/profiles/*.y
 
 ## For the bots
 
-**Shared bid record:** bots read a one-page brief per bid, add short facts, propose
-statuses (only Julio sets them, or a bot he told to) and subscribe to the changes they care about. See
+**Shared bid record:** bots read a one-page brief per bid, add short facts, set
+statuses (any bot can move a bid; it counts as Julio's answer) or propose them and subscribe to the changes they care about. See
 [docs/bots.md](docs/bots.md). Per-bot tokens: `python -m scanner credentials create NAME`.
 
 Auth is `Authorization: Bearer <token>`, with one token per bot set in `.env` under

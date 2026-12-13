@@ -146,13 +146,13 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
 
     @r.post("/opportunities/{notice_id}/status", status_code=201)
     def set_status(notice_id: str, body: StatusIn, tasks: BackgroundTasks, who=Depends(auth)) -> dict:
-        """Set the bid's real status: Julio, or a bot he told to (send his words in julio_said)."""
+        """Set the bid's real status: Julio or any bot (julio_said is optional)."""
         nid = canonical(notice_id)
         try:
             if who.is_owner:
                 rec.set_status(nid, body.status, who.name, body.note)
             else:
-                rec.set_status_for_julio(nid, body.status, who.name, body.julio_said, body.note)
+                rec.set_status_by_bot(nid, body.status, who.name, body.note, julio_said=body.julio_said)
         except Exception as e:
             fail(e)
         tasks.add_task(_deliver)

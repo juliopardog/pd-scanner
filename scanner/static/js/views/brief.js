@@ -71,15 +71,27 @@ function summarySentence(s) {
 }
 
 
-// The briefing is Julio's inbox: only notices he has not answered yet. Every
-// list below counts HIS answers only (mine: true); a bot's Bid is a suggestion
-// that stays in New until he decides. Once he answers, the card moves:
-// Bid/Won → Pursuing, Interested → Interested, a rejection → Rejected Notices.
+// The briefing is Julio's inbox, split in two by the kind of notice:
+//   Revenue: real solicitations that can be awarded and paid (pursuit "bid").
+//   Market research: sources sought, RFIs, presolicitations, special notices and
+//   white-paper calls (pursuit "capture"). No award comes from these.
+// Answers count when they are his, or a bot's (bots move bids freely and are
+// stored on his behalf). Once answered, the card moves:
+// Bid/Won → Pursuing, Interested → Interested, Track → Tracking, a rejection → Rejected.
 const PURSUING_TAB = "Pursuing";
 const INTERESTED_TAB = "Interested";
 const RESEARCH_TAB = "Market Research - Review Later";
+const TRACKING_TAB = "Tracking";
 const REJECTED_TAB = "Rejected Notices";
-const TABS = ["new", "pursuing", "interested", "research", "rejected"];
+const TABS = ["new", "pursuing", "interested", "research", "tracking", "rejected"];
+const REVENUE_NOTE = "Real solicitations: these can be awarded and paid.";
+const RESEARCH_NOTE = "Sources sought, RFIs, presolicitations, special notices and white-paper calls. Nobody gets paid from these; answering one shapes the bid that may come later.";
+
+function sideBanner(kind) {
+  return kind === "revenue"
+    ? html`<div class="side-banner revenue"><span class="side-tag">$ Revenue</span> ${REVENUE_NOTE}</div>`
+    : html`<div class="side-banner research"><span class="side-tag">Market research</span> ${RESEARCH_NOTE}</div>`;
+}
 
 function isPast(iso) { return !!iso && new Date(iso).getTime() < Date.now(); }
 
@@ -120,19 +132,24 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     return Promise.all([
       ctx.refreshSystem(),
       get("/activity"),
+      // Revenue side: real solicitations only.
       get("/opportunities", { mine: true, unanswered: true, bucket: "interested", pursuit: "bid", limit: 50 }),
       get("/opportunities", { mine: true, unanswered: true, bucket: "maybe", pursuit: "bid", limit: 50 }),
-      // Everything he chose to bid on, open or closed, until it is Won or rejected.
-      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["bid", "won"], open_only: false,
-                              sort: "deadline", limit: 200 }),
-      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["interested", "research"], sort: "deadline", limit: 100 }),
+      // Everything chosen to bid on, open or closed, until it is Won or rejected.
+      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["bid", "won"], pursuit: "bid",
+                              open_only: false, sort: "deadline", limit: 200 }),
+      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["interested", "research"], pursuit: "bid",
+                              sort: "deadline", limit: 100 }),
+      // Market research side: not answered yet, then the ones being tracked or answered.
       get("/opportunities", { mine: true, unanswered: true, bucket: ["interested", "maybe"], limit: 50,
                               pursuit: "capture", sort: "deadline" }),
+      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["research", "interested", "bid", "won"],
+                              pursuit: "capture", sort: "deadline", limit: 100 }),
       get("/opportunities", { mine: true, rejected: true, sort: "updated", limit: 30 }),
     ]);
   }
 
-  function draw([sys, act, picks, maybes, pursuing, interested, research, rejected]) {
+  function draw([sys, act, picks, maybes, pursuing, interested, research, tracking, rejected]) {
     sys = sys || {};
     const s = act.summary;
     const sinceTxt = act.since_source === "last_visit"
@@ -174,15 +191,32 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
 
       ${pursuingStrip(pursuing.items)}
 
-      <div class="tabs section" role="tablist" aria-label="Briefing">
-        ${tabBtn("new", "New", newCount)}
-        ${tabBtn("pursuing", PURSUING_TAB, openBids, "tab-hot")}
-        ${tabBtn("interested", INTERESTED_TAB, interested.total)}
-        ${tabBtn("research", RESEARCH_TAB, research.total)}
-        ${tabBtn("rejected", REJECTED_TAB, rejected.total)}
+      <div class="tabs grouped section" role="tablist" aria-label="Briefing">
+        <div class="tab-group revenue" role="presentation">
+          <span class="tab-group-label" aria-hidden="true">$ Revenue · can be awarded</span>
+          <div class="tab-group-row" role="presentation">
+            ${tabBtn("new", "New", newCount)}
+            ${tabBtn("pursuing", PURSUING_TAB, openBids, "tab-hot")}
+            ${tabBtn("interested", INTERESTED_TAB, interested.total)}
+          </div>
+        </div>
+        <div class="tab-group research" role="presentation">
+          <span class="tab-group-label" aria-hidden="true">Market research · no award</span>
+          <div class="tab-group-row" role="presentation">
+            ${tabBtn("research", RESEARCH_TAB, research.total)}
+            ${tabBtn("tracking", TRACKING_TAB, tracking.total)}
+          </div>
+        </div>
+        <div class="tab-group other" role="presentation">
+          <span class="tab-group-label" aria-hidden="true">Passed</span>
+          <div class="tab-group-row" role="presentation">
+            ${tabBtn("rejected", REJECTED_TAB, rejected.total)}
+          </div>
+        </div>
       </div>
 
       <div data-brief-panel="new" ${tab === "new" ? "" : "hidden"}>
+      ${sideBanner("revenue")}
       <div class="grid-2">
         <div>
           <p class="small muted" style="margin-top:0">Only notices you have not answered. Interested, Bid or Reject moves a card to its tab.</p>
@@ -224,14 +258,16 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       </div>
 
       <div data-brief-panel="pursuing" ${tab === "pursuing" ? "" : "hidden"}>
+        ${sideBanner("revenue")}
         <div class="section-head"><h2>${PURSUING_TAB}</h2><a class="small" href="#/pipeline">Pipeline →</a></div>
         <p class="small muted" style="margin-top:0">Every notice you marked Bid. It stays here after the deadline until you mark it Won, or Lost / drop it.</p>
         <div data-answerable>${pursuingTab(pursuing.items)}</div>
       </div>
 
       <div data-brief-panel="interested" ${tab === "interested" ? "" : "hidden"}>
+        ${sideBanner("revenue")}
         <div class="section-head"><h2>${INTERESTED_TAB}</h2></div>
-        <p class="small muted" style="margin-top:0">You marked these Interested or Research. Click Bid when you decide to go, or Reject.</p>
+        <p class="small muted" style="margin-top:0">Real solicitations marked Interested or Research. Click Bid when you decide to go, or Reject.</p>
         <div class="picks" data-answerable>
           ${interested.items.length ? interested.items.map((o) => pickCard(o))
             : empty("Nothing marked Interested.", "Click Interested on a notice in New and it moves here.")}
@@ -239,14 +275,25 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       </div>
 
       <div data-brief-panel="research" ${tab === "research" ? "" : "hidden"}>
+        ${sideBanner("research")}
         <div class="section-head">
           <h2>${RESEARCH_TAB}</h2>
           <a class="small" href="#/opportunities?pursuit=capture">All →</a>
         </div>
-        <p class="small muted" style="margin-top:0">Not a bid yet, and not answered yet. Sources sought, requests for information, presolicitations, special notices, and white-paper calls.</p>
+        <p class="small muted" style="margin-top:0">Not answered yet. Track the ones worth answering or watching for the real solicitation; reject the rest.</p>
         <div class="picks" data-answerable>
           ${research.items.length ? research.items.map((o) => pickCard(o))
             : empty("No market research waiting.", "Sources sought, RFIs, presolicitations, special notices, and white-paper calls land here.")}
+        </div>
+      </div>
+
+      <div data-brief-panel="tracking" ${tab === "tracking" ? "" : "hidden"}>
+        ${sideBanner("research")}
+        <div class="section-head"><h2>Market research · ${TRACKING_TAB}</h2></div>
+        <p class="small muted" style="margin-top:0">Market research you are answering or watching. When the agency posts the real solicitation it shows up under Revenue as a new notice.</p>
+        <div class="picks" data-answerable>
+          ${tracking.items.length ? tracking.items.map((o) => pickCard(o))
+            : empty("No market research tracked.", "Click Track on a notice in Market Research - Review Later and it moves here.")}
         </div>
       </div>
 

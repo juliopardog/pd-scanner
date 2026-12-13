@@ -1219,9 +1219,8 @@ class FeedbackIn(BaseModel):
 @app.post("/opportunities/{notice_id}/feedback", status_code=201)
 def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
                  who: Who = Depends(auth)) -> dict:
-    """Set a bid's real status. Julio, or a bot he told to: the bot sends his words in
-    `julio_said`. Without them a bot gets 403 and proposes instead
-    (POST /opportunities/{id}/status-proposals)."""
+    """Set a bid's real status. Julio or any bot: a bot's label counts as Julio's
+    answer (stored with on_behalf_of = julio). `julio_said` is optional."""
     from . import bidrecord
     from .record_api import _deliver
     pid = _profile_id(body.profile_id)
@@ -1230,8 +1229,8 @@ def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
         bidrecord.set_status(notice_id, body.label, who.name, body.note, profile_id=pid)
     else:
         try:
-            bidrecord.set_status_for_julio(notice_id, body.label, who.name, body.julio_said, body.note,
-                                           profile_id=pid)
+            bidrecord.set_status_by_bot(notice_id, body.label, who.name, body.note, profile_id=pid,
+                                        julio_said=body.julio_said)
         except bidrecord.RecordError as e:
             raise HTTPException(e.status, e.message)
     background.add_task(_deliver)

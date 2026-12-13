@@ -209,19 +209,16 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
 
 
 JULIO = "julio"
-JULIO_SAID_MIN = 3
 
 
-def set_status_for_julio(notice_id: str, label: str, bot: str, julio_said: Optional[str],
-                         note: Optional[str] = None, profile_id: Optional[str] = None) -> None:
-    """A bot marks a status because Julio told it to. Refused without his words.
-    A no-bid on resell/supply or IT still needs award history first."""
+def set_status_by_bot(notice_id: str, label: str, bot: str, note: Optional[str] = None,
+                      profile_id: Optional[str] = None, julio_said: Optional[str] = None) -> None:
+    """A bot moves a bid (Julio's choice: bots work freely, no say-so needed). It is
+    stored under the bot's name with on_behalf_of = julio, so it counts as his answer
+    and the card moves in the Brief. `julio_said` is optional; when sent, his words
+    lead the note. A no-bid on resell/supply or IT still needs award history first."""
     said = (julio_said or "").strip()
-    if len(said) < JULIO_SAID_MIN:
-        raise RecordError(403, "Bots set a status only when Julio tells them to. Send what he said in "
-                               '"julio_said" (e.g. {"status": "bid", "julio_said": "mark it bid"}); '
-                               "otherwise propose it: POST /opportunities/{id}/status-proposals (docs/bots.md)")
-    full = f'Julio said: "{_clip(said, 500)}"' + (f" | {note}" if note else "")
+    full = (f'Julio said: "{_clip(said, 500)}"' + (f" | {note}" if note else "")) if said else note
     with engine.begin() as c:
         _require_notice(c, notice_id)
         if label == "no_bid":

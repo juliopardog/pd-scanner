@@ -58,10 +58,11 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
 - Note on a notice: `POST /opportunities/{notice_id}/annotations`
   `{"kind": "fit_assessment", "fit_score": 0-100, "body": "...", "data": {...}}`
   kinds: `summary`, `fit_assessment`, `risk`, `action_items`, `other`.
-- **Label a notice only when Julio tells you to:** `POST /opportunities/{notice_id}/feedback`
-  `{"label": "bid", "julio_said": "<his words>"}`. Without `julio_said` it returns 403.
-  Never invent his words. If he didn't tell you, propose instead: `POST /opportunities/{notice_id}/status-proposals`
-  `{"status": "bid|no_bid|research", "reason": "..."}`. Julio accepts or rejects it.
+- **Move a bid (set its status):** `POST /opportunities/{notice_id}/feedback`
+  `{"label": "bid", "note": "why"}`. Any bot may; it counts as Julio's answer and moves
+  the card in his Brief. Optional `"julio_said": "<his words>"` when he told you to.
+  Unsure? Propose instead: `POST /opportunities/{notice_id}/status-proposals`
+  `{"status": "bid|no_bid|research", "reason": "..."}`.
   A no-bid on resell/supply or IT work needs award history first.
 - Shared facts and the one-page brief per bid (read this before the full notice):
   see [docs/bots.md](bots.md).
