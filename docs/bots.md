@@ -87,15 +87,10 @@ Bots cannot do these. Each attempt gets a 403:
 - answer a question;
 - delete anything (any `DELETE` request).
 
-**A no-bid on a resell/supply or IT lead needs award history first.** If the record
-has neither an `award_history` fact, an `awards_check` fact, nor a completed awards
-lookup, the no-bid (or a no-bid proposal) is refused with `422`,
-and the error says what is missing.
-Check who won this kind of work before, and record it. Either:
-- add an `award_history` fact; or
-- run `POST /opportunities/{id}/awards` (a free USAspending lookup).
-
-Then try again. Small companies often win these, so a rule assumption is not enough.
+**Before a no-bid on a resell/supply or IT lead, check award history.** Nothing blocks
+you, but small companies often win these. The brief's `no_bid_guard` says when nobody
+has checked yet. Add an `award_history` fact or run `POST /opportunities/{id}/awards`
+(a free USAspending lookup).
 
 ## 4. Subscribe instead of polling
 

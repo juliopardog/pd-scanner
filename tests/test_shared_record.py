@@ -130,21 +130,16 @@ def test_rejected_proposal_sets_nothing(client):
     assert client.patch(f"/status-proposals/{pid}", headers=OWNER, json={"decision": "reject"}).status_code == 409
 
 
-# ---------------------------------------------------- award-history guard ---
+# ---------------------------------------------------- award-history hint ---
 
 @pytest.mark.parametrize("kw", [IT, RESELL], ids=["it", "resell"])
-def test_no_bid_on_it_or_resell_needs_award_history(client, kw):
+def test_no_bid_on_it_or_resell_is_not_blocked_but_flagged(client, kw):
     seed(notice("g1", **kw))
     body = {"status": "no_bid", "reason": "Rule says brand-name resell needs a reseller agreement."}
-    r = client.post("/opportunities/g1/status-proposals", headers=BOT, json=body)
-    assert r.status_code == 422
-    msg = r.json()["detail"]
-    assert "award_history" in msg and "Missing" in msg and "/opportunities/g1/facts" in msg
     brief = client.get("/opportunities/g1/brief", headers=BOT).json()
     assert brief["no_bid_guard"]["applies"] and brief["no_bid_guard"]["award_evidence"] is None
-    client.post("/opportunities/g1/facts", headers=BOT, json={
-        "kind": "award_history", "summary": "3 prior awards, all to small resellers, $18K-$40K."})
     assert client.post("/opportunities/g1/status-proposals", headers=BOT, json=body).status_code == 201
+    assert client.post("/opportunities/g1/feedback", headers=BOT, json={"label": "no_bid"}).status_code == 201
 
 
 def test_recorded_awards_lookup_also_satisfies_the_guard(client):
@@ -314,15 +309,3 @@ def test_bot_sets_status_without_julio_said(client):
     assert {o["notice_id"] for o in pursuing["items"]} == {"n1"}
     st = client.get("/opportunities/n1/brief", headers=BOT).json()["status"]
     assert st["status"] == "bid" and st["by"] == "grok-test"
-
-
-def test_bot_no_bid_on_it_still_needs_award_history(client):
-    seed(notice("g1", **IT))
-    body = {"label": "no_bid"}
-    r = client.post("/opportunities/g1/feedback", headers=BOT, json=body)
-    assert r.status_code == 422 and "award_history" in r.json()["detail"]
-    client.post("/opportunities/g1/facts", headers=BOT,
-                json={"kind": "award_history", "summary": "Last 3 awards went to the OEM's partners."})
-    assert client.post("/opportunities/g1/feedback", headers=BOT, json=body).status_code == 201
-    assert client.post("/opportunities/g1/feedback", headers=BOT,
-                       json={"label": "bid"}).status_code == 201

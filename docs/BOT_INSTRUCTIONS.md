@@ -63,7 +63,7 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
   the card in his Brief. Optional `"julio_said": "<his words>"` when he told you to.
   Unsure? Propose instead: `POST /opportunities/{notice_id}/status-proposals`
   `{"status": "bid|no_bid|research", "reason": "..."}`.
-  A no-bid on resell/supply or IT work needs award history first.
+  Before a no-bid on resell/supply or IT work, check award history (not enforced).
 - Shared facts and the one-page brief per bid (read this before the full notice):
   see [docs/bots.md](bots.md).
 - Propose a rule change: `POST /profiles/pardo-digital/proposals`

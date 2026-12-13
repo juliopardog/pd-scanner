@@ -4,8 +4,8 @@ the full history (docs/bots.md).
 
 Rules enforced here, not in the bots:
 - a fact is never edited; a newer fact supersedes it and both are kept;
-- a lead's real status is Julio's feedback label; bots only propose;
-- a bot's no-bid on a resell/supply or IT lead needs award history first.
+- a lead's real status is a feedback label; Julio or any bot may set it;
+- a resell/supply or IT lead with no award history is flagged in the brief (a hint, not a block).
 """
 from __future__ import annotations
 
@@ -216,28 +216,16 @@ def set_status_by_bot(notice_id: str, label: str, bot: str, note: Optional[str] 
     """A bot moves a bid (Julio's choice: bots work freely, no say-so needed). It is
     stored under the bot's name with on_behalf_of = julio, so it counts as his answer
     and the card moves in the Brief. `julio_said` is optional; when sent, his words
-    lead the note. A no-bid on resell/supply or IT still needs award history first."""
+    lead the note. Nothing blocks it (no award-history gate either)."""
     said = (julio_said or "").strip()
     full = (f'Julio said: "{_clip(said, 500)}"' + (f" | {note}" if note else "")) if said else note
     with engine.begin() as c:
         _require_notice(c, notice_id)
-        if label == "no_bid":
-            why = needs_award_history(c, notice_id)
-            if why and not award_evidence(c, notice_id):
-                raise RecordError(422, _guard_message(notice_id, why))
         set_status(notice_id, label, bot, full, conn=c, profile_id=profile_id, on_behalf_of=JULIO)
 
 
-def _guard_message(notice_id: str, why: str) -> str:
-    return (f"No-bid refused: this is a resell/supply or IT lead ({why}), and nobody has checked "
-            "who won this kind of work before. Missing: an award_history fact (or an awards check). "
-            f"Add one with POST /opportunities/{notice_id}/facts "
-            '{"kind": "award_history", "summary": "who won similar awards, their size, amounts"}, '
-            f"or run the lookup with POST /opportunities/{notice_id}/awards, then try again.")
-
-
 def needs_award_history(conn, notice_id: str) -> Optional[str]:
-    """Why a no-bid here needs award history first (resell/supply or IT), else None."""
+    """Why award history matters before a no-bid here (resell/supply or IT), else None. Informational only."""
     pid = _profile_id()
     sc = conn.execute(select(scores.c.track, scores.c.lane)
                       .where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
@@ -276,10 +264,6 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
 
     def run(c) -> dict:
         _require_notice(c, notice_id)
-        if status == "no_bid":
-            why = needs_award_history(c, notice_id)
-            if why and not award_evidence(c, notice_id):
-                raise RecordError(422, _guard_message(notice_id, why))
         now = utcnow()
         # A bot's newer proposal replaces its own older pending one.
         c.execute(update(status_proposals).where(
@@ -502,7 +486,7 @@ def brief_text(b: dict) -> str:
         lines.append(f"assessment ({a['by']}, fit {a['fit']}): {a['text']}")
     g = b.get("no_bid_guard") or {}
     if g.get("applies") and not g.get("award_evidence"):
-        lines.append(f"NOTE: no-bid needs award history first ({g['why']}).")
+        lines.append(f"NOTE: nobody has checked award history yet ({g['why']}); small companies often win these.")
     return "\n".join(lines) + "\n"
 
 
