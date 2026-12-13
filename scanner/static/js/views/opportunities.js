@@ -97,7 +97,7 @@ export async function render(el, { params, ctx, isCurrent }) {
     <div class="page-head"><div><div class="label primary">02 / Opportunities</div><h1>Opportunities</h1></div>
       <div class="muted small" id="total"></div></div>
     <div class="tabs" role="tablist" id="pursuit-tabs" aria-label="Bids or market research">
-      <button type="button" role="tab" data-view="bid" aria-selected="${f.view === "bid"}">Bids</button>
+      <button type="button" role="tab" data-view="bid" aria-selected="${f.view === "bid"}">$ Revenue · Bids</button>
       <button type="button" role="tab" data-view="capture" aria-selected="${f.view === "capture"}">${RESEARCH_TAB} <span class="tabular" id="research-count"></span></button>
       <button type="button" role="tab" data-view="rejected" aria-selected="${f.view === "rejected"}">${REJECTED_TAB} <span class="tabular" id="rejected-count"></span></button>
     </div>

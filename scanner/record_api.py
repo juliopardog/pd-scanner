@@ -43,14 +43,8 @@ class DecisionIn(BaseModel):
 class StatusIn(BaseModel):
     status: Literal["bid", "no_bid", "research", "interested", "not_interested", "won", "lost", "not_useful"]
     note: Optional[str] = Field(default=None, max_length=4000)
-    approval: Optional[str] = Field(default=None, max_length=200)       # bots: Julio's one-time code
-    julio_said: Optional[str] = Field(default=None, max_length=1000)   # bots: what Julio told you (context)
-
-
-class ApprovalIn(BaseModel):
-    label: Literal["bid", "no_bid", "research", "interested", "not_interested", "won", "lost", "not_useful"]
-    ttl_minutes: Optional[int] = Field(default=None, ge=1, le=24 * 60,
-                                       description="default SCANNER_APPROVAL_TTL_MINUTES (60)")
+    approval: Optional[str] = Field(default=None, max_length=200)       # ignored (old approval codes are gone)
+    julio_said: Optional[str] = Field(default=None, max_length=1000)   # optional: what Julio told you
 
 
 class SubscriptionIn(BaseModel):
@@ -158,40 +152,18 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
 
     @r.post("/opportunities/{notice_id}/status", status_code=201)
     def set_status(notice_id: str, body: StatusIn, tasks: BackgroundTasks, who=Depends(auth)) -> dict:
-        """Set the bid's real status: Julio, or a bot with his one-time approval code
-        for this notice and status (`approval`)."""
+        """Set the bid's real status: Julio or any bot (julio_said is optional)."""
         nid = canonical(notice_id)
         out = {"ok": True, "notice_id": nid, "status": body.status}
         try:
             if who.is_owner:
                 rec.set_status(nid, body.status, who.name, body.note)
             else:
-                out |= rec.set_status_for_julio(nid, body.status, who.name, body.approval, body.julio_said,
-                                                body.note)
+                rec.set_status_by_bot(nid, body.status, who.name, body.note, julio_said=body.julio_said)
         except Exception as e:
             fail(e)
         tasks.add_task(_deliver)
         return out
-
-    @r.post("/opportunities/{notice_id}/status-approvals", status_code=201)
-    def mint_approval(notice_id: str, body: ApprovalIn, who=Depends(owner)) -> dict:
-        """Julio only: a one-time code that lets a bot set exactly this status on
-        exactly this notice, until it expires. Give the `code` to the bot."""
-        from . import approvals
-        try:
-            row = approvals.mint(canonical(notice_id), body.label, who.name, body.ttl_minutes)
-        except Exception as e:
-            fail(e)
-        row["how"] = ("Give this code to the bot. It works once, for this lead and status only, "
-                      f"until {row['expires_at']}.")
-        return row
-
-    @r.get("/opportunities/{notice_id}/status-approvals")
-    def list_approvals(notice_id: str, who=Depends(owner)) -> dict:
-        """Julio only: codes minted for this notice and who used them (codes not shown)."""
-        from . import approvals
-        nid = canonical(notice_id)
-        return {"notice_id": nid, "items": approvals.list_for(nid)}
 
     @r.get("/needs-julio")
     def needs_julio(who=Depends(auth)) -> dict:

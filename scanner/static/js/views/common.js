@@ -5,6 +5,14 @@ import {
   REJECT_REASONS, scoreRing, setAsideBadge, toast, topReasons, trackName,
 } from "../ui.js";
 
+/** Revenue (a real solicitation) or market research (no award comes from it). */
+export const isResearch = (o) => o.pursuit === "capture";
+export function sideBadge(o) {
+  return isResearch(o)
+    ? html`<span class="badge side research" title="Market research: sources sought, RFI, presolicitation, special notice or white-paper call. No award comes from this notice.">Market research</span>`
+    : html`<span class="badge side revenue" title="A real solicitation: it can be awarded and paid.">$ Revenue</span>`;
+}
+
 export function pickCard(o, { actions = true, pursuing = false } = {}) {
   const tag = bidCallTag(o.fit_bid_emoji, o.fit_bid_label);
   const score = `fit ${o.fit_score != null ? Math.round(o.fit_score) : "—"}`;
@@ -12,12 +20,13 @@ export function pickCard(o, { actions = true, pursuing = false } = {}) {
   const fitText = o.fit_body && o.fit_body.length > 240 ? o.fit_body.slice(0, 240) + "…" : (o.fit_body || "");
   const fit = o.fit_body ? html`<div class="fit"><div class="label">${head}</div>${fitText}</div>` : "";
   return html`
-  <article class="card pick" data-notice="${o.notice_id}">
+  <article class="card pick ${isResearch(o) ? "is-research" : "is-revenue"}" data-notice="${o.notice_id}">
     ${scoreRing(o.score, { bucket: o.bucket })}
     <div>
       <a class="title" href="#/opp/${encodeURIComponent(o.notice_id)}">${o.title}</a>
       <div class="agency">${agency(o)}</div>
       <div class="meta">
+        ${sideBadge(o)}
         ${setAsideBadge(o.set_aside_code)}
         <span class="badge track">${trackName(o.track)}</span>
         <span class="badge">${place(o)}</span>
@@ -26,7 +35,7 @@ export function pickCard(o, { actions = true, pursuing = false } = {}) {
       </div>
       ${reasonList(topReasons(o.reasons, 3))}
       ${fit}
-      ${actions ? (pursuing ? pursuingActions(o) : quickActions(o)) : ""}
+      ${actions ? (pursuing ? pursuingActions(o) : isResearch(o) ? researchActions(o) : quickActions(o)) : ""}
     </div>
   </article>`;
 }
@@ -49,13 +58,17 @@ export function pursuingActions(o) {
   </form>`;
 }
 
-export function quickActions(o) {
+/** Market research: track it (answer it or watch for the solicitation), or reject it. */
+export function researchActions(o) {
   return html`<div class="actions" role="group" aria-label="Decision">
-    <button class="btn sm" data-quick="interested" data-id="${o.notice_id}">Interested</button>
-    <button class="btn sm primary" data-quick="bid" data-id="${o.notice_id}">Bid</button>
+    ${o.label === "research" ? "" : html`<button class="btn sm primary" data-quick="research" data-id="${o.notice_id}">Track</button>`}
     <button class="btn sm ghost" type="button" data-reject="${o.notice_id}">Reject</button>
   </div>
-  <form class="reject-box" hidden data-reject-form="${o.notice_id}">
+  ${rejectForm(o)}`;
+}
+
+function rejectForm(o) {
+  return html`<form class="reject-box" hidden data-reject-form="${o.notice_id}">
     <label class="label" for="rej-${o.notice_id}">Reason</label>
     <select class="input" id="rej-${o.notice_id}" name="reason">
       ${REJECT_REASONS.map(([k, t]) => html`<option value="${k}">${t}</option>`)}
@@ -64,6 +77,15 @@ export function quickActions(o) {
     <textarea class="input" id="rej-note-${o.notice_id}" name="note" maxlength="4000" placeholder="What should we remember about this pass?"></textarea>
     <button class="btn sm" type="submit">Save rejection</button>
   </form>`;
+}
+
+export function quickActions(o) {
+  return html`<div class="actions" role="group" aria-label="Decision">
+    <button class="btn sm" data-quick="interested" data-id="${o.notice_id}">Interested</button>
+    <button class="btn sm primary" data-quick="bid" data-id="${o.notice_id}">Bid</button>
+    <button class="btn sm ghost" type="button" data-reject="${o.notice_id}">Reject</button>
+  </div>
+  ${rejectForm(o)}`;
 }
 
 /** Wire up [data-quick] buttons inside `el`. */

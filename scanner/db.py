@@ -738,10 +738,8 @@ bot_deliveries = Table(
     UniqueConstraint("event_id", "subscription_id", name="uq_delivery"),
 )
 
-# Julio's one-time approval codes (scanner/approvals.py): a bot may set a status
-# only with one, for exactly this notice and label, before it expires, once.
-# Rows are never deleted: used ones are the audit trail (feedback_id links the
-# status they set).
+# Retired: Julio's one-time approval codes (removed in PR #25; bots now set
+# statuses freely). Kept so old rows stay as history; nothing writes here now.
 status_approvals = Table(
     "status_approvals", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
@@ -757,7 +755,7 @@ status_approvals = Table(
 )
 
 # Server-made secrets that must survive a restart when no env var is set
-# (e.g. the approval-code key without SCANNER_APPROVAL_SECRET / SESSION_SECRET).
+# (it held the retired approval-code key).
 server_secrets = Table(
     "server_secrets", metadata,
     Column("name", String(64), primary_key=True),

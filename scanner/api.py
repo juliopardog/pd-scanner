@@ -878,8 +878,8 @@ def command_center(profile: Optional[str] = None,
     """One strictly read-only call for a command-center page (bots or Julio):
 
     - `needs_julio`: pending status proposals and open questions (GET /needs-julio);
-    - `active_bids`: open leads Julio marked bid (his own answer or a bot's with his
-      approval code), soonest deadline first (the dashboard's Pursuing list, open only);
+    - `active_bids`: open leads Julio marked bid (his own answer or any bot's,
+      which counts as his), soonest deadline first (the dashboard's Pursuing list, open only);
     - `research`: newest award_history / awards_check / competitor / partner facts and
       the newest USAspending award lookups.
 
@@ -1269,18 +1269,15 @@ class FeedbackIn(BaseModel):
     profile_id: Optional[str] = None
     label: Literal["interested", "not_interested", "bid", "no_bid", "won", "lost", "not_useful", "research"]
     note: Optional[str] = Field(default=None, max_length=4000)
-    # Bots only: Julio's one-time approval code for this notice and label
-    # (POST /opportunities/{id}/status-approvals), and his words as context.
-    approval: Optional[str] = Field(default=None, max_length=200)
+    approval: Optional[str] = Field(default=None, max_length=200)   # ignored (old approval codes are gone)
     julio_said: Optional[str] = Field(default=None, max_length=1000)
 
 
 @app.post("/opportunities/{notice_id}/feedback", status_code=201)
 def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
                  who: Who = Depends(auth)) -> dict:
-    """Set a bid's real status. Julio, or a bot he told to: the bot sends Julio's
-    one-time approval code in `approval`. Without a valid one a bot gets 403 and
-    proposes instead (POST /opportunities/{id}/status-proposals)."""
+    """Set a bid's real status. Julio or any bot: a bot's label counts as Julio's
+    answer (stored with on_behalf_of = julio). `julio_said` is optional."""
     from . import bidrecord
     from .record_api import _deliver
     pid = _profile_id(body.profile_id)
@@ -1290,8 +1287,8 @@ def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
         bidrecord.set_status(notice_id, body.label, who.name, body.note, profile_id=pid)
     else:
         try:
-            out |= bidrecord.set_status_for_julio(notice_id, body.label, who.name, body.approval,
-                                                  body.julio_said, body.note, profile_id=pid)
+            bidrecord.set_status_by_bot(notice_id, body.label, who.name, body.note, profile_id=pid,
+                                        julio_said=body.julio_said)
         except bidrecord.RecordError as e:
             raise HTTPException(e.status, e.message)
     background.add_task(_deliver)

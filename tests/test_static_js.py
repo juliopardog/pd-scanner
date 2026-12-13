@@ -55,3 +55,15 @@ def test_no_duplicate_top_level_declarations():
         if d:
             dupes[str(f.relative_to(JS))] = d
     assert not dupes, f"duplicate top-level declarations: {dupes}"
+
+
+def test_brief_splits_revenue_from_market_research():
+    """Revenue (real solicitations) and market research (no award) are two groups,
+    and each card says which side it is on."""
+    brief = (JS / "views/brief.js").read_text(encoding="utf-8")
+    assert 'class="tab-group revenue"' in brief and 'class="tab-group research"' in brief
+    assert '"tracking"' in brief and 'labels: ["research", "interested", "bid", "won"]' in brief
+    # Pursuing and Interested are revenue only.
+    assert 'labels: ["bid", "won"], pursuit: "bid"' in brief
+    common = (JS / "views/common.js").read_text(encoding="utf-8")
+    assert "researchActions" in common and "is-research" in common and "$ Revenue" in common

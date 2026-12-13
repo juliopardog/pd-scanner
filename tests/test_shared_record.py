@@ -17,7 +17,6 @@ from scanner.db import (
     api_credentials, award_lookups, bid_briefs, bid_facts, engine, feedback, init_db, metadata, opportunities, scores,
     status_proposals,
 )
-from scanner.db import status_approvals as status_approvals_t
 
 ORIGIN = "https://testserver"
 BOT = {"Authorization": f"Bearer {BOT_TOKEN}"}          # env token "grok-test", role bot
@@ -91,15 +90,10 @@ def test_credentials_have_roles_and_are_stored_hashed(client):
 
 # ------------------------------------------------------------ status lock ---
 
-def test_bots_cannot_set_status_or_delete(client):
+def test_bots_cannot_delete(client):
     seed(notice("n1"))
-    r = client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "no_bid"})
-    assert r.status_code == 403 and "status-proposals" in r.json()["detail"]
-    assert client.post("/opportunities/n1/status", headers=BOT, json={"status": "bid"}).status_code == 403
     r = client.delete("/opportunities/n1/deadlines/DUE", headers=BOT)
     assert r.status_code == 403 and "cannot delete" in r.json()["detail"]
-    with engine.connect() as conn:
-        assert conn.execute(select(feedback)).all() == []
     assert client.post("/opportunities/n1/status", headers=OWNER, json={"status": "research"}).status_code == 201
     with engine.connect() as conn:
         assert conn.execute(select(feedback.c.label, feedback.c.author)).one() == ("research", "julio")
@@ -137,21 +131,16 @@ def test_rejected_proposal_sets_nothing(client):
     assert client.patch(f"/status-proposals/{pid}", headers=OWNER, json={"decision": "reject"}).status_code == 409
 
 
-# ---------------------------------------------------- award-history guard ---
+# ---------------------------------------------------- award-history hint ---
 
 @pytest.mark.parametrize("kw", [IT, RESELL], ids=["it", "resell"])
-def test_no_bid_on_it_or_resell_needs_award_history(client, kw):
+def test_no_bid_on_it_or_resell_is_not_blocked_but_flagged(client, kw):
     seed(notice("g1", **kw))
     body = {"status": "no_bid", "reason": "Rule says brand-name resell needs a reseller agreement."}
-    r = client.post("/opportunities/g1/status-proposals", headers=BOT, json=body)
-    assert r.status_code == 422
-    msg = r.json()["detail"]
-    assert "award_history" in msg and "Missing" in msg and "/opportunities/g1/facts" in msg
     brief = client.get("/opportunities/g1/brief", headers=BOT).json()
     assert brief["no_bid_guard"]["applies"] and brief["no_bid_guard"]["award_evidence"] is None
-    client.post("/opportunities/g1/facts", headers=BOT, json={
-        "kind": "award_history", "summary": "3 prior awards, all to small resellers, $18K-$40K."})
     assert client.post("/opportunities/g1/status-proposals", headers=BOT, json=body).status_code == 201
+    assert client.post("/opportunities/g1/feedback", headers=BOT, json={"label": "no_bid"}).status_code == 201
 
 
 def test_recorded_awards_lookup_also_satisfies_the_guard(client):
@@ -294,185 +283,33 @@ def test_init_db_adds_the_new_tables_to_an_existing_database():
         assert set(new) <= set(inspect(conn).get_table_names())
 
 
-# ------------------------------------------------- bots on Julio's say-so ---
+# ------------------------------------------------------ bots move bids freely ---
 
-def approval(client, nid, label, headers=OWNER, **kw):
-    return client.post(f"/opportunities/{nid}/status-approvals", headers=headers, json={"label": label, **kw})
-
-
-def code(client, nid, label, **kw):
-    r = approval(client, nid, label, **kw)
-    assert r.status_code == 201, r.text
-    return r.json()["code"]
-
-
-def lead_rows():
-    """Everything a status change could touch on a lead, to show nothing is removed."""
+def test_bot_sets_status_without_julio_said(client):
+    seed(notice("n1"), notice("n2"), notice("n3"))
+    assert client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "bid"}).status_code == 201
+    r = client.post("/opportunities/n2/status", headers=BOT, json={"status": "no_bid", "note": "300 mi"})
+    assert r.status_code == 201
+    # julio_said still works when a bot has his words: they lead the note.
+    r = client.post("/opportunities/n3/feedback", headers=BOT,
+                    json={"label": "interested", "julio_said": "keep an eye on n3"})
+    assert r.status_code == 201
     with engine.connect() as conn:
-        return {t.name: conn.execute(select(func.count()).select_from(t)).scalar()
-                for t in (opportunities, scores, bid_facts, status_proposals)}
-
-
-def test_bot_sets_status_only_with_julios_approval_code(client):
-    seed(notice("n1"), notice("n2"))
-    # Julio's words alone no longer set anything (old unverified path).
-    for body in ({}, {"julio_said": "mark the Atlanta flooring one bid"}, {"approval": "  "}):
-        r = client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "bid", **body})
-        assert r.status_code == 403 and "approval" in r.json()["detail"]
-        assert client.post("/opportunities/n1/status", headers=BOT,
-                           json={"status": "bid", **body}).status_code == 403
-    with engine.connect() as conn:
-        assert conn.execute(select(feedback)).all() == []
-    c1 = code(client, "n1", "bid")
-    assert c1.startswith("pda1.") and len(c1) < 100
-    r = client.post("/opportunities/n1/feedback", headers=BOT,
-                    json={"label": "bid", "approval": c1, "julio_said": "mark the Atlanta flooring one bid"})
-    assert r.status_code == 201 and r.json()["approved_by"] == "julio"
-    r = client.post("/opportunities/n2/status", headers=BOT,
-                    json={"status": "no_bid", "approval": code(client, "n2", "no_bid"), "note": "300 mi"})
-    assert r.status_code == 201 and r.json()["status"] == "no_bid"
-    with engine.connect() as conn:
-        rows = conn.execute(select(feedback.c.id, feedback.c.notice_id, feedback.c.label, feedback.c.author,
+        rows = conn.execute(select(feedback.c.notice_id, feedback.c.label, feedback.c.author,
                                    feedback.c.on_behalf_of, feedback.c.note).order_by(feedback.c.id)).all()
-        used = conn.execute(select(status_approvals_t).order_by(status_approvals_t.c.id)).all()
     assert [(r.notice_id, r.label, r.author, r.on_behalf_of) for r in rows] == \
-        [("n1", "bid", "grok-test", "julio"), ("n2", "no_bid", "grok-test", "julio")]
-    assert rows[0].note == f'Approved by julio (approval #{used[0].id}) | Julio said: "mark the Atlanta flooring one bid"'
-    assert rows[1].note == f"Approved by julio (approval #{used[1].id}) | 300 mi"
-    # Traceable: each code records who used it and the status row it made.
-    assert [(u.used_by, u.feedback_id) for u in used] == [("grok-test", rows[0].id), ("grok-test", rows[1].id)]
+        [("n1", "bid", "grok-test", "julio"), ("n2", "no_bid", "grok-test", "julio"),
+         ("n3", "interested", "grok-test", "julio")]
+    assert rows[0].note is None and rows[1].note == "300 mi"
+    assert rows[2].note == 'Julio said: "keep an eye on n3"'
     # It counts as Julio's answer: off the New inbox, onto Pursuing, and the brief's status.
     new = client.get("/opportunities", headers=OWNER, params={"mine": "true", "unanswered": "true"}).json()
-    assert not {o["notice_id"] for o in new["items"]} & {"n1", "n2"}
+    assert not {o["notice_id"] for o in new["items"]} & {"n1", "n2", "n3"}
     pursuing = client.get("/opportunities", headers=OWNER,
                           params={"mine": "true", "labels": ["bid"], "open_only": "false"}).json()
     assert {o["notice_id"] for o in pursuing["items"]} == {"n1"}
     st = client.get("/opportunities/n1/brief", headers=BOT).json()["status"]
-    assert st["status"] == "bid" and st["by"] == "grok-test" and "Approved by julio" in st["note"]
-    listed = client.get("/opportunities/n1/status-approvals", headers=OWNER).json()["items"]
-    assert listed[0]["used_by"] == "grok-test" and "code" not in listed[0] and "nonce" not in listed[0]
-    assert client.get("/opportunities/n1/status-approvals", headers=BOT).status_code == 403
-
-
-def test_only_julio_can_mint_an_approval_code(client):
-    seed(notice("n1"))
-    for h in (BOT, bot("bidsculper")):
-        r = approval(client, "n1", "bid", headers=h)
-        assert r.status_code == 403
-    assert approval(client, "n1", "bid", headers=bot_owner()).status_code == 201     # an owner token
-    with TestClient(api_mod.app, base_url=ORIGIN) as human:                             # his dashboard login
-        assert human.post("/auth/login", json={"password": TEST_PASSWORD},
-                          headers={"Origin": ORIGIN}).status_code == 200
-        r = human.post("/opportunities/n1/status-approvals", json={"label": "research"}, headers={"Origin": ORIGIN})
-        assert r.status_code == 201 and r.json()["minted_by"] == "julio" and r.json()["label"] == "research"
-    assert approval(client, "nope", "bid").status_code == 404
-    assert approval(client, "n1", "delete").status_code == 422
-    assert approval(client, "n1", "bid", ttl_minutes=0).status_code == 422
-    r = approval(client, "n1", "bid")
-    exp = datetime.fromisoformat(r.json()["expires_at"])
-    assert timedelta(minutes=59) < exp - datetime.now(timezone.utc) <= timedelta(minutes=60)
-
-
-def bot_owner():
-    return {"Authorization": f"Bearer {credentials.create('julio-phone', role='owner')}"}
-
-
-def _send(client, nid, label, c):
-    return client.post(f"/opportunities/{nid}/feedback", headers=BOT, json={"label": label, "approval": c})
-
-
-def test_approval_code_must_match_the_lead_and_label(client):
-    seed(notice("n1"), notice("n2"))
-    c = code(client, "n1", "bid")
-    r = _send(client, "n2", "bid", c)                       # another lead
-    assert r.status_code == 403 and "'bid' on n1" in r.json()["detail"]
-    r = _send(client, "n1", "no_bid", c)                    # another status
-    assert r.status_code == 403 and "'bid' on n1, not 'no_bid'" in r.json()["detail"]
-    assert _send(client, "n1", "bid", c).status_code == 201     # still unused, so it works here
-
-
-def test_tampered_forged_or_garbled_codes_are_refused(client):
-    seed(notice("n1"))
-    c = code(client, "n1", "bid")
-    pre, exp, nonce, sig = c.split(".")
-    flip = sig[:-2] + ("A" if sig[-2] != "A" else "B") + sig[-1]
-    later = str(int(exp) + 86400)
-    for bad in (f"{pre}.{exp}.{nonce}.{flip}",                       # signature changed
-                f"{pre}.{later}.{nonce}.{sig}",                      # expiry pushed out
-                f"{pre}.{exp}.{nonce}x.{sig}",                       # nonce changed
-                "pda1.9999999999.madeup.c2lnbmF0dXJl",               # invented by a bot
-                "julio said bid", "pda1.x.y.z", c + ".extra"):
-        r = _send(client, "n1", "bid", bad)
-        assert r.status_code == 403, bad
-    with engine.connect() as conn:
-        assert conn.execute(select(feedback)).all() == []
-    assert _send(client, "n1", "bid", c).status_code == 201
-
-
-def test_expired_code_is_refused(client, monkeypatch):
-    seed(notice("n1"))
-    from scanner import approvals
-    row = approvals.mint("n1", "bid", "julio", ttl_minutes=30, now=datetime.now(timezone.utc) - timedelta(minutes=31))
-    r = _send(client, "n1", "bid", row["code"])
-    assert r.status_code == 403 and "expired" in r.json()["detail"]
-    fresh = approvals.mint("n1", "bid", "julio", ttl_minutes=30, now=datetime.now(timezone.utc) - timedelta(minutes=29))
-    assert _send(client, "n1", "bid", fresh["code"]).status_code == 201
-
-
-def test_a_code_works_once(client):
-    seed(notice("n1"))
-    c = code(client, "n1", "bid")
-    assert _send(client, "n1", "bid", c).status_code == 201
-    r = _send(client, "n1", "bid", c)
-    assert r.status_code == 409 and "already used" in r.json()["detail"]
-    r = client.post("/opportunities/n1/status", headers=bot("bid-writer"), json={"status": "bid", "approval": c})
-    assert r.status_code == 409                                   # nor by another bot
-    with engine.connect() as conn:
-        assert len(conn.execute(select(feedback)).all()) == 1
-
-
-def test_approval_codes_never_remove_or_archive_leads(client):
-    seed(notice("n1"), notice("n2"))
-    client.post("/opportunities/n1/facts", headers=BOT, json={"kind": "scope", "summary": "LVT, two floors."})
-    client.post("/opportunities/n1/status-proposals", headers=BOT,
-                json={"status": "no_bid", "reason": "Site visit already passed last week."})
-    before = lead_rows()
-    with engine.connect() as conn:
-        opps_before = conn.execute(select(opportunities.c.notice_id, opportunities.c.active)).all()
-    for label in ("not_interested", "no_bid", "lost", "not_useful"):
-        assert _send(client, "n1", label, code(client, "n1", label)).status_code == 201
-    _send(client, "n1", "bid", "forged.code")
-    assert lead_rows() == before
-    with engine.connect() as conn:
-        assert conn.execute(select(opportunities.c.notice_id, opportunities.c.active)).all() == opps_before
-        assert conn.execute(select(func.count()).select_from(feedback)).scalar() == 4   # only added
-
-
-def test_approval_secret_falls_back_to_a_stored_random_key(monkeypatch):
-    from scanner import approvals
-    from scanner.config import settings
-    monkeypatch.setattr(settings, "approval_secret", "explicit")
-    assert approvals.secret() == b"explicit"
-    monkeypatch.setattr(settings, "approval_secret", "")
-    derived = approvals.secret()
-    assert derived not in (b"", settings.session_secret.encode())      # derived, domain-separated
-    monkeypatch.setattr(settings, "session_secret", "")
-    first = approvals.secret()
-    assert first == approvals.secret() and first != derived and len(first) >= 48   # made once, kept
-
-
-def test_told_no_bid_on_it_still_needs_award_history(client):
-    seed(notice("g1", **IT))
-    body = {"label": "no_bid", "approval": code(client, "g1", "no_bid"), "julio_said": "no-bid the cloud licenses"}
-    r = client.post("/opportunities/g1/feedback", headers=BOT, json=body)
-    assert r.status_code == 422 and "award_history" in r.json()["detail"]
-    client.post("/opportunities/g1/facts", headers=BOT,
-                json={"kind": "award_history", "summary": "Last 3 awards went to the OEM's partners."})
-    # The refusal did not use up the code.
-    assert client.post("/opportunities/g1/feedback", headers=BOT, json=body).status_code == 201
-    assert client.post("/opportunities/g1/feedback", headers=BOT,
-                       json={"label": "bid", "approval": code(client, "g1", "bid"),
-                             "julio_said": "actually bid it"}).status_code == 201
+    assert st["status"] == "bid" and st["by"] == "grok-test"
 
 
 # ------------------------------------------- subscriptions: secrets/headers ---

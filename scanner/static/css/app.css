@@ -30,6 +30,10 @@
   --chart-5: oklch(76.9% .188 70.08);
   --amber: var(--chart-4);
   --amber-soft: oklch(82.8% .189 84.429 / .13);
+  /* Market research (no award comes from it) is blue; revenue stays green. */
+  --research: oklch(76% .13 240);
+  --research-soft: oklch(76% .13 240 / .12);
+  --research-line: oklch(76% .13 240 / .45);
   --font-display: "Bebas Neue", Impact, "Arial Narrow", sans-serif;
   --font-body: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
@@ -413,6 +417,28 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
 .tabs button.tab-hot { color: var(--primary); }
 .tabs button.tab-hot [data-tab-count] { background: var(--primary); color: var(--primary-foreground); border-radius: 99px; padding: 1px 7px; margin-left: 4px; }
 .tabs button.tab-hot[aria-selected="true"] { background: var(--primary-soft); }
+/* Revenue vs market research: grouped tabs, a banner per panel, a side mark per card. */
+.tabs.grouped { gap: 10px 18px; align-items: flex-end; flex-wrap: wrap; overflow: visible; }
+.tab-group { display: flex; flex-direction: column; gap: 2px; padding-top: 4px; border-top: 2px solid var(--border); }
+.tab-group-row { display: flex; gap: 4px; flex-wrap: wrap; }
+.tab-group-label { font: 600 10px/1.4 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted-foreground); padding: 2px 12px 0; white-space: nowrap; }
+.tab-group.revenue { border-top-color: var(--primary); }
+.tab-group.revenue .tab-group-label { color: var(--primary); }
+.tab-group.research { border-top-color: var(--research); }
+.tab-group.research .tab-group-label { color: var(--research); }
+.tab-group.research button[aria-selected="true"] { border-bottom-color: var(--research); }
+.tab-group.other { margin-left: auto; }
+.side-banner { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 14px; margin-bottom: 16px; border-radius: var(--radius); font-size: 13px; color: var(--muted-foreground); border: 1px solid var(--border); }
+.side-banner.revenue { border-color: oklch(86% .24 152 / .35); background: var(--primary-soft); }
+.side-banner.research { border-color: var(--research-line); background: var(--research-soft); }
+.side-tag { font: 700 11px/1.5 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; }
+.side-banner.revenue .side-tag { color: var(--primary); }
+.side-banner.research .side-tag { color: var(--research); }
+.badge.side.revenue { color: var(--primary); border-color: oklch(86% .24 152 / .45); background: var(--primary-soft); }
+.badge.side.research { color: var(--research); border-color: var(--research-line); background: var(--research-soft); }
+.pick.is-revenue { border-left: 3px solid var(--primary); }
+.pick.is-research { border-left: 3px solid var(--research); }
+.pick.is-research .ring { opacity: .8; }
 .pursuing-strip { display: flex; align-items: center; gap: 10px; margin-top: 16px; padding: 12px 16px; border: 1px solid oklch(86% .24 152 / .45); border-radius: var(--radius); background: var(--primary-soft); color: var(--foreground); box-shadow: 0 0 18px oklch(86% .24 152 / .12); }
 .pursuing-strip:hover { text-decoration: none; box-shadow: 0 0 22px var(--primary-glow); }
 .pursuing-strip strong { font: 400 24px/1 var(--font-display); color: var(--primary); }

@@ -329,8 +329,8 @@ edit; it does **not** edit the profile. Apply it by hand in `config/profiles/*.y
 
 ## For the bots
 
-**Shared bid record:** bots read a one-page brief per bid, add short facts, propose
-statuses (only Julio sets them, or a bot holding his one-time approval code) and subscribe to the changes they care about. See
+**Shared bid record:** bots read a one-page brief per bid, add short facts, set
+statuses (any bot can move a bid; it counts as Julio's answer) or propose them and subscribe to the changes they care about. See
 [docs/bots.md](docs/bots.md).
 
 **Outreach & Quotes.** Each lead page has an *Outreach & Quotes* section: one row per
@@ -354,7 +354,7 @@ variable on the bot box:
 
 | Bot | Token env var on the bot box | Lane |
 |---|---|---|
-| `bidsculper` | `SCANNER_API_TOKEN` | Scoping/triage: rates and comments on leads, judges fit and bid / no-bid (proposes, never finalizes) |
+| `bidsculper` | `SCANNER_API_TOKEN` | Scoping/triage: rates and comments on leads, judges fit and bid / no-bid (can set the status) |
 | `bid-writer` | `SCANNER_API_TOKEN_BID_WRITER` | Live bids: prepares and tracks bids/proposals for leads Julio approved |
 | `board-keeper` | `SCANNER_API_TOKEN_BOARD_KEEPER` | Status logging: logs status and milestones, keeps team tracking in sync |
 | `partner-finder` | `SCANNER_API_TOKEN_TEAM` | Capture & relationships: prior awards, incumbents, teaming partners |
@@ -371,23 +371,12 @@ docker compose -p sam-scanner exec api python -m scanner credentials create part
 `credentials list`, `credentials create NAME --rotate` (lost token) and
 `credentials revoke NAME` manage them. Duties per bot: [docs/BOT_INSTRUCTIONS.md](docs/BOT_INSTRUCTIONS.md#the-four-bots).
 
-**Julio's approval codes.** A bot may set a lead's status only with a one-time code
-from Julio, so a bot can't misquote him (or apply his words to the wrong lead) in a
-group chat. On a lead's page, pick the status under *Your decision* and press **Code
-for a bot**, or call `POST /opportunities/{id}/status-approvals {"label": "bid",
-"ttl_minutes": 60}` (dashboard login or an owner token; bot tokens get 403). Paste the
-code to the bot; it sends it as `approval` with the status. The code is
-`pda1.<expiry>.<nonce>.<HMAC-SHA256>` over the notice id and label: it works once,
-for that lead and status only, until it expires. Each code is a row in
-`status_approvals` (who made it, who used it, and the feedback row it produced);
-`GET /opportunities/{id}/status-approvals` lists them for Julio. Bot words alone
-(`julio_said`) no longer change a status; they are kept as context.
-Settings: `SCANNER_APPROVAL_SECRET` (signing key; blank = derived from
-`SCANNER_SESSION_SECRET`, or if that is blank too, a random key made once and kept in
-the database's `server_secrets` table) and `SCANNER_APPROVAL_TTL_MINUTES` (default 60,
-up to 1440). The two new tables (and two new nullable `bot_subscriptions` columns,
-`signing_secret` and `send_bearer`) are created on start; rebuild and restart the api
-(`docker compose -p sam-scanner up -d --build api worker`) to pick this up.
+**Bots move bids freely.** Any bot can set a lead's status with
+`POST /opportunities/{id}/feedback {"label": "bid", "note": "why"}`. It is stored under
+the bot's name with `on_behalf_of = julio`, counts as Julio's answer and moves the card
+in the Brief. No code, approval or award-history check is required (PR #25 retired the
+one-time approval codes; the `status_approvals` table stays as history). Two nullable
+`bot_subscriptions` columns, `signing_secret` and `send_bearer`, are created on start.
 
 Auth is `Authorization: Bearer <token>`, one token per bot: the per-bot credentials
 above (preferred), or `name:token` pairs in `.env` under `SCANNER_API_TOKENS`. The
@@ -402,7 +391,7 @@ the public URL.
 | `GET /jev` | Jev test results: notices the rules rejected but Jev rates 60+ (`rescues`), matches Jev rates under 40 (`doubts`), fit vs your labels, cost |
 | `GET /opportunities/{id}/documents?max_chars=100000` | The attachments' extracted text (statement of work etc.), newest files first |
 | `POST /opportunities/{id}/annotations` `{kind, fit_score, body, data}` | Bot analysis: summary, fit assessment, risks, action items |
-| `POST /opportunities/{id}/feedback` `{label, note}` (bots also send `approval`) | `interested`, `not_interested`, `bid`, `no_bid`, `won`, `lost`. `interested` and `bid` keep a notice on the list: relevance, flooring, geography, capability, short-deadline and Jev filters only flag it (facts such as a passed deadline or an ineligible set-aside still reject) |
+| `POST /opportunities/{id}/feedback` `{label, note}` (bots too; optional `julio_said`) | `interested`, `not_interested`, `bid`, `no_bid`, `won`, `lost`. `interested` and `bid` keep a notice on the list: relevance, flooring, geography, capability, short-deadline and Jev filters only flag it (facts such as a passed deadline or an ineligible set-aside still reject) |
 | `GET /tuning/{profile}` | Where the labels disagree with the rules: missed good notices and false positives |
 | `POST /profiles/{profile}/proposals` `{summary, change, evidence}` | Propose a rule change, e.g. `{"tracks.cloud_it.negative_keywords.training device": 20}` |
 | `GET /stats`, `GET /profiles` | Monitoring |

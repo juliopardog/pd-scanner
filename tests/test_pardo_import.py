@@ -127,11 +127,10 @@ def test_apply_merges_attributes_and_respects_the_status_lock(tmp_path):
     award = [f for f in facts if f.kind == "award_history"]
     assert len(award) == 1 and award[0].notice_id == resell and "Small Supply LLC" in award[0].summary
     assert dict(linked) == {resell: 2, None: 1}
-    # Proposals for Julio: bid on sam1, no-bid on the resell lead (award history exists);
-    # the IT no-bid is refused because nobody checked who won before.
-    assert props == {("sam1", "bid"), (resell, "no_bid")}
-    assert [x["notice_id"] for x in r["proposals_refused"]] == [it]
-    assert "award_history" in r["proposals_refused"][0]["why"]
+    # Proposals for Julio: bid on sam1, no-bid on the resell and IT leads. Nothing is
+    # refused any more for missing award history (the brief flags it instead).
+    assert props == {("sam1", "bid"), (resell, "no_bid"), (it, "no_bid")}
+    assert r["proposals_refused"] == []
 
 
 def test_second_run_adds_nothing_and_a_change_supersedes(tmp_path):
