@@ -1,4 +1,612 @@
-[... earlier output omitted: 609 lines, 27055 characters dropped from the start ...]
+"""JSON API for humans and bots, plus the dashboard web app at /app/.
+
+Bots READ matches and full notice text, WRITE feedback labels and analysis,
+and PROPOSE profile changes. They never edit the scoring rules directly;
+a human reviews proposals and edits config/profiles/*.yaml.
+
+Auth: bots send `Authorization: Bearer <token>` (SCANNER_API_TOKENS); the human
+signs in on the dashboard and gets a session cookie. Every endpoint accepts either.
+
+Interactive docs (/docs) are off unless SCANNER_PUBLIC_DOCS=1 or `serve --docs`.
+"""
+from __future__ import annotations
+
+import math
+import mimetypes
+import secrets
+import uuid
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Literal, Optional
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
+
+import yaml
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from sqlalchemy import and_, func, insert, or_, select, update
+
+from . import auth as authlib
+from .bidcall import apply_annotation, apply_opportunity
+from . import samcalls
+from .config import load_profiles, settings
+from .db import (
+    annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_aliases,
+    notice_documents, notification_failures, notifications,
+    opportunities, opportunity_versions, proposal_reviews, proposals, runs, score_history,
+    rejections, scores, user_visits, utcnow, notice_watch, watch_events,
+)
+
+# Julio's pass. Distinct from scores.rejected_by, which is the scorer's automatic drop.
+MANUAL_REJECTIONS = ("not_interested", "no_bid", "lost", "not_useful")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+# Windows' registry can map .js to text/plain, which breaks ES modules.
+for _type, _ext in (("text/javascript", ".js"), ("text/css", ".css"), ("image/svg+xml", ".svg"),
+                    ("application/manifest+json", ".webmanifest"), ("image/png", ".png")):
+    mimetypes.add_type(_type, _ext)
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    init_db()
+    yield
+
+
+app = FastAPI(
+    title="Opportunity Scanner",
+    version="1.1",
+    description="SAM.gov set-aside opportunities, scored per business profile.",
+    lifespan=_lifespan,
+    docs_url="/docs" if settings.public_docs else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if settings.public_docs else None,
+)
+
+CSP = ("default-src 'self'; script-src 'self'; "
+       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+       "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; "
+       "manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
+       "form-action 'self'; object-src 'none'")
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    h = resp.headers
+    h.setdefault("X-Content-Type-Options", "nosniff")
+    h.setdefault("Referrer-Policy", "no-referrer")
+    h.setdefault("X-Frame-Options", "DENY")
+    path = request.url.path
+    if path.startswith("/app") or path == "/":
+        h.setdefault("Content-Security-Policy", CSP)
+        h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        h.setdefault("Cache-Control", "no-cache")
+    elif path != "/docs":   # the Swagger page loads its own CDN assets
+        h.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+        h.setdefault("Cache-Control", "no-store")
+    return resp
+
+
+# ------------------------------------------------------------------ auth ---
+
+@dataclass
+class Who:
+    name: str
+    kind: Literal["bot", "human", "local", "owner"]
+
+    @property
+    def is_owner(self) -> bool:
+        """Julio: the signed-in dashboard user, an owner token, or local dev."""
+        return self.kind in ("human", "owner", "local")
+
+
+_EPHEMERAL_SECRET = secrets.token_urlsafe(32)
+limiter = authlib.LoginLimiter()
+
+
+def _secret() -> str:
+    # Without SCANNER_SESSION_SECRET sessions still work but end on restart.
+    return settings.session_secret or _EPHEMERAL_SECRET
+
+
+def _session_user(request: Request) -> Optional[str]:
+    return authlib.read_session(request.cookies.get(authlib.COOKIE_NAME), _secret(),
+                                settings.dashboard_password_hash)
+
+
+def _same_origin(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    if not origin:
+        return False
+    o = urlsplit(origin)
+    if o.netloc and o.netloc == request.headers.get("host"):
+        return True
+    pub = urlsplit(settings.public_base_url)
+    return (o.scheme, o.netloc) == (pub.scheme, pub.netloc)
+
+
+def auth(request: Request, authorization: Optional[str] = Header(default=None)) -> Who:
+    """A valid bearer token (bots) or a valid session cookie (the human)."""
+    return _authenticate(request, authorization, touch=True)
+
+
+def auth_readonly(request: Request, authorization: Optional[str] = Header(default=None)) -> Who:
+    """Same as auth, but writes nothing (no credential last_used_at update)."""
+    return _authenticate(request, authorization, touch=False)
+
+
+def _authenticate(request: Request, authorization: Optional[str], touch: bool) -> Who:
+    token = (authorization or "").removeprefix("Bearer ").strip()
+    if token:
+        from . import credentials
+        hit = credentials.lookup(token, touch=touch)
+        if hit:
+            name, role = hit
+            if role != "owner" and request.method == "DELETE":
+                raise HTTPException(403, "bot credentials cannot delete anything")
+            return Who(name, "owner" if role == "owner" else "bot")
+    user = _session_user(request)
+    if user:
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
+            raise HTTPException(403, "cross-site request blocked")
+        return Who(user, "human")
+    if not settings.api_tokens and not settings.dashboard_password_hash:
+        return Who("local", "local")      # local dev with nothing configured
+    raise HTTPException(401, "invalid or missing bearer token")
+
+
+def caller(who: Who = Depends(auth)) -> str:
+    return who.name
+
+
+def owner(who: Who = Depends(auth)) -> Who:
+    """Julio only (dashboard login or an owner token). Bots get a 403."""
+    if not who.is_owner:
+        raise HTTPException(403, "only Julio can do this; bots may propose (see docs/bots.md)")
+    return who
+
+
+def human(who: Who = Depends(auth)) -> Who:
+    if who.kind != "human":
+        raise HTTPException(403, "only a signed-in person can do this (bots may propose, not decide)")
+    return who
+
+
+def _client_ip(request: Request) -> str:
+    # The api only listens on 127.0.0.1 behind Tailscale Funnel; the proxy's own
+    # entry is the last one in X-Forwarded-For.
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff.strip():
+        return xff.split(",")[-1].strip()
+    return request.client.host if request.client else "unknown"
+
+
+class LoginIn(BaseModel):
+    password: str = Field(max_length=1024)
+
+
+@app.post("/auth/login")
+def login(body: LoginIn, request: Request, response: Response) -> dict:
+    if request.headers.get("origin") and not _same_origin(request):
+        raise HTTPException(403, "cross-site request blocked")
+    if not settings.dashboard_password_hash:
+        raise HTTPException(503, "Dashboard password not set up yet. Run: python -m scanner dashboard-password")
+    key = _client_ip(request)
+    wait = limiter.blocked(key)
+    if wait:
+        raise HTTPException(429, f"Too many wrong passwords. Try again in {math.ceil(wait / 60)} min.",
+                            headers={"Retry-After": str(wait)})
+    if not authlib.verify_password(body.password, settings.dashboard_password_hash):
+        limiter.fail(key)
+        raise HTTPException(401, "Wrong password.")
+    limiter.reset(key)
+    token = authlib.make_session(settings.dashboard_user, _secret(), settings.dashboard_password_hash)
+    response.set_cookie(authlib.COOKIE_NAME, token, max_age=authlib.SESSION_DAYS * 86400, path="/",
+                        httponly=True, secure=True, samesite="strict")
+    return {"ok": True, "user": settings.dashboard_user}
+
+
+@app.post("/auth/logout")
+def logout(request: Request, response: Response) -> dict:
+    if request.headers.get("origin") and not _same_origin(request):
+        raise HTTPException(403, "cross-site request blocked")
+    response.delete_cookie(authlib.COOKIE_NAME, path="/", httponly=True, secure=True, samesite="strict")
+    return {"ok": True}
+
+
+@app.get("/auth/me")
+def me(who: Who = Depends(auth)) -> dict:
+    return {"user": who.name, "kind": who.kind}
+
+
+# ------------------------------------------------------------- helpers ---
+
+def _profile_id(profile: Optional[str]) -> str:
+    profiles = load_profiles()
+    if profile is None:
+        return next(iter(profiles))
+    if profile not in profiles:
+        raise HTTPException(404, f"unknown profile '{profile}'")
+    return profile
+
+
+def _iso(v: Optional[datetime]) -> Optional[str]:
+    return as_utc(v).isoformat() if v else None
+
+
+def _row(r) -> dict:
+    d = dict(r._mapping)
+    for k, v in d.items():
+        if isinstance(v, datetime):   # stored as UTC; say so explicitly
+            d[k] = _iso(v)
+    return d
+
+
+def _utc_param(dt: Optional[datetime]) -> Optional[datetime]:
+    """Query params without an offset are taken as UTC."""
+    return as_utc(dt) if dt else None
+
+
+USEFUL = ("interested", "maybe")
+TZ = ZoneInfo(settings.tz)
+
+SUMMARY_COLS = [
+    opportunities.c.notice_id, opportunities.c.title, opportunities.c.solicitation_number,
+    opportunities.c.source,
+    opportunities.c.department, opportunities.c.subtier, opportunities.c.office,
+    opportunities.c.type, opportunities.c.set_aside_code, opportunities.c.naics, opportunities.c.psc,
+    opportunities.c.posted_at, opportunities.c.response_deadline, opportunities.c.pop_city,
+    opportunities.c.link, opportunities.c.version, opportunities.c.updated_at,
+    scores.c.score, scores.c.bucket, scores.c.track, scores.c.resolved_state,
+    scores.c.location_basis, scores.c.reasons, scores.c.rejected_by,
+    scores.c.lane, scores.c.pursuit, scores.c.flags, scores.c.location_confidence, scores.c.location_note,
+]
+EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportunities.c.set_aside]
+
+
+def _latest_label(pid: str, authors: Optional[set[str]] = None):
+    """(subquery of latest feedback id per notice, aliased feedback table).
+
+    With `authors`, only their feedback counts: a bot's old Bid label is not
+    Julio's answer."""
+    q = select(feedback.c.notice_id, func.max(feedback.c.id).label("fid")).where(feedback.c.profile_id == pid)
+    if authors:   # a bot's label on Julio's say-so counts as his
+        q = q.where(feedback.c.author.in_(sorted(authors)) | feedback.c.on_behalf_of.in_(sorted(authors)))
+    latest = q.group_by(feedback.c.notice_id).subquery("latest_fb")
+    return latest, feedback.alias("fb_label")
+
+
+def _annotation_cols():
+    def latest_fit(col):
+        return (select(col).where(annotations.c.notice_id == opportunities.c.notice_id,
+                                  annotations.c.kind == "fit_assessment")
+                .order_by(annotations.c.id.desc()).limit(1)
+                .correlate(opportunities).scalar_subquery())
+    count = (select(func.count()).select_from(annotations)
+             .where(annotations.c.notice_id == opportunities.c.notice_id)
+             .correlate(opportunities).scalar_subquery())
+    return [count.label("annotation_count"),
+            latest_fit(annotations.c.fit_score).label("fit_score"),
+            latest_fit(annotations.c.author).label("fit_author"),
+            latest_fit(func.substr(annotations.c.body, 1, 400)).label("fit_body"),
+            # Full text is only used to read the bid call (often past the 400-char
+            # preview). apply_opportunity drops these before the response.
+            latest_fit(annotations.c.body).label("_fit_body_full"),
+            latest_fit(annotations.c.data).label("_fit_data")]
+
+
+# --------------------------------------------------------------- health ---
+
+@app.get("/", include_in_schema=False)
+def root() -> RedirectResponse:
+    return RedirectResponse("/app/", status_code=307)
+
+
+@app.get("/health")
+def health() -> dict:
+    """Public and minimal. Full detail is at /system (signed in)."""
+    s = _system()
+    return {"ok": True, "status": s["status"], "last_cycle_at": s["last_cycle_at"]}
+
+
+def _latest_run(conn, job: str, status: Optional[str] = None):
+    q = select(runs).where(runs.c.job == job)
+    if status:
+        q = q.where(runs.c.status == status)
+    return conn.execute(q.order_by(runs.c.started_at.desc(), runs.c.id.desc()).limit(1)).first()
+
+
+def _run_dict(r) -> Optional[dict]:
+    return _row(r) if r else None
+
+
+def _system(now: Optional[datetime] = None) -> dict:
+    from .ingest import api_budget
+    now = now or datetime.now(timezone.utc)
+    interval = timedelta(hours=settings.interval_hours)
+    pid = next(iter(load_profiles()))
+    day_ago = now - timedelta(hours=24)
+    with engine.connect() as conn:
+        last_cycle = _latest_run(conn, "cycle")
+        last_ok = _latest_run(conn, "cycle", "ok")
+        last_failed = _latest_run(conn, "cycle", "failed")
+        last_bulk = _latest_run(conn, "ingest_bulk")
+        last_bulk_ok = _latest_run(conn, "ingest_bulk", "ok")
+        last_api = _latest_run(conn, "ingest_api")
+        local_midnight = now.astimezone(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+        digest_today = conn.execute(select(runs).where(
+            runs.c.job == "digest", runs.c.status == "ok",
+            runs.c.started_at >= local_midnight.astimezone(timezone.utc))
+            .order_by(runs.c.id.desc()).limit(1)).first()
+        buckets = dict(conn.execute(select(scores.c.bucket, func.count())
+                                    .where(scores.c.profile_id == pid).group_by(scores.c.bucket)).all())
+        sent_24h = dict(conn.execute(select(notifications.c.channel, func.count())
+                                     .where(notifications.c.sent_at >= day_ago, notifications.c.status == "sent")
+                                     .group_by(notifications.c.channel)).all())
+        failed_24h = dict(conn.execute(select(notification_failures.c.channel, func.count())
+                                       .where(notification_failures.c.failed_at >= day_ago)
+                                       .group_by(notification_failures.c.channel)).all())
+        total = conn.execute(select(func.count()).select_from(opportunities)).scalar() or 0
+        best_week = conn.execute(
+            select(opportunities.c.notice_id, opportunities.c.title, scores.c.score, scores.c.bucket)
+            .join(scores, and_(scores.c.notice_id == opportunities.c.notice_id, scores.c.profile_id == pid))
+            .where(opportunities.c.first_seen_at >= now - timedelta(days=7))
+            .order_by(scores.c.score.desc()).limit(1)).first()
+
+    # Before cycle logging existed only the ingest runs were recorded; use them
+    # so a fresh deploy doesn't show "down" until its first cycle finishes.
+    legacy = last_cycle is None
+    if legacy:
+        ok_ref = last_bulk if last_bulk is not None and last_bulk.status in ("ok", "skipped") else None
+    else:
+        ok_ref = last_ok
+    last_ok_at = as_utc(ok_ref.started_at) if ok_ref is not None else None
+    ref = last_cycle if last_cycle is not None else last_bulk
+    last_cycle_at = as_utc(ref.started_at) if ref is not None else None
+    last_cycle_end = as_utc(ref.finished_at or ref.started_at) if ref is not None else None
+
+    problems: list[str] = []
+    failed_alerts = sum(failed_24h.values())
+    if last_ok_at is None or now - last_ok_at > 2 * interval:
+        status = "down"
+        if last_ok_at is None:
+            problems.append("No scan has finished yet. If this lasts more than an hour, check that the "
+                            "worker is running on pardo-cloud-lab.")
+        else:
+            hours = (now - last_ok_at).total_seconds() / 3600
+            problems.append(f"No successful scan for {hours:.0f} hours. Is the laptop on? "
+                            "Check pardo-cloud-lab in Tailscale.")
+    else:
+        status = "ok"
+    if last_cycle is not None and last_cycle.status == "failed":
+        status = "degraded" if status == "ok" else status
+        err = (last_cycle.stats or {}).get("error", "unknown error")
+        problems.append(f"The last scan failed: {err}. The next scan will try again.")
+    if failed_alerts:
+        status = "degraded" if status == "ok" else status
+        problems.append(f"{failed_alerts} alert{'s' if failed_alerts != 1 else ''} failed to send in the "
+                        "last 24 hours. Failed alerts are retried at the next scan.")
+
+    # Problems the worker's health checks found (scanner.health). Scan and
+    # alert failures are already described above in more detail.
+    from . import health
+    health_open = health.open_problems()
+    for ev in health_open:
+        if ev["check"] in ("cycle_failing", "alerts_failing"):
+            continue
+        status = "degraded" if status == "ok" else status
+        problems.append(f"{ev['title']}: {ev['detail']}")
+    last_backup = health.last_run("backup")
+    last_backup_ok = health.last_run("backup", "ok")
+    last_restore_test = health.last_run("restore_test")
+
+    next_cycle = (last_cycle_end + interval) if last_cycle_end else None
+    local_now = now.astimezone(TZ)
+    today_digest = local_now.replace(hour=settings.digest_hour, minute=0, second=0, microsecond=0)
+    if digest_today is not None:
+        next_digest = today_digest + timedelta(days=1)
+    elif local_now < today_digest:
+        next_digest = today_digest
+    else:
+        next_digest = local_now          # due now: runs at the worker's next check
+
+    # ---- GPR source ----
+    try:
+        from .gpr_run import system_status as _gpr_status
+        gpr_status = _gpr_status(now)
+    except Exception as e:  # GPR must never break /system
+        gpr_status = {"enabled": None, "problem": f"GPR status unavailable ({type(e).__name__})"}
+    if gpr_status.get("problem"):
+        status = "degraded" if status == "ok" else status
+        problems.append(gpr_status["problem"])
+    # ---- end GPR ----
+
+    budget = api_budget()
+    budget["last_call"] = _iso(budget["last_call"])
+    bulk_stats = (last_bulk.stats or {}) if last_bulk is not None else {}
+    scan = health.scan_health(pid, now)
+    return {
+        "status": status,
+        "problems": problems,
+        "now": now.isoformat(),
+        "profile": pid,
+        "legacy_runs_only": legacy,
+        "last_cycle_at": _iso(last_cycle_at),
+        "last_cycle": _run_dict(last_cycle),
+        "last_successful_cycle": _run_dict(last_ok),
+        "last_failed_cycle": _run_dict(last_failed),
+        "last_ingest_bulk": _run_dict(last_bulk),
+        "sam_file_changed": (last_bulk is not None and last_bulk.status == "ok"),
+        "sam_file_last_new_at": _iso(last_bulk_ok.started_at) if last_bulk_ok else None,
+        "sam_file_skip_reason": bulk_stats.get("reason"),
+        "last_ingest_api": _run_dict(last_api),
+        "api_budget": budget,
+        "sam_key": scan["sam_key"],
+        "keyed_calls": scan["keyed_calls"],
+        "keyless_calls": scan["keyless_calls"],
+        "amendment_unknown": scan["amendment_unknown"],
+        "csv": scan["csv"],
+        "csv_ingested_at": scan["csv_ingested_at"],
+        "tallies": scan["tallies"],
+        "scan_warnings": scan["warnings"],
+        "watch": scan["watch"],
+        "site_visits": _site_visits(),
+        "digest_sent_today": digest_today is not None,
+        "digest_sent_at": _iso(digest_today.finished_at) if digest_today else None,
+        "next_cycle_at": _iso(next_cycle),
+        "next_digest_at": next_digest.astimezone(timezone.utc).isoformat(),
+        "interval_hours": settings.interval_hours,
+        "digest_hour": settings.digest_hour,
+        "timezone": settings.tz,
+        "buckets": {b: buckets.get(b, 0) for b in ("interested", "maybe", "not_useful")},
+        "total_notices": total,
+        "best_this_week": _row(best_week) if best_week else None,
+        "health_events": health_open,
+        "backup": {"last": last_backup, "last_ok": last_backup_ok, "last_restore_test": last_restore_test},
+        "heartbeat_configured": bool(settings.heartbeat_url),
+        "alerts_24h": {"sent": sum(sent_24h.values()), "failed": failed_alerts,
+                       "sent_by_channel": sent_24h, "failed_by_channel": failed_24h},
+        "gpr": gpr_status,
+    }
+
+
+@app.get("/system")
+def system(who: str = Depends(caller)) -> dict:
+    return _system()
+
+
+# ------------------------------------------------------------- activity ---
+
+VISIT_GAP = timedelta(minutes=30)
+
+
+def _visit_since(conn, user: str, now: datetime) -> Optional[datetime]:
+    row = conn.execute(select(user_visits).where(user_visits.c.user == user)).first()
+    if not row:
+        return None
+    last = as_utc(row.last_seen_at)
+    # Still inside the same visit: keep measuring from the visit before it.
+    return as_utc(row.prev_seen_at) if now - last < VISIT_GAP else last
+
+
+@app.post("/auth/seen")
+def mark_seen(who: Who = Depends(human)) -> dict:
+    """The Brief calls this after loading, to move "since your last visit"."""
+    now = datetime.now(timezone.utc)
+    with engine.begin() as conn:
+        row = conn.execute(select(user_visits).where(user_visits.c.user == who.name)).first()
+        if not row:
+            conn.execute(insert(user_visits).values(user=who.name, last_seen_at=now, prev_seen_at=None))
+        elif now - as_utc(row.last_seen_at) >= VISIT_GAP:
+            conn.execute(update(user_visits).where(user_visits.c.user == who.name)
+                         .values(prev_seen_at=row.last_seen_at, last_seen_at=now))
+        else:
+            conn.execute(update(user_visits).where(user_visits.c.user == who.name).values(last_seen_at=now))
+    return {"ok": True, "seen_at": now.isoformat()}
+
+
+def _fmt_local(dt: datetime) -> str:
+    d = as_utc(dt).astimezone(TZ)
+    return f"{d:%b} {d.day} {d.hour % 12 or 12}:{d:%M} {'AM' if d.hour < 12 else 'PM'}"
+
+
+FIELD_LABELS = {"title": "title", "type": "notice type", "set_aside_code": "set-aside",
+                "response_deadline": "deadline", "naics": "NAICS", "psc": "PSC",
+                "pop_state": "place-of-performance state", "pop_city": "place-of-performance city",
+                "description": "description", "active": "active flag"}
+
+
+def _snapshot_of(opp: dict) -> dict:
+    from .ingest import HASH_FIELDS
+    out = {}
+    for f in HASH_FIELDS:
+        v = opp.get(f)
+        out[f] = _iso(v) if isinstance(v, datetime) else v
+    return out
+
+
+def _diff(old: dict, new: dict) -> list[dict]:
+    changes = []
+    for f, label in FIELD_LABELS.items():
+        a, b = old.get(f), new.get(f)
+        if f == "response_deadline":
+            a = _iso(datetime.fromisoformat(a)) if a else None
+            b = _iso(datetime.fromisoformat(b)) if b else None
+        if (a or None) == (b or None):
+            continue
+        if f == "description":
+            changes.append({"field": f, "label": label, "summary": "description changed"})
+        elif f == "response_deadline":
+            fa = _fmt_local(datetime.fromisoformat(a)) if a else "none"
+            fb = _fmt_local(datetime.fromisoformat(b)) if b else "none"
+            changes.append({"field": f, "label": label, "from": a, "to": b,
+                            "summary": f"deadline moved {fa} → {fb}"})
+        else:
+            changes.append({"field": f, "label": label, "from": a, "to": b,
+                            "summary": f"{label} changed: {a or 'none'} → {b or 'none'}"})
+    return changes
+
+
+def _versions(conn, opp: dict) -> list[dict]:
+    """Version history, newest first, each with what changed from the one before."""
+    snaps = conn.execute(select(opportunity_versions)
+                         .where(opportunity_versions.c.notice_id == opp["notice_id"])
+                         .order_by(opportunity_versions.c.version, opportunity_versions.c.id)).all()
+    states = [(s.version, as_utc(s.captured_at), s.snapshot or {}) for s in snaps]
+    states.append((opp["version"], as_utc(opp["updated_at"]), _snapshot_of(opp)))
+    out = []
+    for i, (ver, _, snap) in enumerate(states):
+        if i == 0:
+            out.append({"version": ver, "seen_at": _iso(opp["first_seen_at"]) if ver == 1 else None,
+                        "changes": [], "summary": "first seen" if ver == 1 else "earliest version on record"})
+            continue
+        changes = _diff(states[i - 1][2], snap)
+        # A snapshot is captured at the moment the next version overwrote it.
+        out.append({"version": ver, "seen_at": _iso(states[i - 1][1]),
+                    "changes": changes,
+                    "summary": ", ".join(c["summary"] for c in changes) or "minor change"})
+    if not snaps and opp["version"] > 1:
+        out[0]["summary"] = "amended before history was kept"
+    return list(reversed(out))
+
+
+def _amend_summary(conn, opp: dict) -> str:
+    v = _versions(conn, opp)
+    return v[0]["summary"] if v else ""
+
+
+@app.get("/activity")
+def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
+             who: Who = Depends(auth)) -> dict:
+    """Everything that happened since `since` (default: your last visit, else 24 h)."""
+    pid = _profile_id(profile)
+    now = datetime.now(timezone.utc)
+    source = "param"
+    with engine.connect() as conn:
+        if since is None:
+            since = _visit_since(conn, who.name, now) if who.kind == "human" else None
+            source = "last_visit" if since else "default"
+            since = since or now - timedelta(hours=24)
+        since = as_utc(since)
+        cyc = conn.execute(select(runs).where(runs.c.started_at >= since)
+                           .order_by(runs.c.started_at.desc(), runs.c.id.desc()).limit(300)).all()
+        cols = SUMMARY_COLS + EXTRA_COLS
+        join = scores.join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
+        new = conn.execute(select(*cols).select_from(join).where(
+            scores.c.profile_id == pid, scores.c.bucket.in_(USEFUL),
+            opportunities.c.first_seen_at >= since).order_by(scores.c.score.desc()).limit(200)).all()
+        amended_rows = conn.execute(select(*cols, opportunities.c.description, opportunities.c.active).select_from(join).where(
+            scores.c.profile_id == pid, scores.c.bucket.in_(USEFUL), opportunities.c.version > 1,
+            opportunities.c.updated_at >= since, opportunities.c.first_seen_at < since)
+            .order_by(scores.c.score.desc()).limit(200)).all()
+        amended = []
+        for r in amended_rows:
+            d = dict(r._mapping)
             summary = _amend_summary(conn, d)
             d.pop("description", None)
             d.pop("active", None)

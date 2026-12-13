@@ -1,4 +1,12 @@
-[... earlier output omitted: 9 lines, 371 characters dropped from the start ...]
+"""Database schema (SQLAlchemy Core). SQLite locally, Postgres in production —
+only SCANNER_DATABASE_URL changes."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import (
+    JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
+    Text, UniqueConstraint, create_engine, event,
 )
 
 from .config import settings
