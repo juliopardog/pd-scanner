@@ -772,6 +772,22 @@ decisions = Table(
     Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
+# Bid tracking part 1: a bid Julio sent. One row per bid. The price is his
+# alone: only owner endpoints return it, and it never goes in a bot brief or fact.
+submitted_bids = Table(
+    "submitted_bids", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64), nullable=True),
+    Column("submitted_on", String(10)),                # YYYY-MM-DD, the day it was sent
+    Column("total_price", Float, nullable=True),       # owner only
+    Column("proposal_file", String(255), nullable=True),
+    Column("contracting_officer", String(255), nullable=True),
+    Column("fact_id", Integer, nullable=True),         # the status_note fact bots see (no price)
+    Column("created_by", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
 # The one-page brief bots read, rebuilt when its fingerprint changes.
 bid_briefs = Table(
     "bid_briefs", metadata,

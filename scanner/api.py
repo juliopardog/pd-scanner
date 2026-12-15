@@ -17,7 +17,7 @@ import secrets
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional
 from urllib.parse import urlsplit
@@ -1598,6 +1598,56 @@ def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
     from . import decisions
     return {"profile": profile_id, "missed_good_opportunities": misses, "false_positives": false_positives,
             "decisions": decisions.summary(profile_id)}
+
+
+class SubmittedIn(BaseModel):
+    submitted_on: date
+    total_price: Optional[float] = Field(default=None, ge=0, le=1e10)
+    proposal_file: Optional[str] = Field(default=None, max_length=255)
+    contracting_officer: Optional[str] = Field(default=None, max_length=255)
+    profile_id: Optional[str] = None
+
+
+@app.put("/opportunities/{notice_id}/submitted")
+def mark_submitted(notice_id: str, body: SubmittedIn, background: BackgroundTasks,
+                   who: Who = Depends(owner)) -> dict:
+    """Julio: Mark submitted (bid tracking part 1). Records the day sent, his total
+    price, the proposal file and the contracting officer; sets the status to bid.
+    The price is returned only here and on GET; bots never see it."""
+    from . import submitted
+    from .record_api import _deliver
+    try:
+        out = submitted.mark(_require_notice(notice_id), who.name, body.submitted_on, body.total_price,
+                             body.proposal_file, body.contracting_officer,
+                             _profile_id(body.profile_id))
+    except submitted.SubmitError as e:
+        raise HTTPException(e.status, e.message)
+    background.add_task(_deliver)
+    return out
+
+
+@app.get("/opportunities/{notice_id}/submitted")
+def get_submitted(notice_id: str, who: Who = Depends(owner)) -> dict:
+    from . import submitted
+    return {"submitted": submitted.get(_require_notice(notice_id))}
+
+
+@app.delete("/opportunities/{notice_id}/submitted")
+def unmark_submitted(notice_id: str, background: BackgroundTasks, who: Who = Depends(owner)) -> dict:
+    """Take back a Mark submitted entered by mistake. The status stays as it is."""
+    from . import submitted
+    from .record_api import _deliver
+    ok = submitted.unmark(_require_notice(notice_id), who.name)
+    if ok:
+        background.add_task(_deliver)
+    return {"ok": ok}
+
+
+@app.get("/submitted-bids")
+def submitted_bids_list(who: Who = Depends(owner)) -> dict:
+    """Every bid Julio marked submitted, newest first (owner only: has prices)."""
+    from . import submitted
+    return {"items": submitted.list_all()}
 
 
 @app.get("/opportunities/{notice_id}/decisions")

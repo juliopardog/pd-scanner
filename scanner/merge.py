@@ -13,7 +13,7 @@ from .db import (
     annotations, as_utc, bid_facts, decisions, document_checks, engine, feedback, jev_assessments, notice_aliases, rejections,
     notice_documents, notification_failures, notifications, opportunities,
     opportunity_versions, outreach_contacts, outreach_gates, outreach_messages, score_history, scores,
-    status_approvals, status_proposals, utcnow,
+    status_approvals, status_proposals, submitted_bids, utcnow,
 )
 from .identity import key_for_row, material_changed, origin_key, recency_key
 
@@ -130,6 +130,7 @@ def _repoint(conn, dup_id: str, canonical_id: str) -> None:
     _move_unique(conn, notice_documents, dup_id, canonical_id, (notice_documents.c.resource_id,))
     _move_pk(conn, document_checks, dup_id, canonical_id)
     _move_pk(conn, jev_assessments, dup_id, canonical_id)
+    _move_pk(conn, submitted_bids, dup_id, canonical_id)
 
 
 def _adopt(conn, canonical_id: str, latest: dict, now) -> None:
