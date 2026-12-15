@@ -253,3 +253,32 @@ def test_api_lists_documents_and_serves_text_to_bots(monkeypatch):
         assert len(t["documents"][0]["text"]) == 50 and t["documents"][0]["text_truncated"]
         assert c.get("/opportunities/g1/documents").status_code == 401
         assert c.get("/opportunities/nope/documents", headers=BOT).status_code == 404
+
+
+def test_sf30_amendment_forms_are_read(monkeypatch):
+    seed(notice("g1"))
+    amd = ("AMENDMENT OF SOLICITATION. Block 14: the due date is extended to December 14. "
+           "Question 13: the minimum wage floor is now EO 13658. ") * 4
+    fake_sam(monkeypatch, {"g1": [("SF30 Amendment 0002.pdf", amd.encode()), ("SF 1449.pdf", b"x"),
+                                  ("A04 SOW.txt", SOW.encode())]})
+    monkeypatch.setattr(documents, "extract_text", lambda data, ftype: data.decode())
+    documents.run(load_profiles())
+    with engine.connect() as conn:
+        rows = {r.name: r for r in conn.execute(select(notice_documents))}
+    assert rows["SF30 Amendment 0002.pdf"].status == "ok"
+    assert rows["SF 1449.pdf"].status == "skipped"           # the order form is still boilerplate
+
+
+def test_sf30_skipped_under_the_old_rule_is_read_on_the_next_check(monkeypatch):
+    seed(notice("g1"))
+    amd = ("Block 14: questions and answers are attached; the price range is $46,000 to $63,000. ") * 4
+    fake_sam(monkeypatch, {"g1": [("SF-30 0001.pdf", amd.encode())]})
+    monkeypatch.setattr(documents, "extract_text", lambda data, ftype: data.decode())
+    with engine.begin() as conn:   # what the old rule left behind
+        conn.execute(notice_documents.insert().values(
+            notice_id="g1", resource_id="g1-r0", name="SF-30 0001.pdf", kind="file", file_type="pdf",
+            status="skipped", detail="boilerplate (wage determination / forms)", chars=0))
+    documents.run(load_profiles())
+    with engine.connect() as conn:
+        row = conn.execute(select(notice_documents)).one()
+    assert row.status == "ok" and "$46,000" in row.text

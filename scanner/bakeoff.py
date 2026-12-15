@@ -121,8 +121,13 @@ def parts_from_notice(notice_id: str, client: Optional[httpx.Client] = None) -> 
             notice_id = by_sol.notice_id
         alias = conn.execute(select(notice_aliases.c.notice_id)
                              .where(notice_aliases.c.sam_notice_id == notice_id)).scalar()
-    sam_id = notice_id
-    stored_id = alias or notice_id
+        stored_id = alias or notice_id
+        # An amendment is a new posting on SAM.gov with its own id, and SAM lists the whole
+        # package (originals, amendments, Q&A) under the newest one. The scanner keeps that
+        # id in sam_notice_id; the permanent id is the first posting's.
+        newest = conn.execute(select(opportunities.c.sam_notice_id)
+                              .where(opportunities.c.notice_id == stored_id)).scalar()
+    sam_id = newest or notice_id
     own = client is None
     client = client or httpx.Client(timeout=60, follow_redirects=True,
                                     headers={"User-Agent": documents.USER_AGENT})

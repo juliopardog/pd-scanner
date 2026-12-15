@@ -50,7 +50,9 @@ PAUSE_SECONDS = 0.3                 # be polite to sam.gov
 
 SUPPORTED = {"pdf", "docx", "doc", "xlsx", "xls", "pptx", "txt", "rtf", "htm", "html", "csv"}
 # Boilerplate that would only add noise to keyword scoring.
-SKIP_NAME = re.compile(r"wage\s*determination|\bwd\s*\d|davis[- ]bacon|sf[- ]?1449|sf[- ]?30\b|"
+# SF-30 is not in this list: it is the amendment form, and its block 14 often holds the
+# changes themselves (new due date, answers to questions, removed clauses).
+SKIP_NAME = re.compile(r"wage\s*determination|\bwd\s*\d|davis[- ]bacon|sf[- ]?1449|"
                        r"far\s*clauses|provisions?\s*and\s*clauses", re.I)
 
 logging.getLogger("pypdf").setLevel(logging.ERROR)
@@ -211,7 +213,10 @@ def fetch_notice(client: httpx.Client, notice_id: str, existing: dict[str, dict]
         ftype = file_type(name, a.get("mimeType"))
         base["file_type"] = ftype[:16]
         prev = existing.get(rid)
-        if prev and prev["status"] in ("ok", "no_text", "skipped"):
+        # A file skipped as boilerplate under an older name rule (an SF-30) is read now.
+        reread = (prev and prev["status"] == "skipped" and not SKIP_NAME.search(name)
+                  and str(prev.get("detail") or "").startswith("boilerplate"))
+        if prev and prev["status"] in ("ok", "no_text", "skipped") and not reread:
             keep.append(rid)
             continue
         if ftype not in SUPPORTED:
@@ -341,7 +346,8 @@ def run(profiles: dict[str, dict], limit: int = MAX_NOTICES_PER_CYCLE,
                 sam_id = ((sam_ids or {}).get(notice_id)
                           or (found.sam_notice_id if found and found.sam_notice_id else notice_id))
                 existing = {r.resource_id: dict(r._mapping) for r in conn.execute(
-                    select(notice_documents.c.resource_id, notice_documents.c.status)
+                    select(notice_documents.c.resource_id, notice_documents.c.status,
+                           notice_documents.c.detail)
                     .where(notice_documents.c.notice_id == notice_id))}
             try:
                 time.sleep(PAUSE_SECONDS)

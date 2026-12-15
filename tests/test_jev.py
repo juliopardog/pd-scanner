@@ -314,3 +314,28 @@ def test_labelling_a_rejected_notice_brings_it_back_on_the_next_scan():
         conn.execute(insert(feedback).values(notice_id="late", profile_id="pardo-digital", label="bid", author="julio"))
     scoring.score_all(load_profiles())                  # unchanged notice, unchanged profile
     assert bucket_of("late")[0] != "not_useful"
+
+
+def test_excerpts_put_amendments_and_qa_before_the_original_scope():
+    from scanner.db import engine, notice_documents
+    from scanner.jev import _doc_excerpts
+    now = datetime.now(timezone.utc)
+    # The NOAA carpet RFQ's six files, oldest first (sizes from the stored package).
+    files = [("1305M327Q0043 Solicitation.pdf", 79_526, 30), ("Statement of Work.pdf", 7_029, 30),
+             ("DBA FL1.pdf", 13_000, 30), ("DBA FL2.pdf", 13_000, 30),
+             ("1305M327Q0043 Amendment 0001.pdf", 3_594, 20),
+             ("1305M327Q0043 Amendment 0002 Questions and Answers.pdf", 23_818, 10)]
+    with engine.begin() as conn:
+        for i, (name, size, days) in enumerate(files):
+            conn.execute(notice_documents.insert().values(
+                notice_id="noaa", resource_id=f"r{i}", name=name, kind="file", file_type="pdf",
+                status="ok", text=(name[:20] + " ") * (size // 21), chars=size,
+                posted_at=now - timedelta(days=days)))
+        order = [line[4:-4] for line in _doc_excerpts(conn, "noaa").splitlines() if line.startswith("=== ")]
+        small = _doc_excerpts(conn, "noaa", total=30_000, per_file=12_000)
+    assert order[:4] == ["1305M327Q0043 Amendment 0002 Questions and Answers.pdf",
+                         "1305M327Q0043 Amendment 0001.pdf",
+                         "Statement of Work.pdf", "1305M327Q0043 Solicitation.pdf"]
+    # Jev's smaller budget still gets the whole statement of work after both amendments
+    assert "Amendment 0002" in small and "Amendment 0001" in small
+    assert small.count("Statement of Work.pd") >= 7_029 // 21
