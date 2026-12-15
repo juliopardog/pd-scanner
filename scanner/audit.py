@@ -32,8 +32,16 @@ _SECRET_KEY = re.compile(r"pass(word|wd|phrase)?|token|secret|api_?key|authori[s
 REDACTED = "[redacted]"
 
 
+def _secret_loc(loc: Any) -> bool:
+    return isinstance(loc, (list, tuple)) and any(isinstance(p, str) and _SECRET_KEY.search(p) for p in loc)
+
+
 def redact(v: Any) -> Any:
     if isinstance(v, dict):
+        if "input" in v and ("loc" in v or "type" in v):
+            # A validation error echoes what was sent: drop it where the field is a secret,
+            # and anywhere the echo itself is a dict holding one.
+            v = {**v, "input": REDACTED if _secret_loc(v.get("loc")) else v["input"]}
         return {k: (REDACTED if isinstance(k, str) and _SECRET_KEY.search(k) else redact(x)) for k, x in v.items()}
     if isinstance(v, list):
         return [redact(x) for x in v]

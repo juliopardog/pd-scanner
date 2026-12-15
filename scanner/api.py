@@ -215,6 +215,7 @@ def login(body: LoginIn, request: Request, response: Response) -> dict:
         limiter.fail(key)
         raise HTTPException(401, "Wrong password.")
     limiter.reset(key)
+    audit.set_who(request, settings.dashboard_user, "human")       # a wrong password stays anonymous
     token = authlib.make_session(settings.dashboard_user, _secret(), settings.dashboard_password_hash)
     response.set_cookie(authlib.COOKIE_NAME, token, max_age=authlib.SESSION_DAYS * 86400, path="/",
                         httponly=True, secure=True, samesite="strict")
@@ -225,6 +226,9 @@ def login(body: LoginIn, request: Request, response: Response) -> dict:
 def logout(request: Request, response: Response) -> dict:
     if request.headers.get("origin") and not _same_origin(request):
         raise HTTPException(403, "cross-site request blocked")
+    user = _session_user(request)
+    if user:
+        audit.set_who(request, user, "human")
     response.delete_cookie(authlib.COOKIE_NAME, path="/", httponly=True, secure=True, samesite="strict")
     return {"ok": True}
 

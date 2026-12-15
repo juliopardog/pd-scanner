@@ -109,16 +109,30 @@ def test_a_bot_mark_keeps_what_julio_entered(client):
     assert row["proposal_file"] == "NOAA carpet proposal v3.pdf"
 
 
-def test_a_bot_that_cant_set_statuses_can_still_mark_it_if_listed(client, monkeypatch):
+def test_a_bot_that_cant_set_statuses_marks_it_and_proposes_the_status(client, monkeypatch):
     from scanner.config import settings
     monkeypatch.setattr(settings, "bot_status_setters", ())        # like Bid Writer and Geoffrey
     seed(notice("n1"), notice("n2"))
-    assert client.put("/opportunities/n1/submitted", headers=BOT, json=BODY).status_code == 200
-    assert client.get("/opportunities/n1/brief", headers=BOT).json()["status"]["status"] == "bid"
+    r = client.put("/opportunities/n1/submitted", headers=BOT, json=BODY)
+    assert r.status_code == 200 and r.json()["status_proposed"] is True
+    assert client.get("/opportunities/n1/submitted", headers=OWNER).json()["submitted"]["total_price"] == 48250.5
+    brief = client.get("/opportunities/n1/brief", headers=BOT).json()
+    assert not brief["status"] or brief["status"]["status"] != "bid"         # the status waits for Julio
+    props = client.get("/status-proposals", headers=OWNER, params={"notice_id": "n1"}).json()
+    props = props.get("items", props) if isinstance(props, dict) else props
+    assert [(p["status"], p["author"]) for p in props] == [("bid", "grok-test")]
     monkeypatch.setattr(settings, "bot_submit_markers", ())        # a bot not on the list
     r = client.put("/opportunities/n2/submitted", headers=BOT, json=BODY)
     assert r.status_code == 403 and "can't mark or read submitted bids" in r.json()["detail"]
     assert client.get("/opportunities/n2/submitted", headers=OWNER).json() == {"submitted": None}
+
+
+def test_bots_see_agency_text_labelled(client):
+    seed(notice("n1"))
+    client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY)
+    item = client.get("/submitted-bids", headers=BOT).json()["items"][0]
+    assert "title" in item["untrusted_fields"] and item["untrusted_notice"]
+    assert "untrusted_fields" not in client.get("/submitted-bids", headers=OWNER).json()["items"][0]
 
 
 def test_bot_mark_shows_in_bots_changed_until_julio_undoes_or_remarks_it(client):

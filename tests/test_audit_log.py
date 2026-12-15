@@ -71,3 +71,24 @@ def test_display_names_default_to_julios_names():
     s = Settings()
     assert [s.display_name(n) for n in ("bidsculper", "board-keeper", "partner-finder", "bid-writer", "julio")] == [
         "BidSculper", "Penny", "Geoffrey", "Bid Writer", "julio"]
+
+
+def test_a_password_echoed_in_a_validation_error_is_not_stored(client):
+    secret = "x" * 1100 + "hunter2"
+    r = client.post("/auth/login", json={"password": secret})
+    assert r.status_code == 422
+    rows = log(client)
+    assert rows and "hunter2" not in str(rows)
+
+
+def test_sign_in_and_out_are_julios(client, monkeypatch):
+    from scanner import auth as authlib
+    from scanner.config import settings
+    monkeypatch.setattr(settings, "dashboard_password_hash", authlib.hash_password("right-horse-battery"))
+    client.post("/auth/login", json={"password": "wrong-one-here"})
+    client.post("/auth/login", json={"password": "right-horse-battery"})
+    client.post("/auth/logout")
+    rows = log(client)
+    assert [(r["event"], r["actor"], r["status"]) for r in rows] == [
+        ("POST /auth/logout", "julio", 200), ("POST /auth/login", "julio", 200),
+        ("POST /auth/login", "anonymous", 401)]

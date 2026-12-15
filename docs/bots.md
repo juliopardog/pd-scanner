@@ -149,16 +149,19 @@ PUT /opportunities/{id}/submitted
 ```
 
 `submitted_on` is the day it was sent (Eastern), never in the future. Everything else is
-optional. Fields you leave out keep what Julio entered. The bid's status becomes `bid` if
-it isn't already, and you get a `status_note` fact with the date and contracting officer
-(the price stays out of facts and briefs). Julio sees your mark in his Brief's "Bots
+optional. Fields you leave out keep what Julio entered. If the bid's status isn't `bid`
+yet, a bot that can set statuses (BidSculper, Penny) sets it; for any other bot the reply
+says `status_proposed: true` and Julio gets a proposal to set it. You also get a
+`status_note` fact with the date and contracting officer (the price stays out of facts
+and briefs). Julio sees your mark in his Brief's "Bots
 changed" card and can undo it; only he can. If he had already recorded the bid, Undo puts
 his record back as it was. If the bid isn't in the scanner (it didn't come from SAM.gov),
 add it first with `POST /opportunities` (`title`, optional `notice_id`, `agency`,
 `solicitation_number`, `url`, `deadline`), then mark it.
 
 You can read submitted bids back, price included: `GET /opportunities/{id}/submitted`
-for one, `GET /submitted-bids` for all of them, newest first.
+for one, `GET /submitted-bids` for all of them, newest first. Titles and award winners
+there are agency text, listed in `untrusted_fields`.
 
 ### The audit log
 

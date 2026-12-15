@@ -86,10 +86,21 @@ def mark(notice_id: str, who: str, submitted_on: date, total_price: Optional[flo
         else:
             c.execute(update(submitted_bids).where(submitted_bids.c.notice_id == notice_id).values(**values))
         current = bidrecord.julio_status(c, notice_id)
+        proposed = False
         if not current or current.get("status") != "bid":
-            bidrecord.set_status(notice_id, "bid", who, note="Marked submitted", conn=c, profile_id=profile_id,
-                                 on_behalf_of=bidrecord.JULIO if by_bot else None)
-        return _row(c.execute(select(submitted_bids).where(submitted_bids.c.notice_id == notice_id)).one())
+            if by_bot and not bidrecord.can_set_status(who):
+                # A bot outside SCANNER_BOT_STATUS_SETTERS records the submission, but the
+                # status change stays a proposal for Julio (AGENTS.md rule 3).
+                bidrecord.propose_status(notice_id, who, "bid", f"{who} marked this bid submitted, "
+                                         f"sent {submitted_on.isoformat()}.", conn=c)
+                proposed = True
+            else:
+                bidrecord.set_status(notice_id, "bid", who, note="Marked submitted", conn=c, profile_id=profile_id,
+                                     on_behalf_of=bidrecord.JULIO if by_bot else None)
+        out = _row(c.execute(select(submitted_bids).where(submitted_bids.c.notice_id == notice_id)).one())
+        if proposed:
+            out["status_proposed"] = True
+        return out
 
 
 def _fact_open(conn, fact_id: int) -> bool:
@@ -111,12 +122,17 @@ def can_mark(bot: str) -> bool:
     return (bot or "").strip().lower() in settings.bot_submit_markers
 
 
+OUTSIDE_TEXT = ("title", "solicitation_number", "award_watch.winner", "award_watch.suggestion")
+
+
 def for_bot(row: dict) -> dict:
     """What a bot reads: the whole record, price included, minus the undo copy of Julio's
-    earlier entry (the audit log keeps that)."""
+    earlier entry (the audit log keeps that). Agency-written fields are labelled."""
+    from .untrusted import label
     out = {k: v for k, v in row.items() if k != "before_bot"}
     out["price_saved"] = row.get("total_price") is not None
-    return out
+    present = [f for f in OUTSIDE_TEXT if (f.split(".")[0] in out)]
+    return label(out, present) if present else out
 
 
 def bot_marks(since, profile_id: Optional[str] = None) -> list[dict]:
