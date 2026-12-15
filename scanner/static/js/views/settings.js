@@ -24,6 +24,13 @@ function restoreLine(b) {
   return r.status === "ok" ? html`<span class="ok">Passed</span> ${ago(r.started_at)}` : html`<span class="warn">Failed</span> ${ago(r.started_at)} · ${r.stats.error || ""}`;
 }
 
+/** Which commit the laptop runs (ops/stamp-build.sh before each deploy). */
+function buildLine(b) {
+  if (!b || !b.url) return html`<span class="warn">Unknown</span> · run <code>ops/stamp-build.sh</code> in your git clone before copying files over`;
+  const when = b.committed_at ? ` · committed ${ago(b.committed_at)}` : "";
+  return html`<a href="${b.url}" target="_blank" rel="noopener"><code>${b.short}</code></a>${b.branch ? ` on ${b.branch}` : ""}${when}${b.dirty ? html` · <span class="warn">with uncommitted changes</span>` : ""}`;
+}
+
 const yes = (b) => (b ? html`<span class="ok">Yes</span>` : html`<span class="warn">No</span>`);
 
 export async function render(el, { ctx, isCurrent }) {
@@ -97,6 +104,7 @@ export async function render(el, { ctx, isCurrent }) {
           <dl class="kv" style="margin-top:12px">
             <dt>Outside watchdog</dt><dd>${sysNow.heartbeat_configured ? html`<span class="ok">On</span> · emails you if scans stop, even if the laptop is off` : html`<span class="warn">Off</span> · set <code>SCANNER_HEARTBEAT_URL</code>`}</dd>
             <dt>Health checks</dt><dd>${(sysNow.health_events || []).length ? html`<span class="warn">${sysNow.health_events.length} open</span> · ${sysNow.health_events.map((e) => e.title).join(", ")}` : html`<span class="ok">All passing</span>`}</dd>
+            <dt>Running commit</dt><dd>${buildLine(sys.build)}</dd>
             <dt>Last backup</dt><dd>${backupLine(sysNow.backup)}</dd>
             <dt>Restore test</dt><dd>${restoreLine(sysNow.backup)}</dd>
           </dl></section>

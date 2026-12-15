@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import auth as authlib
+from . import buildinfo
 from .bidcall import apply_annotation, apply_opportunity
 from . import samcalls
 from .config import load_profiles, settings
@@ -479,6 +480,8 @@ def _system(now: Optional[datetime] = None) -> dict:
         "alerts_24h": {"sent": sum(sent_24h.values()), "failed": failed_alerts,
                        "sent_by_channel": sent_24h, "failed_by_channel": failed_24h},
         "gpr": gpr_status,
+        # Which commit is running (scanner/buildinfo.py; ops/stamp-build.sh writes it).
+        "build": buildinfo.get(),
     }
 
 
@@ -1649,6 +1652,7 @@ def settings_view(who: str = Depends(caller)) -> dict:
             "bots": sorted(set(settings.api_tokens.values())),
             "docs_public": settings.public_docs,
             "session_secret_set": bool(settings.session_secret),
+            "build": buildinfo.get(),
         },
     }
 
