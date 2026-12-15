@@ -306,6 +306,11 @@ jev_assessments = Table(
     Column("flooring_main", Float),               # 0-1: commercial flooring is the main work
     Column("it_remote", Float),                   # 0-1: IT work a small firm can do remotely
     Column("line", String(16)),                   # Choice: flooring | cloud_it | other
+    # Menu with abstain (shadow): the lane Jev picked, its confidence and the gap
+    # between the top two lanes. Added later; ensure_schema adds them.
+    Column("lane", String(16), nullable=True),    # bid | watch | research | no_bid
+    Column("lane_confidence", Float, nullable=True),
+    Column("lane_margin", Float, nullable=True),
     Column("answers", JSON),                      # Jev's full answers (probabilities, confidence)
     Column("input_tokens", Integer),
     Column("latency_ms", Integer),
@@ -1040,6 +1045,12 @@ def ensure_schema() -> None:
             for name, ddl in extra:
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        # Menu with abstain (shadow): Jev's lane pick.
+        if "jev_assessments" in inspect(conn).get_table_names():
+            have = {c["name"] for c in inspect(conn).get_columns("jev_assessments")}
+            for name, ddl in (("lane", "VARCHAR(16)"), ("lane_confidence", "FLOAT"), ("lane_margin", "FLOAT")):
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE jev_assessments ADD COLUMN {name} {ddl}"))
         # Recheck before acting: which notice version a status or proposal was made on.
         for table in ("feedback", "status_proposals"):
             if table in inspect(conn).get_table_names() and "notice_version" not in {

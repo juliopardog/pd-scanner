@@ -65,6 +65,18 @@ DEFAULT_COMPANY = (
 
 def questions(profile: dict) -> dict:
     company = ((profile.get("jev") or {}).get("company") or DEFAULT_COMPANY).strip()
+    qs = _base_questions(company)
+    m = menu(profile)
+    if m:
+        qs["lane"] = {
+            "type": "choice",
+            "instructions": f"{company}\n\nWhat should Pardo Digital do with this contract opportunity?",
+            "criteria": m["lanes"],
+        }
+    return qs
+
+
+def _base_questions(company: str) -> dict:
     return {
         "fit": {
             "type": "score",
@@ -104,6 +116,41 @@ def questions(profile: dict) -> dict:
             },
         },
     }
+
+
+# Menu with abstain (review doc section 6, idea 3). Shadow mode only for now: Jev
+# also picks a lane, the answers are stored and compared with the score, and
+# nothing moves. The cutoffs start empty (no abstain) and are set from the
+# decision log; until then the Needs you list stays empty.
+DEFAULT_LANES = {
+    "bid": "Pardo should prepare a bid: the main work is one of its lines and it can qualify",
+    "watch": "Worth following but not ready to bid (early notice, sources sought, or the files are not out)",
+    "research": "Could fit, but something must be checked first (unclear scope, staffing, bonding, site visit)",
+    "no_bid": "Pardo should pass: not its work, it can't qualify, or the deadline is too close",
+}
+
+
+def menu(profile: dict) -> Optional[dict]:
+    """The profile's jev.menu settings, or None when the menu is off."""
+    m = (profile.get("jev") or {}).get("menu")
+    if not isinstance(m, dict) or not m.get("enabled", True):
+        return None
+    lanes = m.get("lanes") or DEFAULT_LANES
+    return {"mode": m.get("mode", "shadow"), "lanes": dict(lanes),
+            "abstain_below": m.get("abstain_below"), "abstain_margin": m.get("abstain_margin")}
+
+
+def abstains(lane_confidence: Optional[float], lane_margin: Optional[float], m: Optional[dict]) -> Optional[bool]:
+    """Would the menu abstain (put the notice on Needs you)? None while no cutoff is set."""
+    if not m or (m.get("abstain_below") is None and m.get("abstain_margin") is None):
+        return None
+    if lane_confidence is None:
+        return None
+    if m.get("abstain_below") is not None and lane_confidence < float(m["abstain_below"]):
+        return True
+    if m.get("abstain_margin") is not None and lane_margin is not None and lane_margin < float(m["abstain_margin"]):
+        return True
+    return False
 
 
 def _settings(profile: dict) -> Optional[dict]:
@@ -192,7 +239,15 @@ def parse(answers: dict) -> dict:
         "flooring_main": (a.get("flooring_main") or {}).get("noul"),
         "it_remote": (a.get("it_remote") or {}).get("noul"),
         "line": (a.get("line") or {}).get("choice"),
+        "lane": None, "lane_confidence": None, "lane_margin": None,
     }
+    lane = a.get("lane") or {}
+    if lane.get("choice"):
+        probs = sorted((float(v) for v in (lane.get("probabilities") or {}).values()), reverse=True)
+        conf = lane.get("confidence")
+        out.update(lane=str(lane["choice"])[:16],
+                   lane_confidence=float(conf) if conf is not None else (probs[0] if probs else None),
+                   lane_margin=round(probs[0] - probs[1], 4) if len(probs) >= 2 else None)
     return out
 
 
@@ -282,7 +337,8 @@ def run(profiles: dict[str, dict], client: Optional[httpx.Client] = None,
             row = {"notice_id": nid, "profile_id": pid, "notice_version": opp["version"],
                    "doc_chars": doc_chars, "model": None, "answers": None, "input_tokens": None,
                    "latency_ms": None, "error": None, "assessed_at": utcnow(),
-                   "fit": None, "flooring_main": None, "it_remote": None, "line": None}
+                   "fit": None, "flooring_main": None, "it_remote": None, "line": None,
+                   "lane": None, "lane_confidence": None, "lane_margin": None}
             started = time.monotonic()
             try:
                 res = ask(build_state(opp, docs), questions(profiles[pid]), client)
@@ -328,7 +384,7 @@ def report(profile_id: str, now: Optional[datetime] = None) -> dict:
     with engine.connect() as conn:
         rows = conn.execute(
             select(j.c.notice_id, j.c.fit, j.c.flooring_main, j.c.it_remote, j.c.line, j.c.assessed_at,
-                   j.c.error, s.c.bucket, s.c.score, s.c.track, s.c.rejected_by, o.c.title,
+                   j.c.error, j.c.lane, j.c.lane_confidence, j.c.lane_margin, s.c.bucket, s.c.score, s.c.track, s.c.rejected_by, o.c.title,
                    o.c.set_aside_code, o.c.response_deadline, o.c.pop_state)
             .join(s, (s.c.notice_id == j.c.notice_id) & (s.c.profile_id == profile_id))
             .join(o, o.c.notice_id == j.c.notice_id)).all()
@@ -346,7 +402,8 @@ def report(profile_id: str, now: Optional[datetime] = None) -> dict:
                 "flooring_main": r.flooring_main, "it_remote": r.it_remote, "bucket": r.bucket,
                 "score": r.score, "rejected_by": r.rejected_by, "set_aside_code": r.set_aside_code,
                 "pop_state": r.pop_state, "response_deadline": r.response_deadline.isoformat()
-                if r.response_deadline else None, "label": labels.get(r.notice_id)}
+                if r.response_deadline else None, "label": labels.get(r.notice_id),
+                "lane": r.lane, "lane_confidence": r.lane_confidence, "lane_margin": r.lane_margin}
 
     ok = [r for r in rows if r.fit is not None]
     open_ = [r for r in ok if as_utc(r.response_deadline) is None or as_utc(r.response_deadline) >= now]
@@ -368,4 +425,43 @@ def report(profile_id: str, now: Optional[datetime] = None) -> dict:
         "labels": {"count": len(lab),
                    "avg_fit_when_interested": avg([f for l, f in lab if l in good]),
                    "avg_fit_when_not": avg([f for l, f in lab if l in bad])},
+        "menu": _menu_report(profile_id, ok, open_, labels, item),
     }
+
+
+def _bucket(v: Optional[float]) -> Optional[str]:
+    if v is None:
+        return None
+    lo = min(int(v * 10), 9) / 10
+    return f"{lo:.1f}-{lo + 0.1:.1f}"
+
+
+def _menu_report(profile_id: str, ok, open_, labels: dict, item) -> dict:
+    """Menu with abstain, shadow mode: Jev's lane picks next to today's score and
+    Julio's labels, and how its confidence and top-two gap spread, to set the cutoffs."""
+    from .config import load_profiles
+    m = menu(load_profiles().get(profile_id) or {})
+    picked = [r for r in ok if r.lane]
+    lanes: dict[str, int] = {}
+    vs_score: dict[str, dict[str, int]] = {}
+    vs_labels: dict[str, dict[str, int]] = {}
+    conf: dict[str, int] = {}
+    margin: dict[str, int] = {}
+    for r in picked:
+        lanes[r.lane] = lanes.get(r.lane, 0) + 1
+        b = vs_score.setdefault(r.lane, {})
+        b[r.bucket] = b.get(r.bucket, 0) + 1
+        if r.notice_id in labels:
+            lb = vs_labels.setdefault(r.lane, {})
+            lb[labels[r.notice_id]] = lb.get(labels[r.notice_id], 0) + 1
+        for hist, v in ((conf, r.lane_confidence), (margin, r.lane_margin)):
+            k = _bucket(v)
+            if k:
+                hist[k] = hist.get(k, 0) + 1
+    needs = [r for r in open_ if r.lane and r.notice_id not in labels
+             and abstains(r.lane_confidence, r.lane_margin, m)]
+    return {"enabled": m is not None, "mode": m["mode"] if m else None,
+            "cutoffs": {"abstain_below": m["abstain_below"], "abstain_margin": m["abstain_margin"]} if m else None,
+            "picked": len(picked), "lanes": lanes, "lane_vs_score": vs_score, "lane_vs_labels": vs_labels,
+            "confidence": dict(sorted(conf.items())), "margin": dict(sorted(margin.items())),
+            "needs_you": [item(r) for r in sorted(needs, key=lambda r: r.lane_confidence or 0)[:50]]}

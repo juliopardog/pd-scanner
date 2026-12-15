@@ -58,7 +58,8 @@ REQUIRED = ("id", "tracks", "thresholds")
 TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
 POINT_MAPS = ("naics", "psc_prefixes", "keywords", "negative_keywords")
 JEV_KEYS = {"enabled", "mode", "promote_at", "drop_below", "max_per_cycle", "remote_it_pass", "company",
-            "never_drop_set_asides"}
+            "never_drop_set_asides", "menu"}
+MENU_KEYS = {"enabled", "mode", "lanes", "abstain_below", "abstain_margin"}
 DOC_KEYS = {"enabled", "weight", "min_mentions", "max_points", "negative_weight"}
 THRESHOLD_KEYS = {"interested", "maybe", "instant_alert"}
 INTAKE_KEYS = {"uncertified_set_asides", "capture_types", "capture_phrases",
@@ -180,6 +181,24 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
             rp = jev.get("remote_it_pass")
             if rp is not None and (not _num(rp) or not 0 <= rp <= 1):
                 errors.append(f"jev.remote_it_pass is a probability from 0 to 1, got {rp!r}")
+            mn = jev.get("menu")
+            if mn is not None:
+                if not isinstance(mn, dict):
+                    errors.append("jev.menu must be a mapping")
+                else:
+                    for k in mn:
+                        if k not in MENU_KEYS:
+                            warnings.append(f"unknown key jev.menu.{k} is ignored")
+                    if mn.get("mode", "shadow") != "shadow":
+                        errors.append(f"jev.menu.mode can only be 'shadow' for now, got {mn.get('mode')!r}")
+                    lanes = mn.get("lanes")
+                    if lanes is not None and not (isinstance(lanes, dict) and len(lanes) >= 2 and all(
+                            isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in lanes.items())):
+                        errors.append("jev.menu.lanes must map at least two lane names to a description")
+                    for k in ("abstain_below", "abstain_margin"):
+                        v = mn.get(k)
+                        if v is not None and (not _num(v) or not 0 <= v <= 1):
+                            errors.append(f"jev.menu.{k} is a probability from 0 to 1, got {v!r}")
 
     tracks = profile.get("tracks")
     if tracks is not None:
