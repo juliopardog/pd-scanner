@@ -31,7 +31,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import auth as authlib
-from . import buildinfo
+from . import audit, buildinfo
 from .bidcall import apply_annotation, apply_opportunity
 from . import samcalls
 from .config import load_profiles, settings
@@ -73,6 +73,9 @@ CSP = ("default-src 'self'; script-src 'self'; "
        "font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; "
        "manifest-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'self'; "
        "form-action 'self'; object-src 'none'")
+
+
+app.add_middleware(audit.AuditMiddleware)
 
 
 @app.middleware("http")
@@ -148,15 +151,18 @@ def _authenticate(request: Request, authorization: Optional[str], touch: bool) -
         hit = credentials.lookup(token, touch=touch)
         if hit:
             name, role = hit
+            audit.set_who(request, name, "owner" if role == "owner" else "bot")
             if role != "owner" and request.method == "DELETE":
                 raise HTTPException(403, "bot credentials cannot delete anything")
             return Who(name, "owner" if role == "owner" else "bot")
     user = _session_user(request)
     if user:
+        audit.set_who(request, user, "human")
         if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
             raise HTTPException(403, "cross-site request blocked")
         return Who(user, "human")
     if settings.dev_open and not settings.api_tokens and not settings.dashboard_password_hash:
+        audit.set_who(request, "local", "local")
         return Who("local", "local")      # local dev, opened on purpose with SCANNER_DEV_OPEN=1
     if not settings.dashboard_password_hash and not token:
         # Fail closed: a missing password line must never open the dashboard.
@@ -209,6 +215,7 @@ def login(body: LoginIn, request: Request, response: Response) -> dict:
         limiter.fail(key)
         raise HTTPException(401, "Wrong password.")
     limiter.reset(key)
+    audit.set_who(request, settings.dashboard_user, "human")       # a wrong password stays anonymous
     token = authlib.make_session(settings.dashboard_user, _secret(), settings.dashboard_password_hash)
     response.set_cookie(authlib.COOKIE_NAME, token, max_age=authlib.SESSION_DAYS * 86400, path="/",
                         httponly=True, secure=True, samesite="strict")
@@ -219,6 +226,9 @@ def login(body: LoginIn, request: Request, response: Response) -> dict:
 def logout(request: Request, response: Response) -> dict:
     if request.headers.get("origin") and not _same_origin(request):
         raise HTTPException(403, "cross-site request blocked")
+    user = _session_user(request)
+    if user:
+        audit.set_who(request, user, "human")
     response.delete_cookie(authlib.COOKIE_NAME, path="/", httponly=True, secure=True, samesite="strict")
     return {"ok": True}
 
@@ -1608,66 +1618,91 @@ class SubmittedIn(BaseModel):
     profile_id: Optional[str] = None
 
 
+def _submit_reader(who: Who = Depends(auth)) -> Who:
+    """Julio, or one of the bots that may mark bids submitted and read them back."""
+    from . import submitted
+    if not who.is_owner and not (who.kind == "bot" and submitted.can_mark(who.name)):
+        raise HTTPException(403, f"{who.name} can't mark or read submitted bids; only Julio and his "
+                                 f"bots listed in SCANNER_BOT_SUBMIT_MARKERS can")
+    return who
+
+
 @app.put("/opportunities/{notice_id}/submitted")
-def mark_submitted(notice_id: str, body: SubmittedIn, background: BackgroundTasks,
-                   who: Who = Depends(auth)) -> dict:
+def mark_submitted(notice_id: str, body: SubmittedIn, background: BackgroundTasks, request: Request,
+                   who: Who = Depends(_submit_reader)) -> dict:
     """Mark submitted (bid tracking part 1). Records the day sent, the total price,
     the proposal file and the contracting officer; sets the status to bid. Julio,
-    or a bot that may set a bid's status (SCANNER_BOT_STATUS_SETTERS), on his behalf.
-    A bot may send the price but never gets it back; its mark shows in his Brief's
-    "Bots changed" card with Undo."""
+    or one of his bots (SCANNER_BOT_SUBMIT_MARKERS) on his behalf: a bot's mark
+    shows in his Brief's "Bots changed" card with Undo. The audit log keeps the
+    record as it was before."""
     from . import submitted
-    from .bidrecord import can_set_status
     from .record_api import _deliver
-    by_bot = not who.is_owner
-    if by_bot and not (who.kind == "bot" and can_set_status(who.name)):
-        raise HTTPException(403, f"{who.name} can't mark a bid submitted; only Julio and the bots "
-                                 f"that set bid statuses can")
+    nid = _require_notice(notice_id)
+    audit.set_before(request, {"submitted": submitted.get(nid)})
     try:
-        out = submitted.mark(_require_notice(notice_id), who.name, body.submitted_on, body.total_price,
+        out = submitted.mark(nid, who.name, body.submitted_on, body.total_price,
                              body.proposal_file, body.contracting_officer,
-                             _profile_id(body.profile_id), by_bot=by_bot)
+                             _profile_id(body.profile_id), by_bot=not who.is_owner)
     except submitted.SubmitError as e:
         raise HTTPException(e.status, e.message)
     background.add_task(_deliver)
-    return submitted.for_bot(out) if by_bot else out
+    return out if who.is_owner else submitted.for_bot(out)
 
 
 @app.get("/opportunities/{notice_id}/submitted")
-def get_submitted(notice_id: str, who: Who = Depends(owner)) -> dict:
+def get_submitted(notice_id: str, who: Who = Depends(_submit_reader)) -> dict:
     from . import submitted
-    return {"submitted": submitted.get(_require_notice(notice_id))}
+    out = submitted.get(_require_notice(notice_id))
+    return {"submitted": out if who.is_owner or out is None else submitted.for_bot(out)}
 
 
 @app.delete("/opportunities/{notice_id}/submitted")
-def unmark_submitted(notice_id: str, background: BackgroundTasks, who: Who = Depends(owner)) -> dict:
+def unmark_submitted(notice_id: str, background: BackgroundTasks, request: Request,
+                     who: Who = Depends(owner)) -> dict:
     """Take back a Mark submitted entered by mistake. The status stays as it is."""
     from . import submitted
     from .record_api import _deliver
-    ok = submitted.unmark(_require_notice(notice_id), who.name)
+    nid = _require_notice(notice_id)
+    audit.set_before(request, {"submitted": submitted.get(nid)})
+    ok = submitted.unmark(nid, who.name)
     if ok:
         background.add_task(_deliver)
     return {"ok": ok}
 
 
 @app.post("/opportunities/{notice_id}/submitted/undo-bot")
-def undo_bot_submitted(notice_id: str, background: BackgroundTasks, who: Who = Depends(owner)) -> dict:
+def undo_bot_submitted(notice_id: str, background: BackgroundTasks, request: Request,
+                       who: Who = Depends(owner)) -> dict:
     """Undo a bot's Mark submitted (the Brief's "Bots changed" card). A record the bot
     made goes; a record of Julio's that the bot changed goes back to how he left it."""
     from . import submitted
     from .record_api import _deliver
-    done = submitted.undo_bot_mark(_require_notice(notice_id), who.name)
+    nid = _require_notice(notice_id)
+    audit.set_before(request, {"submitted": submitted.get(nid)})
+    done = submitted.undo_bot_mark(nid, who.name)
     if done is None:
         raise HTTPException(409, "there's no bot mark on this bid to undo")
     background.add_task(_deliver)
-    return {"ok": True, "result": done}
+    return {"ok": True, "result": done, "submitted": submitted.get(nid)}
+
+
+@app.get("/audit-log")
+def audit_log_list(since: Optional[datetime] = None, until: Optional[datetime] = None,
+                   actor: Optional[str] = Query(default=None, max_length=64),
+                   notice_id: Optional[str] = Query(default=None, max_length=64),
+                   failed: bool = False, limit: int = Query(default=200, ge=1, le=1000),
+                   who: Who = Depends(owner)) -> dict:
+    """The audit log (like AWS CloudTrail): every change anyone asked the API for,
+    bots and Julio, allowed or refused, newest first. Owner only."""
+    return {"items": audit.recent(_utc_param(since), _utc_param(until), actor, notice_id, failed, limit)}
 
 
 @app.get("/submitted-bids")
-def submitted_bids_list(who: Who = Depends(owner)) -> dict:
-    """Every bid Julio marked submitted, newest first (owner only: has prices)."""
+def submitted_bids_list(who: Who = Depends(_submit_reader)) -> dict:
+    """Every bid marked submitted, newest first, prices included (Julio and his bots)."""
     from . import submitted
-    return {"items": submitted.list_all()}
+    items = submitted.list_all()
+    return {"items": items if who.is_owner else [submitted.for_bot(i) for i in items]}
 
 
 class DebriefIn(BaseModel):

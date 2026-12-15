@@ -105,6 +105,8 @@ def recent(hours: float = 24, profile_id: Optional[str] = None, limit: int = 100
     items += bot_marks(since, profile_id)
     items.sort(key=lambda i: i["at"] or "", reverse=True)
     items = items[:limit]
+    for i in items:
+        i["by_name"] = settings.display_name(i["by"])     # what Julio calls the bot
     return {"hours": hours, "hold_hours": settings.bot_hold_hours, "items": items,
             "counts": {"changes": len(items), "held": sum(i["held"] for i in items),
                        "undone": sum(1 for i in items if i["undone_at"])}}

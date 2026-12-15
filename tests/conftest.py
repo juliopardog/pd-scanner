@@ -19,6 +19,7 @@ os.environ.update({
     "SCANNER_DATA_DIR": str(_tmp),
     "SCANNER_API_TOKENS": f"grok-test:{BOT_TOKEN},julio:{OWNER_TOKEN}:owner",
     "SCANNER_BOT_STATUS_SETTERS": "grok-test,bidsculper,board-keeper",
+    "SCANNER_BOT_SUBMIT_MARKERS": "grok-test,bidsculper,board-keeper,bid-writer,partner-finder",
     "SCANNER_PUBLIC_URL": "https://scanner.example.test:8443",
     "SCANNER_WEBHOOK_URL": "", "SCANNER_WEBHOOK_TOKEN": "", "SCANNER_WEBHOOK_SECRET": "",
     "SMTP_HOST": "", "SMTP_USER": "", "SMTP_PASSWORD": "", "SAM_API_KEY": "",

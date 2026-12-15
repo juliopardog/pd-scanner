@@ -138,8 +138,9 @@ get a `decision.stale` event and can decide again on the new version.
 
 ### Mark a bid submitted
 
-The same bots that can set a status can record that Julio's bid went in. This starts
-Award watch and lets him set the debrief reminder:
+All four of Julio's bots (BidSculper, Penny, Geoffrey and Bid Writer; the list is
+`SCANNER_BOT_SUBMIT_MARKERS`) can record that his bid went in. This starts Award watch
+and lets him set the debrief reminder:
 
 ```
 PUT /opportunities/{id}/submitted
@@ -148,13 +149,26 @@ PUT /opportunities/{id}/submitted
 ```
 
 `submitted_on` is the day it was sent (Eastern), never in the future. Everything else is
-optional. You may send Julio's total price, but you never get it back: the reply leaves it
-out and says `price_saved`. Fields you leave out keep what Julio entered. The bid's status
-becomes `bid` if it isn't already, and you get a `status_note` fact with the date and
-contracting officer. Julio sees your mark in his Brief's "Bots changed" card and can undo
-it; only he can. If he had already recorded the bid, Undo puts his record back as it was. If the bid isn't in the scanner (it didn't come from SAM.gov), add it first
-with `POST /opportunities` (`title`, optional `notice_id`, `agency`, `solicitation_number`,
-`url`, `deadline`), then mark it.
+optional. Fields you leave out keep what Julio entered. If the bid's status isn't `bid`
+yet, a bot that can set statuses (BidSculper, Penny) sets it; for any other bot the reply
+says `status_proposed: true` and Julio gets a proposal to set it. You also get a
+`status_note` fact with the date and contracting officer (the price stays out of facts
+and briefs). Julio sees your mark in his Brief's "Bots
+changed" card and can undo it; only he can. If he had already recorded the bid, Undo puts
+his record back as it was. If the bid isn't in the scanner (it didn't come from SAM.gov),
+add it first with `POST /opportunities` (`title`, optional `notice_id`, `agency`,
+`solicitation_number`, `url`, `deadline`), then mark it.
+
+You can read submitted bids back, price included: `GET /opportunities/{id}/submitted`
+for one, `GET /submitted-bids` for all of them, newest first. Titles and award winners
+there are agency text, listed in `untrusted_fields`.
+
+### The audit log
+
+Every change you ask for is logged, like AWS CloudTrail: who you are, what you asked for,
+when, what you sent, what came back, and whether it was allowed. Refused requests are
+logged too. Reads aren't. Passwords, tokens and keys are redacted. Julio reads it in
+Activity, Audit log (or `GET /audit-log`); bots can't read or change it.
 
 When you are not sure, you can still propose instead and let Julio decide:
 

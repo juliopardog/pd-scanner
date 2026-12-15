@@ -1,4 +1,5 @@
-"""Bid tracking part 1: Mark submitted. Julio's price never reaches a bot."""
+"""Bid tracking part 1: Mark submitted. Julio's four bots may mark and read it, price included;
+the price stays out of facts, events and briefs."""
 import json
 from datetime import date, timedelta
 
@@ -24,9 +25,13 @@ def test_mark_submitted_sets_bid_and_tells_bots_without_the_price(client):
     assert "48250" not in events
 
 
-def test_only_julio_can_read_it(client):
+def test_julio_and_his_bots_can_read_it_price_included(client, monkeypatch):
     seed(notice("n1"))
     client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY)
+    assert client.get("/opportunities/n1/submitted", headers=BOT).json()["submitted"]["total_price"] == 48250.5
+    assert client.get("/submitted-bids", headers=BOT).json()["items"][0]["total_price"] == 48250.5
+    from scanner.config import settings
+    monkeypatch.setattr(settings, "bot_submit_markers", ())        # a bot not on the list
     for path in ("/opportunities/n1/submitted", "/submitted-bids"):
         assert client.get(path, headers=BOT).status_code == 403
     items = client.get("/submitted-bids", headers=OWNER).json()["items"]
@@ -78,21 +83,19 @@ def test_today_is_julios_eastern_day():
     assert today_et() == datetime.now(ET).date()
 
 
-def test_a_status_setting_bot_can_mark_it_but_never_reads_the_price(client):
+def test_a_bot_can_mark_it_and_read_the_price_but_it_stays_out_of_briefs(client):
     seed(notice("n1"))
     r = client.put("/opportunities/n1/submitted", headers=BOT, json=BODY)
     assert r.status_code == 200
     out = r.json()
-    assert "total_price" not in out and out["price_saved"] is True and out["marked_by"] == "grok-test"
-    assert "48250" not in json.dumps(out)
+    assert out["total_price"] == 48250.5 and out["price_saved"] is True and out["marked_by"] == "grok-test"
     assert client.get("/opportunities/n1/submitted", headers=OWNER).json()["submitted"]["total_price"] == 48250.5
     brief = client.get("/opportunities/n1/brief", headers=BOT).json()
     assert brief["status"]["status"] == "bid" and "48250" not in json.dumps(brief)
     with engine.connect() as c:
         events = json.dumps([e.payload for e in c.execute(select(bot_events)).all()])
     assert "48250" not in events
-    # Bots still can't read it or take it back.
-    assert client.get("/opportunities/n1/submitted", headers=BOT).status_code == 403
+    # Only Julio takes it back.
     assert client.delete("/opportunities/n1/submitted", headers=BOT).status_code == 403
 
 
@@ -106,13 +109,30 @@ def test_a_bot_mark_keeps_what_julio_entered(client):
     assert row["proposal_file"] == "NOAA carpet proposal v3.pdf"
 
 
-def test_other_bots_still_cant_mark_it(client, monkeypatch):
+def test_a_bot_that_cant_set_statuses_marks_it_and_proposes_the_status(client, monkeypatch):
     from scanner.config import settings
-    monkeypatch.setattr(settings, "bot_status_setters", ())
-    seed(notice("n1"))
+    monkeypatch.setattr(settings, "bot_status_setters", ())        # like Bid Writer and Geoffrey
+    seed(notice("n1"), notice("n2"))
     r = client.put("/opportunities/n1/submitted", headers=BOT, json=BODY)
-    assert r.status_code == 403 and "can't mark a bid submitted" in r.json()["detail"]
-    assert client.get("/opportunities/n1/submitted", headers=OWNER).json() == {"submitted": None}
+    assert r.status_code == 200 and r.json()["status_proposed"] is True
+    assert client.get("/opportunities/n1/submitted", headers=OWNER).json()["submitted"]["total_price"] == 48250.5
+    brief = client.get("/opportunities/n1/brief", headers=BOT).json()
+    assert not brief["status"] or brief["status"]["status"] != "bid"         # the status waits for Julio
+    props = client.get("/status-proposals", headers=OWNER, params={"notice_id": "n1"}).json()
+    props = props.get("items", props) if isinstance(props, dict) else props
+    assert [(p["status"], p["author"]) for p in props] == [("bid", "grok-test")]
+    monkeypatch.setattr(settings, "bot_submit_markers", ())        # a bot not on the list
+    r = client.put("/opportunities/n2/submitted", headers=BOT, json=BODY)
+    assert r.status_code == 403 and "can't mark or read submitted bids" in r.json()["detail"]
+    assert client.get("/opportunities/n2/submitted", headers=OWNER).json() == {"submitted": None}
+
+
+def test_bots_see_agency_text_labelled(client):
+    seed(notice("n1"))
+    client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY)
+    item = client.get("/submitted-bids", headers=BOT).json()["items"][0]
+    assert "title" in item["untrusted_fields"] and item["untrusted_notice"]
+    assert "untrusted_fields" not in client.get("/submitted-bids", headers=OWNER).json()["items"][0]
 
 
 def test_bot_mark_shows_in_bots_changed_until_julio_undoes_or_remarks_it(client):
@@ -121,7 +141,7 @@ def test_bot_mark_shows_in_bots_changed_until_julio_undoes_or_remarks_it(client)
     client.put("/opportunities/n2/submitted", headers=OWNER, json=BODY)
     items = [i for i in client.get("/bot-moves", headers=OWNER).json()["items"] if i["kind"] == "submitted"]
     assert [i["notice_id"] for i in items] == ["n1"]
-    assert items[0]["by"] == "grok-test" and "48250" not in json.dumps(items)
+    assert items[0]["by"] == "grok-test"
     assert client.delete("/opportunities/n1/submitted", headers=OWNER).json() == {"ok": True}
     assert not [i for i in client.get("/bot-moves", headers=OWNER).json()["items"] if i["kind"] == "submitted"]
     client.put("/opportunities/n1/submitted", headers=BOT, json=BODY)
@@ -145,13 +165,12 @@ def test_undoing_a_bot_update_puts_julios_record_back(client):
     later = date.today().isoformat()
     r = client.put("/opportunities/n1/submitted", headers=BOT, json={"submitted_on": later,
                                                                      "contracting_officer": "Sam Ortiz"})
-    assert r.status_code == 200 and "before_bot" not in r.json() and "48250" not in json.dumps(r.json())
+    assert r.status_code == 200 and "before_bot" not in r.json()
     client.put("/opportunities/n1/submitted", headers=BOT, json={"submitted_on": later})   # a second bot mark
     items = [i for i in client.get("/bot-moves", headers=OWNER).json()["items"] if i["kind"] == "submitted"]
     assert items[0]["restores"] and items[0]["note"].startswith("Updated your submitted record")
-    assert "48250" not in json.dumps(items)
     r = client.post("/opportunities/n1/submitted/undo-bot", headers=OWNER)
-    assert r.json() == {"ok": True, "result": "restored"}
+    assert r.json()["ok"] and r.json()["result"] == "restored"
     back = client.get("/opportunities/n1/submitted", headers=OWNER).json()["submitted"]
     for k in ("submitted_on", "total_price", "proposal_file", "contracting_officer"):
         assert back[k] == mine[k]
