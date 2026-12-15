@@ -96,6 +96,9 @@ class Settings:
     # A bot's no-bid / not-interested / lost waits this long in the Brief's "Bot decided"
     # list before it counts as Julio's answer. 0 turns the hold off.
     bot_hold_hours: float = float(os.getenv("SCANNER_BOT_HOLD_HOURS", "24") or 24)
+    # Research library: facts about the outside world (award history, partners,
+    # competitors) count as stale after this many days.
+    research_max_age_days: float = float(os.getenv("SCANNER_RESEARCH_MAX_AGE_DAYS", "30") or 30)
     jev_model: str = os.getenv("JEV_MODEL", "jev-latest").strip() or "jev-latest"
     jev_url: str = os.getenv("JEV_URL", "https://api.typesafe.ai/v1/systemone").strip()
     # Plain-English summaries (Claude). No key = summaries are skipped.

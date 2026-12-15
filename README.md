@@ -437,6 +437,11 @@ again (`feedback.undone_at`/`undone_by`, added on start). Two nullable
 `bot_subscriptions` columns, `signing_secret` and `send_bearer`, are created on start.
 Any other bot (`bid-writer`, `partner-finder`, an unknown name) gets `403` and proposes
 with `status-proposals` instead, so Julio decides.
+**Research library.** `GET /research` lists what any bot already found for a notice and for the
+same company, office, agency, contract or NAICS on other notices, so bots don't repeat work.
+Facts carry the notice version, an optional `subject` and an optional fenced `agency_excerpt`.
+Notice facts go stale when the notice is amended; award and partner facts go stale after
+`SCANNER_RESEARCH_MAX_AGE_DAYS` (default 30). Three nullable `bid_facts` columns are added on start.
 
 Auth is `Authorization: Bearer <token>`, one token per bot: the per-bot credentials
 above (preferred), or `name:token` pairs in `.env` under `SCANNER_API_TOKENS`. The
