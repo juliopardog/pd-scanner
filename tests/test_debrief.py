@@ -59,7 +59,7 @@ def test_marking_it_sent_ends_the_alerts(client):
     _lost()
     client.put("/opportunities/n1/debrief", headers=OWNER, json={"received_on": GOT.isoformat()})
     d = client.post("/opportunities/n1/debrief/sent", headers=OWNER, json={}).json()["debrief"]
-    assert d["requested_on"] == date.today().isoformat()
+    assert d["requested_on"] == deadlines.today_et().isoformat()
     assert _active_debrief_rows() == []
     with engine.connect() as c:
         assert debrief.active_notice_ids(c) == set()

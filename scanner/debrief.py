@@ -46,7 +46,8 @@ def set_notice(notice_id: str, who: str, received_on: date, kind: str = "award",
     from . import deadlines
     if kind not in KINDS:
         raise DebriefError(422, f"kind must be one of: {', '.join(KINDS)}")
-    if received_on > date.today():
+    from .deadlines import today_et
+    if received_on > today_et():
         raise DebriefError(422, "the day the notice reached you can't be in the future")
     if stated_deadline is not None and stated_deadline < received_on:
         raise DebriefError(422, "the notice's deadline can't be before the day it reached you")
@@ -81,9 +82,14 @@ def mark_sent(notice_id: str, sent_on: Optional[date] = None) -> dict:
                          .where(debrief_requests.c.notice_id == notice_id)).first():
             raise DebriefError(404, "no debrief reminder on this notice")
         c.execute(update(debrief_requests).where(debrief_requests.c.notice_id == notice_id).values(
-            requested_on=(sent_on or date.today()).isoformat(), updated_at=utcnow()))
+            requested_on=(sent_on or _today()).isoformat(), updated_at=utcnow()))
     deadlines.clear_manual(notice_id, "OTHER", SLOT)
     return get(notice_id)
+
+
+def _today() -> date:
+    from .deadlines import today_et
+    return today_et()
 
 
 def remove(notice_id: str) -> bool:

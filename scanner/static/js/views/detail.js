@@ -822,7 +822,7 @@ async function debriefCard(box, noticeId, rerender) {
   let rec;
   try { rec = (await get(`/opportunities/${encodeURIComponent(noticeId)}/debrief`)).debrief; }
   catch { return; }
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayET();
   const url = `/opportunities/${encodeURIComponent(noticeId)}/debrief`;
   box.hidden = false;
   mount(box, html`
