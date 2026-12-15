@@ -17,10 +17,10 @@ States:
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone  # noqa: F401
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
-from sqlalchemy import and_, func, insert, select, update
+from sqlalchemy import and_, func, insert, or_, select, update
 
 from .db import as_utc, decisions, engine, feedback, opportunities, utcnow
 
@@ -77,40 +77,83 @@ def bot_status(conn, *, notice_id: str, profile_id: Optional[str], bot: str, lab
 
 def status_set(conn, *, notice_id: str, profile_id: Optional[str], author: str, label: str,
                feedback_id: int) -> None:
-    """Any new status on a bid: earlier bot statuses on it that were still open
-    are superseded, and a won or lost ends every decision on the bid."""
-    _settle(conn, and_(decisions.c.notice_id == notice_id, decisions.c.kind == "bot_status",
-                       decisions.c.state.in_(("held", "accepted")), decisions.c.settled_at.is_(None),
-                       decisions.c.feedback_id != feedback_id,
-                       *([decisions.c.profile_id == profile_id] if profile_id else [])),
-            "superseded", f"newer_status:{author}")
-    if label in ("won", "lost"):
-        set_outcome(conn, notice_id, label)
+    """Any new status on a bid. The log follows what counts (botmoves), so a held
+    rejection doesn't supersede anything until its hold ends."""
+    reconcile(conn, notice_id)
 
 
 def undone(conn, feedback_id: int, by: str) -> None:
-    """Julio pressed Undo on a bot status."""
-    _settle(conn, and_(decisions.c.feedback_id == feedback_id, decisions.c.kind == "bot_status"),
-            "rejected", f"undo:{by}")
+    """Julio pressed Undo on a bot status. Undo is final for that row."""
+    nid = conn.execute(select(feedback.c.notice_id).where(feedback.c.id == feedback_id)).scalar()
+    _settle(conn, and_(decisions.c.feedback_id == feedback_id, decisions.c.kind == "bot_status",
+                       decisions.c.state.in_(OPEN_BOT_STATES)), "rejected", f"undo:{by}")
+    if nid:
+        reconcile(conn, nid)
+
+
+OPEN_BOT_STATES = ("held", "accepted", "superseded")   # recomputed from feedback; rejected/stale are final
+TERMINAL_LABELS = ("won", "lost")
+
+
+def reconcile(conn, notice_id: str, now: Optional[datetime] = None) -> None:
+    """Bring one bid's log in line with its feedback as it counts right now:
+    each open bot status is held, accepted (by the hold once it ends) or
+    superseded by a newer status that counts; and the outcome follows the
+    latest won/lost that counts (an undone or still-held one doesn't)."""
+    from .botmoves import REJECTION_LABELS, _replaced, counts, is_held
+    now = now or datetime.now(timezone.utc)
+    rows = conn.execute(select(decisions.c.id, decisions.c.state, decisions.c.settled_by,
+                               decisions.c.feedback_id)
+                        .where(decisions.c.notice_id == notice_id, decisions.c.kind == "bot_status",
+                               decisions.c.state.in_(OPEN_BOT_STATES))).all()
+    for d in rows:
+        fb = conn.execute(select(feedback.c.id, feedback.c.notice_id, feedback.c.label, feedback.c.author,
+                                 feedback.c.created_at, feedback.c.undone_at, feedback.c.undone_by)
+                          .where(feedback.c.id == d.feedback_id)).first()
+        if fb is None:
+            continue
+        if fb.undone_at is not None:
+            state, by = "rejected", f"undo:{fb.undone_by or 'julio'}"
+        elif _replaced(conn, [fb], now):
+            newer = conn.execute(select(feedback.c.author).where(
+                feedback.c.notice_id == fb.notice_id, feedback.c.id > fb.id, counts(now))
+                .order_by(feedback.c.id).limit(1)).scalar()
+            state, by = "superseded", f"newer_status:{newer}"
+        elif is_held(fb, now):
+            state, by = "held", None
+        else:
+            state, by = "accepted", ("hold" if fb.label in REJECTION_LABELS else None)
+        if (state, by) != (d.state, d.settled_by):
+            conn.execute(update(decisions).where(decisions.c.id == d.id).values(
+                state=state, settled_by=by, settled_at=now if by else None))
+    last = conn.execute(select(feedback.c.label).where(feedback.c.notice_id == notice_id, counts(now))
+                        .order_by(feedback.c.id.desc()).limit(1)).scalar()
+    if last in TERMINAL_LABELS:
+        conn.execute(update(decisions).where(decisions.c.notice_id == notice_id,
+                                             or_(decisions.c.outcome.is_(None), decisions.c.outcome != last))
+                     .values(outcome=last, outcome_at=now))
+    else:
+        conn.execute(update(decisions).where(decisions.c.notice_id == notice_id,
+                                             decisions.c.outcome.in_(TERMINAL_LABELS))
+                     .values(outcome=None, outcome_at=None))
 
 
 def settle_holds(now: Optional[datetime] = None, conn=None) -> int:
-    """Held rejections whose hold has ended (and that nobody undid or replaced)
-    become accepted by the hold. Safe to call any time."""
+    """Recompute every bid with an open bot status (held ones turn accepted by
+    the hold once it ends). Safe to call any time. Returns how many held rows
+    were accepted."""
     now = now or datetime.now(timezone.utc)
 
     def run(c) -> int:
-        from .botmoves import is_held
-        rows = c.execute(select(decisions.c.id, decisions.c.feedback_id)
-                         .where(decisions.c.kind == "bot_status", decisions.c.state == "held")).all()
-        n = 0
-        for r in rows:
-            fb = c.execute(select(feedback.c.label, feedback.c.author, feedback.c.created_at,
-                                  feedback.c.undone_at).where(feedback.c.id == r.feedback_id)).first()
-            if fb is None or fb.undone_at is not None or is_held(fb, now):
-                continue
-            n += _settle(c, decisions.c.id == r.id, "accepted", "hold", now)
-        return n
+        before = c.execute(select(func.count()).select_from(decisions)
+                           .where(decisions.c.kind == "bot_status", decisions.c.state == "held")).scalar()
+        for (nid,) in c.execute(select(decisions.c.notice_id).distinct()
+                                .where(decisions.c.kind == "bot_status",
+                                       decisions.c.state.in_(OPEN_BOT_STATES))).all():
+            reconcile(c, nid, now)
+        after = c.execute(select(func.count()).select_from(decisions)
+                          .where(decisions.c.kind == "bot_status", decisions.c.state == "held")).scalar()
+        return max(0, (before or 0) - (after or 0))
 
     if conn is not None:
         return run(conn)

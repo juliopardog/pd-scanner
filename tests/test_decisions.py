@@ -131,3 +131,57 @@ def test_jev_move():
     p = {"jev": {"promote_at": 75, "drop_below": 25}}
     assert [decisions.jev_move(f, p) for f in (90, 50, 10, None)] == ["promote", "keep", "drop", None]
     assert decisions.jev_move(90, {}) == "keep"
+
+
+def test_a_held_rejection_does_not_supersede_until_it_counts(client):
+    seed(notice("n1"))
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "bid"})
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "no_bid"})
+    bid, no_bid = _rows("bot_status")
+    assert (bid.state, no_bid.state) == ("accepted", "held")         # the bid still counts
+    assert client.post(f"/bot-moves/{no_bid.feedback_id}/undo", headers=OWNER).status_code == 200
+    bid, no_bid = _rows("bot_status")
+    assert (bid.state, no_bid.state) == ("accepted", "rejected")
+    # When a held one does run out its hold, it supersedes the bid.
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "not_interested"})
+    _age("n1", 25)
+    decisions.settle_holds()
+    bid, _, ni = _rows("bot_status")
+    assert (bid.state, bid.settled_by, ni.state, ni.settled_by) == (
+        "superseded", "newer_status:grok-test", "accepted", "hold")
+
+
+def test_a_hold_accepted_status_can_still_be_superseded(client):
+    seed(notice("n1"))
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "no_bid"})
+    _age("n1", 25)
+    decisions.settle_holds()
+    assert _rows("bot_status")[0].state == "accepted"
+    client.post("/opportunities/n1/feedback", headers=OWNER, json={"label": "bid"})
+    (d,) = _rows("bot_status")
+    assert (d.state, d.settled_by) == ("superseded", "newer_status:julio")
+
+
+def test_outcome_follows_what_counts(client):
+    seed(notice("n1"))
+    client.post("/opportunities/n1/status-proposals", headers=BOT,
+                json={"status": "bid", "reason": "Core flooring, 12 days to bid."})
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "lost"})   # held: not yet
+    assert {r.outcome for r in _rows()} == {None}
+    fid = _rows("bot_status")[0].feedback_id
+    _age("n1", 25)
+    decisions.settle_holds()
+    assert {r.outcome for r in _rows()} == {"lost"}
+    client.post(f"/bot-moves/{fid}/undo", headers=OWNER)
+    assert {r.outcome for r in _rows()} == {None}                     # undone: no outcome
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "won"})     # counts at once
+    assert {r.outcome for r in _rows()} == {"won"}
+
+
+def test_merged_duplicates_keep_their_decisions(client):
+    from scanner.merge import _repoint
+    seed(notice("n1"), notice("n2"))
+    client.post("/opportunities/n2/feedback", headers=BOT, json={"label": "research"})
+    with engine.begin() as c:
+        _repoint(c, "n2", "n1")
+    assert {r.notice_id for r in _rows()} == {"n1"}
