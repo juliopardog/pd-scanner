@@ -142,6 +142,8 @@ def undo(feedback_id: int, by: str) -> dict:
         if r.undone_at is None:
             conn.execute(update(feedback).where(feedback.c.id == feedback_id)
                          .values(undone_at=utcnow(), undone_by=by))
+            from .decisions import undone
+            undone(conn, feedback_id, by)
             now_status = julio_status(conn, r.notice_id)
             emit(conn, "status.changed", r.notice_id, by, payload={
                 "status": now_status["status"] if now_status else None, "undone_feedback_id": r.id,

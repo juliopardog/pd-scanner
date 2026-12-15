@@ -224,6 +224,13 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
         if approval_id is not None:
             payload["approval_id"] = approval_id
         emit(c, "status.changed", notice_id, author, payload=payload)
+        from . import decisions
+        from .credentials import owner_names
+        if author not in owner_names():
+            decisions.bot_status(c, notice_id=notice_id, profile_id=pid, bot=author, label=label,
+                                 feedback_id=fid, note=note)
+        decisions.status_set(c, notice_id=notice_id, profile_id=pid, author=author, label=label,
+                             feedback_id=fid)
         return fid
 
     if conn is not None:
@@ -306,6 +313,9 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
             notice_id=notice_id, author=author, status=status, reason=reason, state="pending",
             created_at=now)).inserted_primary_key[0]
         row = _proposal(c.execute(select(status_proposals).where(status_proposals.c.id == pid_)).one())
+        from . import decisions
+        decisions.proposed(c, notice_id=notice_id, author=author, status=status, reason=reason,
+                           proposal_id=pid_)
         if emit_events:
             from .subscriptions import emit
             emit(c, "status.proposed", notice_id, author, payload={"proposal": row})
@@ -343,6 +353,9 @@ def decide_proposal(proposal_id: int, who: str, accept: bool, note: Optional[str
             set_status(p.notice_id, p.status, who,
                        note=_clip(f"Accepted {p.author}'s proposal #{p.id}: {p.reason}"
                                   + (f" Julio: {note}" if note else ""), 4000), conn=conn)
+        from . import decisions
+        decisions.proposal_decided(conn, proposal_id=proposal_id, notice_id=p.notice_id, who=who,
+                                   accept=accept)
         out = _proposal(conn.execute(select(status_proposals).where(status_proposals.c.id == proposal_id)).one())
         from .subscriptions import emit
         emit(conn, "status.decided", p.notice_id, who, payload={"proposal": out})
