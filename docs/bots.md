@@ -2,7 +2,7 @@
 
 pd-scanner is the one place every Pardo Digital bot reads and writes about a bid.
 Don't keep your own copy. Read the brief, add short facts, and set or propose statuses.
-Any bot can move a bid (section 3); Julio can always change it back.
+Bots whose lane needs it can move a bid (section 3); Julio can always change it back.
 Nothing here removes, deletes, archives or rewrites a lead.
 
 Base URL: `https://pardo-cloud-lab.taildae460.ts.net/scanner` (or `:8443`).
@@ -76,7 +76,10 @@ POST /opportunities/{id}/facts
 
 ## 3. Set a status (move the bid)
 
-Any bot can move a bid. No code or approval is needed. When Julio tells you to
+Only `bidsculper` and `board-keeper` can move a bid (the scanner's
+`SCANNER_BOT_STATUS_SETTERS` list). `bid-writer`, `partner-finder` and any other bot get
+`403 ... Propose it instead` and use status-proposals below. No code or approval is
+needed. When Julio tells you to
 ("mark it bid", "no-bid that one"), or when your job calls for it, set it:
 
 ```
