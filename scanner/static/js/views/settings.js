@@ -1,3 +1,4 @@
+import { get } from "../api.js";
 import { ago, empty, errorBox, html, mount, skeleton, untilText } from "../ui.js";
 
 const SA_NAME = { SDVOSBC: "SDVOSB set-aside", SDVOSBS: "SDVOSB sole source", VSA: "VA veteran-owned set-aside",
@@ -108,10 +109,26 @@ export async function render(el, { ctx, isCurrent }) {
             <li><span class="pts">4</span><span><strong>Dashboard password</strong>: on the laptop run <code>cd ~/sam-scanner && python3 -m scanner.auth --write-env .env</code>, then <code>docker compose -p sam-scanner up -d --force-recreate api</code>. Everyone is signed out.</span></li>
           </ul></section>
 
+        <section class="card"><h2>Deadlines calendar</h2>
+          <div class="small" style="margin-top:8px" data-calendar>Loading…</div></section>
+
         <section class="card"><h2>Install on your phone</h2>
           <p class="small" style="margin:8px 0 0"><strong>iPhone:</strong> open this page in Safari → Share → <em>Add to Home Screen</em>. <strong>Android:</strong> Chrome menu → <em>Install app</em>. <strong>Desktop:</strong> the install icon in Chrome/Edge's address bar.</p>
         </section>
         ${sys.session_secret_set ? "" : empty("Session secret not set.", "Sign-ins reset when the api restarts. Add SCANNER_SESSION_SECRET to .env.")}
       </div>
     </div>`);
+
+  const box = el.querySelector("[data-calendar]");
+  try {
+    const cal = await get("/calendar/link");
+    if (!isCurrent() || !box) return;
+    mount(box, cal.url
+      ? html`Due dates, Q&amp;A cutoffs and site visits for notices marked ${cal.labels.join(" or ")}.
+          In Google Calendar: <em>Other calendars → + → From URL</em>, then paste this address. Keep it private: it is the key.
+          <input class="input" readonly value="${cal.url}" data-cal-url style="width:100%;margin-top:8px">
+          <div class="muted" style="margin-top:6px">Google refreshes it every few hours, so the scanner's own alerts stay the fast warning.</div>`
+      : html`Off. On the laptop run <code>python -m scanner calendar-token</code>, add the line to <code>.env</code>, restart the api, and the address shows here.`);
+    box.querySelector("[data-cal-url]")?.addEventListener("focus", (e) => e.target.select());
+  } catch { if (box) mount(box, html`<span class="muted">Not available on this server yet.</span>`); }
 }

@@ -1251,6 +1251,27 @@ def _documents(notice_id: str, include_text: bool, max_chars: int = 100_000) -> 
     return {"check": _row(check) if check else None, "documents": out}
 
 
+@app.get("/calendar/{token}.ics", include_in_schema=False)
+def calendar_feed(token: str) -> Response:
+    """Deadlines for notices Julio marked Bid or Interested, as an .ics feed for
+    Google Calendar. No login (calendar apps can't send one): the token in the
+    address is the key. 404 when SCANNER_CALENDAR_TOKEN is unset or wrong."""
+    from . import calendar_feed as cal
+    if not cal.token_ok(token):
+        raise HTTPException(404, "not found")
+    return Response(cal.ics(), media_type="text/calendar; charset=utf-8",
+                    headers={"Cache-Control": "private, max-age=900"})
+
+
+@app.get("/calendar/link")
+def calendar_link(who: Who = Depends(owner)) -> dict:
+    """Julio only: the address to paste into Google Calendar, or null while it is off."""
+    t = settings.calendar_token
+    return {"url": f"{settings.public_base_url.rstrip('/')}/calendar/{t}.ics" if t else None,
+            "labels": list(settings.calendar_labels),
+            "how": "Google Calendar > Other calendars > + > From URL. Google refreshes it every few hours."}
+
+
 @app.get("/opportunities/{notice_id}/documents")
 def get_documents(notice_id: str, include_text: bool = True,
                   max_chars: int = Query(default=100_000, ge=0, le=400_000),

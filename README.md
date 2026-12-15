@@ -330,6 +330,17 @@ data from …" banner.
 **Proposals.** Accepting a bot proposal records your decision and shows the exact YAML
 edit; it does **not** edit the profile. Apply it by hand in `config/profiles/*.yaml`.
 
+### Deadlines on your calendar
+
+The scanner can publish every deadline on the notices you marked **Bid** or **Interested**
+(offer due, questions cutoff, site visit, orals, amendment acknowledgement, your own dates)
+as a calendar feed. On the laptop run `python -m scanner calendar-token`, put the line in
+`.env`, restart the api, then copy the address from **Settings → Deadlines calendar** into
+Google Calendar (*Other calendars → + → From URL*). The token in the address is the key, so
+keep it private; a new token turns the old address off. A moved date moves the event.
+Google refreshes subscribed calendars every few hours, so the scanner's own 7-day / 72 h /
+24 h / 4 h alerts stay the fast warning.
+
 ## For the bots
 
 **Shared bid record:** bots read a one-page brief per bid, add short facts, set
