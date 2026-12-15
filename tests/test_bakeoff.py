@@ -152,3 +152,25 @@ def test_notice_accepts_a_solicitation_number(tmp_path):
             status="ok", text="Quotes due by email.", chars=20, posted_at=utcnow()))
     parts, _ = bakeoff.parts_from_notice("1305M3TEST")
     assert parts and parts[0].name.startswith("new-id")
+
+
+def test_notice_lists_files_from_the_newest_posting(monkeypatch):
+    # After amendments SAM.gov lists the whole package under the newest posting's id;
+    # the scanner's permanent id is the first posting's.
+    from scanner.db import opportunities
+    with engine.begin() as conn:
+        conn.execute(insert(opportunities).values(
+            notice_id="first-post", sam_notice_id="amendment-2", solicitation_number="1305M327Q0043",
+            title="Carpet replacement", posted_at=utcnow()))
+    asked = []
+
+    def list_resources(_c, sam_id):
+        asked.append(sam_id)
+        return [{"resourceId": "r9", "name": "Amendment 0002.txt", "type": "file"}]
+    monkeypatch.setattr(bakeoff.documents, "list_resources", list_resources)
+    monkeypatch.setattr(bakeoff.documents, "_download",
+                        lambda _c, rid: b"The due date is extended to December 14. " * 10)
+    for ref in ("1305M327Q0043", "first-post"):
+        parts, _ = bakeoff.parts_from_notice(ref)
+        assert parts and parts[0].name == "Amendment 0002.txt"
+    assert asked == ["amendment-2", "amendment-2"]

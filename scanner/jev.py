@@ -45,6 +45,11 @@ DOC_CHARS_TOTAL = 30_000             # Jev: irrelevant text lowers accuracy; kee
 DOC_CHARS_PER_FILE = 12_000
 SCOPE_NAME = re.compile(r"\b(sow|pws|soo|statement of (work|objectives)|performance work|scope|"
                         r"specification|requirements?|rfq|rfp|solicitation|combined)\b", re.I)
+# Amendments and Q&A change or answer what the original files say (due date, price range,
+# removed clauses), so they are read before the original scope files.
+AMENDMENT_NAME = re.compile(r"amend|\bamdt?\b|\bamd[\s_-]*\d|\bsf[\s_-]?30\b|\bmod(ification)?\b|"
+                            r"q\s*&\s*a|\bq\s*and\s*a\b|\bqa\b|questions?|answers?|clarification|"
+                            r"responses?\s+to", re.I)
 
 DEFAULT_COMPANY = (
     "Pardo Digital LLC is a small, service-disabled veteran-owned business (SDVOSB) in Atlanta, GA "
@@ -110,14 +115,28 @@ def _settings(profile: dict) -> Optional[dict]:
 
 # ---------------------------------------------------------------- state ---
 
+WORK_NAME = re.compile(r"\b(sow|pws|soo|statement of (work|objectives)|performance work|scope|"
+                       r"specification)", re.I)
+
+
+def _excerpt_rank(name: str) -> int:
+    if AMENDMENT_NAME.search(name):
+        return 0
+    if WORK_NAME.search(name):
+        return 1
+    return 2 if SCOPE_NAME.search(name) else 3
+
+
 def _doc_excerpts(conn, notice_id: str, total: int = DOC_CHARS_TOTAL,
                   per_file: int = DOC_CHARS_PER_FILE) -> str:
     rows = conn.execute(select(notice_documents.c.name, notice_documents.c.text)
                         .where(notice_documents.c.notice_id == notice_id,
                                notice_documents.c.status == "ok")
                         .order_by(notice_documents.c.posted_at.desc(), notice_documents.c.id)).all()
-    # statement of work / spec files first, then the rest (newest first)
-    rows = sorted(rows, key=lambda r: 0 if SCOPE_NAME.search(r.name or "") else 1)
+    # amendments and Q&A first, then the statement of work / spec, then the solicitation
+    # itself, then the rest (newest first within each), so a long solicitation can't
+    # crowd the scope out of a small budget
+    rows = sorted(rows, key=lambda r: _excerpt_rank(r.name or ""))
     parts, budget = [], total
     for r in rows:
         if budget <= 500:
