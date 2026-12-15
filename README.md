@@ -308,6 +308,9 @@ stored only as a PBKDF2-SHA256 hash (600k iterations) in `SCANNER_DASHBOARD_PASS
 the session is an HttpOnly, Secure, SameSite=Strict cookie signed with
 `SCANNER_SESSION_SECRET`, valid 30 days. Five wrong passwords in 15 minutes locks
 login for that address. Changing the password signs every session out.
+If the password hash is missing from `.env`, the API refuses every request (except
+`/health`) instead of opening up. A dev copy on the laptop can run open on purpose
+with `SCANNER_DEV_OPEN=1`; never set that on the live server.
 
 Set or change the password on the laptop (it asks twice, prints nothing secret):
 

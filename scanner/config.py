@@ -71,6 +71,11 @@ class Settings:
     dashboard_password_hash: str = os.getenv("SCANNER_DASHBOARD_PASSWORD_HASH", "").strip()
     session_secret: str = os.getenv("SCANNER_SESSION_SECRET", "").strip()
     public_docs: bool = os.getenv("SCANNER_PUBLIC_DOCS", "") == "1"
+    # 1 = with no dashboard password and no tokens in .env, the API runs open
+    # (everyone is Julio). For a laptop dev copy only; never on the live server.
+    # Blank (the default) = such a request is refused, so a blank or broken
+    # password line in .env can't open the dashboard to the internet.
+    dev_open: bool = os.getenv("SCANNER_DEV_OPEN", "") == "1"
     # Bots whose fit_assessment takes a lead off newtab.backlog. grok-analyst is
     # the old name of bidsculper; its notes already in the database still count.
     analyst_bots: tuple = tuple(n.strip().lower() for n in os.getenv(
