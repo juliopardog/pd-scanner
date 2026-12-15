@@ -19,6 +19,7 @@
   check-profile [FILE ...]  validate config/profiles/*.yaml (exit 1 on errors)
   gpr [--dry-run] [--force] [--prebids]   Georgia Procurement Registry check now (or list pre-bids)
   calendar-token            make the deadlines-calendar token line for .env
+  bakeoff --notice ID | --folder DIR [--key FILE] [--out DIR]   compare Gemini models on one bid package
 """
 from __future__ import annotations
 
@@ -79,6 +80,17 @@ def cmd_explain(notice_id: str) -> None:
             print(f"   {reason}")
 
 
+def _bakeoff(a) -> None:
+    from . import bakeoff
+    from .config import settings
+    models = tuple(m.strip() for m in a.models.split(",") if m.strip())
+    try:
+        bakeoff.run(notice_id=a.notice, folder=a.folder, answer_key=a.key,
+                    out_dir=a.out or settings.data_dir / "bakeoff", models=models)
+    except bakeoff.BakeoffError as e:
+        raise SystemExit(str(e))
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="scanner")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -136,6 +148,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--apply", action="store_true", help="write the changes (default: report only)")
     sub.add_parser("deliver-events", help="send queued bot webhook deliveries now")
     sub.add_parser("calendar-token", help="make a SCANNER_CALENDAR_TOKEN line for .env (deadlines calendar)")
+    p = sub.add_parser("bakeoff", help="send one bid package to Gemini 4 Neon and Hydrogen and compare (needs GEMINI_API_KEY)")
+    p.add_argument("--notice", help="a notice id or solicitation number already in the scanner")
+    p.add_argument("--folder", type=Path, help="a folder of the package's files instead")
+    p.add_argument("--key", type=Path, help="answer key: one requirement per line")
+    p.add_argument("--out", type=Path, help="results folder (default: data/bakeoff)")
+    p.add_argument("--models", default=",".join(("gemini-4-neon", "gemini-4-hydrogen")),
+                   help="comma-separated Gemini model ids")
     a = ap.parse_args(argv)
 
     if a.cmd == "calendar-token":   # no database needed
@@ -145,6 +164,9 @@ def main(argv: list[str] | None = None) -> None:
               "(Other calendars > + > From URL). Keep the address private: it is the key.")
         return
 
+    if a.cmd == "bakeoff" and a.folder:   # a folder needs no database
+        _bakeoff(a)
+        return
     if a.cmd == "check-profile":   # no database needed
         from .profile_check import main as check_main
         raise SystemExit(check_main(a.files or None))
@@ -198,6 +220,8 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "value":
         from . import value
         _print(value.run(load_profiles(), notice_ids=a.notice, force=a.force, echo=print))
+    elif a.cmd == "bakeoff":
+        _bakeoff(a)
     elif a.cmd == "jev":
         from . import jev
         profiles = load_profiles()
