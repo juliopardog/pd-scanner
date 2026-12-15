@@ -109,18 +109,14 @@ def test_a_bot_mark_keeps_what_julio_entered(client):
     assert row["proposal_file"] == "NOAA carpet proposal v3.pdf"
 
 
-def test_a_bot_that_cant_set_statuses_marks_it_and_proposes_the_status(client, monkeypatch):
+def test_a_bot_that_cant_set_other_statuses_still_sets_bid_when_it_marks(client, monkeypatch):
     from scanner.config import settings
     monkeypatch.setattr(settings, "bot_status_setters", ())        # like Bid Writer and Geoffrey
     seed(notice("n1"), notice("n2"))
     r = client.put("/opportunities/n1/submitted", headers=BOT, json=BODY)
-    assert r.status_code == 200 and r.json()["status_proposed"] is True
-    assert client.get("/opportunities/n1/submitted", headers=OWNER).json()["submitted"]["total_price"] == 48250.5
-    brief = client.get("/opportunities/n1/brief", headers=BOT).json()
-    assert not brief["status"] or brief["status"]["status"] != "bid"         # the status waits for Julio
-    props = client.get("/status-proposals", headers=OWNER, params={"notice_id": "n1"}).json()
-    props = props.get("items", props) if isinstance(props, dict) else props
-    assert [(p["status"], p["author"]) for p in props] == [("bid", "grok-test")]
+    assert r.status_code == 200 and "status_proposed" not in r.json()
+    assert client.get("/opportunities/n1/brief", headers=BOT).json()["status"]["status"] == "bid"
+    assert client.post("/opportunities/n2/feedback", headers=BOT, json={"label": "no_bid"}).status_code == 403
     monkeypatch.setattr(settings, "bot_submit_markers", ())        # a bot not on the list
     r = client.put("/opportunities/n2/submitted", headers=BOT, json=BODY)
     assert r.status_code == 403 and "can't mark or read submitted bids" in r.json()["detail"]

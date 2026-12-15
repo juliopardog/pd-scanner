@@ -150,8 +150,7 @@ PUT /opportunities/{id}/submitted
 
 `submitted_on` is the day it was sent (Eastern), never in the future. Everything else is
 optional. Fields you leave out keep what Julio entered. If the bid's status isn't `bid`
-yet, a bot that can set statuses (BidSculper, Penny) sets it; for any other bot the reply
-says `status_proposed: true` and Julio gets a proposal to set it. You also get a
+yet, your mark sets it, whichever of the four bots you are. You also get a
 `status_note` fact with the date and contracting officer (the price stays out of facts
 and briefs). Julio sees your mark in his Brief's "Bots
 changed" card and can undo it; only he can. If he had already recorded the bid, Undo puts
