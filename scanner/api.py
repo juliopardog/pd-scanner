@@ -101,7 +101,7 @@ class Who:
 
     @property
     def is_owner(self) -> bool:
-        """Julio: the signed-in dashboard user, an owner token, or local dev."""
+        """Julio: the signed-in dashboard user, an owner token, or local dev (SCANNER_DEV_OPEN=1)."""
         return self.kind in ("human", "owner", "local")
 
 
@@ -155,8 +155,11 @@ def _authenticate(request: Request, authorization: Optional[str], touch: bool) -
         if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
             raise HTTPException(403, "cross-site request blocked")
         return Who(user, "human")
-    if not settings.api_tokens and not settings.dashboard_password_hash:
-        return Who("local", "local")      # local dev with nothing configured
+    if settings.dev_open and not settings.api_tokens and not settings.dashboard_password_hash:
+        return Who("local", "local")      # local dev, opened on purpose with SCANNER_DEV_OPEN=1
+    if not settings.dashboard_password_hash and not token:
+        # Fail closed: a missing password line must never open the dashboard.
+        raise HTTPException(401, "Dashboard login is not set up. Run: python -m scanner dashboard-password")
     raise HTTPException(401, "invalid or missing bearer token")
 
 
@@ -952,6 +955,7 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
                     if jv else None),
             "summary": _summary(notice_id),
             "awards": _awards_item(notice_id),
+            "award_intel": _award_intel_item(notice_id),
             "watch": _watch_item(notice_id),
             "gate": _gate_item(notice_id),
             "value": _value_item(notice_id),
@@ -1142,23 +1146,49 @@ def _awards_item(notice_id: str) -> Optional[dict]:
     return awards.get(notice_id)
 
 
+def _award_intel_item(notice_id: str) -> dict:
+    from . import award_intel
+    try:
+        return award_intel.notice_view(notice_id)
+    except Exception as e:      # never break the lead page
+        return {"status": "error", "error": f"{type(e).__name__}: {e}"[:300]}
+
+
 @app.get("/opportunities/{notice_id}/awards")
 def get_awards(notice_id: str, who: str = Depends(caller)) -> dict:
     """Who won this kind of work before (USAspending.gov): past awards at this
     buying office with the same NAICS, the likely current contract (incumbent),
     and price range / SDVOSB share / top winners for the same NAICS in the same
     state (or at the same agency when the work is remote). `item` is null until
-    looked up; each scan looks up open matches."""
+    looked up; each scan looks up open matches.
+
+    `intel` (award intelligence, scanner/award_intel.py): `status` ok | partial |
+    error | not looked up | not applicable (state/local leads: USAspending is
+    federal only). `incumbent` = {status found|none, message "no incumbent found",
+    candidates[]: recipient, UEI, obligated, base + all options, start / end /
+    potential end, extent competed, set-aside, offers, usaspending.gov link,
+    `confidence` HIGH|MEDIUM|LOW and the `reason`, `recompete` flag};
+    `top_recipients` (NAICS + agency, last 3 fiscal years; sdvosb / vosb / small
+    true|false|null = unknown); `subcontracting` (subawards of the incumbent
+    candidates + primes that subcontract and their subs; self-reported, may be
+    incomplete)."""
+    from . import award_intel
     notice_id = _require_notice(notice_id)
-    return {"notice_id": notice_id, "item": _awards_item(notice_id)}
+    return {"notice_id": notice_id, "item": _awards_item(notice_id), "intel": award_intel.notice_view(notice_id)}
 
 
 @app.post("/opportunities/{notice_id}/awards")
 def refresh_awards(notice_id: str, who: str = Depends(caller)) -> dict:
-    """Look up the award history now (about eight USAspending requests, free)."""
-    from . import awards
+    """Look up the award history + award intel now (USAspending, free, no key;
+    about 8-25 polite requests). State / local leads: `not applicable`, no request."""
+    from . import award_intel, awards
     notice_id = _require_notice(notice_id)
-    row = awards.refresh(notice_id)
+    try:
+        row = awards.refresh(notice_id)
+    except awards.BudgetExhausted as e:
+        raise HTTPException(503, f"award lookup postponed: {e}")
+    if row.get("status") == award_intel.NOT_APPLICABLE:
+        return {"notice_id": notice_id, "item": None, "intel": award_intel.notice_view(notice_id)}
     if row["error"]:
         raise HTTPException(502, f"award lookup failed: {row['error']}")
     try:
@@ -1166,7 +1196,21 @@ def refresh_awards(notice_id: str, who: str = Depends(caller)) -> dict:
         value.refresh(notice_id)          # new history can move the value ladder
     except Exception:
         pass
-    return {"notice_id": notice_id, "item": _awards_item(notice_id)}
+    return {"notice_id": notice_id, "item": _awards_item(notice_id), "intel": award_intel.notice_view(notice_id)}
+
+
+@app.get("/recompete-watch")
+def recompete_watch(naics: Optional[str] = Query(default=None, pattern=r"^\d{6}$"),
+                    limit: int = Query(default=200, ge=1, le=1000),
+                    who: str = Depends(caller)) -> dict:
+    """Federal awards under Pardo's NAICS (profile) whose potential end date
+    (base + all options) is inside the recompete window (award_intel.recompete_watch,
+    default 6-18 months out), soonest first, each with the notices whose likely
+    incumbent it is. From cached USAspending data (no request made here).
+    Awards without a potential end date are counted, never flagged."""
+    from . import award_intel
+    profile, cfg = award_intel.profile_config()
+    return award_intel.watch_list(profile, cfg, naics=naics, limit=limit)
 
 
 @app.get("/opportunities/{notice_id}/value")
@@ -1246,6 +1290,27 @@ def _documents(notice_id: str, include_text: bool, max_chars: int = 100_000) -> 
             d["text_truncated"] = len(text) < (r.chars or 0)
         out.append(d)
     return {"check": _row(check) if check else None, "documents": out}
+
+
+@app.get("/calendar/{token}.ics", include_in_schema=False)
+def calendar_feed(token: str) -> Response:
+    """Deadlines for notices Julio marked Bid or Interested, as an .ics feed for
+    Google Calendar. No login (calendar apps can't send one): the token in the
+    address is the key. 404 when SCANNER_CALENDAR_TOKEN is unset or wrong."""
+    from . import calendar_feed as cal
+    if not cal.token_ok(token):
+        raise HTTPException(404, "not found")
+    return Response(cal.ics(), media_type="text/calendar; charset=utf-8",
+                    headers={"Cache-Control": "private, max-age=900"})
+
+
+@app.get("/calendar/link")
+def calendar_link(who: Who = Depends(owner)) -> dict:
+    """Julio only: the address to paste into Google Calendar, or null while it is off."""
+    t = settings.calendar_token
+    return {"url": f"{settings.public_base_url.rstrip('/')}/calendar/{t}.ics" if t else None,
+            "labels": list(settings.calendar_labels),
+            "how": "Google Calendar > Other calendars > + > From URL. Google refreshes it every few hours."}
 
 
 @app.get("/opportunities/{notice_id}/documents")

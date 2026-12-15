@@ -417,18 +417,37 @@ def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) ->
 
 
 def _awards_compact(conn, notice_id: str) -> Optional[dict]:
+    """Award history + award intel (USAspending) for the brief. State / local
+    leads get {"status": "not applicable"}; never a guessed incumbent."""
+    from . import award_intel
+    view = award_intel.notice_view(notice_id, conn=conn)
+    if view.get("status") == award_intel.NOT_APPLICABLE:
+        return {"status": award_intel.NOT_APPLICABLE, "intel": award_intel.brief_block(view)}
     r = conn.execute(select(award_lookups.c.result, award_lookups.c.fetched_at, award_lookups.c.error)
                      .where(award_lookups.c.notice_id == notice_id)).first()
     if not r or r.error:
         return None
     res = r.result or {}
     sim = res.get("similar") or {}
-    cur = res.get("likely_current") or {}
     out = {"checked_at": _iso(r.fetched_at), "similar_count": sim.get("count"),
            "sdvosb_count": sim.get("sdvosb_count")}
-    if cur:
-        out["likely_incumbent"] = _clip(f"{cur.get('recipient') or cur.get('recipient_name') or '?'}"
-                                        f" ({cur.get('amount') or cur.get('total') or '?'})", 160)
+    intel = res.get("intel")
+    if isinstance(intel, dict) and "incumbent" in intel:
+        block = award_intel.brief_block(intel)
+        out["intel"] = block
+        inc = block.get("incumbent")
+        if isinstance(inc, list) and inc:
+            top = inc[0]
+            out["likely_incumbent"] = _clip(f"{top.get('name') or '?'} ({top.get('obligated') or '?'}) "
+                                            f"[{top.get('confidence')}: {top.get('reason')}]", 300)
+        elif inc == award_intel.NO_INCUMBENT:
+            out["likely_incumbent"] = award_intel.NO_INCUMBENT
+    else:
+        cur = res.get("likely_current") or {}
+        if cur:   # a lookup from before award intel: say the match is not rated
+            out["likely_incumbent"] = _clip(f"{cur.get('recipient') or cur.get('recipient_name') or '?'}"
+                                            f" ({cur.get('amount') or cur.get('total') or '?'})"
+                                            " [confidence not rated yet: refresh the award lookup]", 200)
     return out
 
 
@@ -558,8 +577,12 @@ def brief_text(b: dict) -> str:
             lines.append(f["agency_excerpt"])        # already fenced
     if b.get("awards"):
         a = b["awards"]
-        lines.append(f"awards lookup {a.get('checked_at')}: {a.get('similar_count')} similar, "
-                     f"{a.get('sdvosb_count')} SDVOSB" + (f", incumbent {a['likely_incumbent']}" if a.get("likely_incumbent") else ""))
+        if a.get("status") != "not applicable":
+            lines.append(f"awards lookup {a.get('checked_at')}: {a.get('similar_count')} similar, "
+                         f"{a.get('sdvosb_count')} SDVOSB"
+                         + (f", incumbent {a['likely_incumbent']}" if a.get("likely_incumbent") else ""))
+        from .award_intel import brief_lines as award_lines
+        lines += award_lines(a.get("intel"))
     if b.get("bot_assessment"):
         a = b["bot_assessment"]
         lines.append(f"assessment ({a['by']}, fit {a['fit']}): {a['text']}")
