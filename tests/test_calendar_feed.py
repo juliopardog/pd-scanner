@@ -36,7 +36,7 @@ def test_feed_lists_deadlines_on_bid_and_interested_only(client, monkeypatch):
     assert body.count("BEGIN:VEVENT") == 1
     unfolded = body.replace("\r\n ", "")
     assert "SUMMARY:Questions due: Replace Flooring\\, Building 10\; Cobb" in unfolded
-    assert "UID:n1-QUESTIONS-main@pd-scanner" in unfolded
+    assert "UID:n1-QUESTIONS@pd-scanner" in unfolded
     assert f"DTSTART:{q_at.strftime('%Y%m%dT%H%M%SZ')}" in unfolded
     assert all(len(line.encode()) <= 75 for line in body.split("\r\n"))
     # Interested counts too; the link is for Julio only.
@@ -44,3 +44,18 @@ def test_feed_lists_deadlines_on_bid_and_interested_only(client, monkeypatch):
     assert client.get(f"/calendar/{TOKEN}.ics").text.count("BEGIN:VEVENT") == 2
     assert client.get("/calendar/link", headers=OWNER).json()["url"].endswith(f"/calendar/{TOKEN}.ics")
     assert client.get("/calendar/link", headers=BOT).status_code == 403
+
+
+def test_blank_label_setting_means_the_default_labels():
+    from scanner.config import calendar_label_list
+    assert calendar_label_list("") == ("bid", "interested")
+    assert calendar_label_list(" ") == ("bid", "interested")
+    assert calendar_label_list("Bid, maybe") == ("bid", "maybe")
+
+
+def test_empty_slot_and_a_slot_named_main_get_different_uids():
+    from scanner.calendar_feed import uid
+    assert uid("n1", "SITE_VISIT", "") == "n1-SITE_VISIT@pd-scanner"
+    assert uid("n1", "SITE_VISIT", None) == "n1-SITE_VISIT@pd-scanner"
+    assert uid("n1", "SITE_VISIT", "main") != uid("n1", "SITE_VISIT", "")
+    assert uid("n1", "SITE_VISIT", "a b@c") == "n1-SITE_VISIT-slot-a%20b%40c@pd-scanner"

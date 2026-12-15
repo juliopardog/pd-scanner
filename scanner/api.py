@@ -936,6 +936,9 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
         sc = conn.execute(select(scores).where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
         fb = conn.execute(select(feedback).where(feedback.c.notice_id == notice_id)
                           .order_by(feedback.c.id)).all()
+        from .bidrecord import julio_status
+        from .botmoves import is_held
+        status_now = julio_status(conn, notice_id)
         an = conn.execute(select(annotations).where(annotations.c.notice_id == notice_id)
                           .order_by(annotations.c.id)).all()
         versions = _versions(conn, dict(opp._mapping))
@@ -949,7 +952,9 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
         jv = conn.execute(select(jev_assessments).where(jev_assessments.c.notice_id == notice_id)).first()
     from .untrusted import label
     return label({"opportunity": _row(opp), "score": _row(sc) if sc else None,
-            "feedback": [_row(r) for r in fb],
+            "feedback": [{**_row(r), "held": is_held(r)} for r in fb],
+            # What counts now: undone rows and a bot's rejection on hold are left out.
+            "status_now": status_now,
             "annotations": [apply_annotation(_row(r)) for r in an],
             # added for the dashboard (bots can ignore these)
             "versions": versions, "score_history": [_row(r) for r in hist], "alerts": alerts,
@@ -971,7 +976,7 @@ OPPORTUNITY_UNTRUSTED_FIELDS = (
     "opportunity.title", "opportunity.description", "opportunity.solicitation_number", "opportunity.department",
     "opportunity.subtier", "opportunity.office", "opportunity.contact_name", "opportunity.contact_email",
     "opportunity.contact_phone", "opportunity.award_amount", "annotations", "versions", "documents",
-    "document_check", "jev", "summary", "awards", "watch", "gate", "value", "deadlines", "outreach",
+    "document_check", "jev", "summary", "awards", "award_intel", "watch", "gate", "value", "deadlines", "outreach",
     "outreach_summary")
 
 
@@ -1212,8 +1217,10 @@ def recompete_watch(naics: Optional[str] = Query(default=None, pattern=r"^\d{6}$
     incumbent it is. From cached USAspending data (no request made here).
     Awards without a potential end date are counted, never flagged."""
     from . import award_intel
+    from .untrusted import label
     profile, cfg = award_intel.profile_config()
-    return award_intel.watch_list(profile, cfg, naics=naics, limit=limit)
+    # Award descriptions, recipient names and linked notice titles are outside text.
+    return label(award_intel.watch_list(profile, cfg, naics=naics, limit=limit), ("items",))
 
 
 @app.get("/opportunities/{notice_id}/value")

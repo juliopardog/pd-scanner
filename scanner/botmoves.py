@@ -83,9 +83,13 @@ def recent(hours: float = 24, profile_id: Optional[str] = None, limit: int = 100
         q = q.where(feedback.c.profile_id == profile_id)
     with engine.connect() as conn:
         rows = conn.execute(q.order_by(feedback.c.id.desc()).limit(limit)).all()
+        replaced = _replaced(conn, rows, now)
     items = []
     for r in rows:
-        h = is_held(r, now)
+        # A newer status on the same notice (Julio's Keep, his own label, or another
+        # bot's) replaces this one: it no longer waits and Undo would change nothing.
+        rep = r.id in replaced
+        h = is_held(r, now) and not rep
         at = as_utc(r.created_at)
         items.append({
             "id": r.id, "notice_id": r.notice_id, "title": r.title,
@@ -95,10 +99,31 @@ def recent(hours: float = 24, profile_id: Optional[str] = None, limit: int = 100
             "at": at.isoformat() if at else None, "held": h,
             "counts_at": (at + timedelta(hours=settings.bot_hold_hours)).isoformat() if h and at else None,
             "undone_at": as_utc(r.undone_at).isoformat() if r.undone_at else None, "undone_by": r.undone_by,
+            "replaced": rep,
         })
     return {"hours": hours, "hold_hours": settings.bot_hold_hours, "items": items,
             "counts": {"changes": len(items), "held": sum(i["held"] for i in items),
                        "undone": sum(1 for i in items if i["undone_at"])}}
+
+
+def _replaced(conn, rows, now: Optional[datetime] = None) -> set:
+    """Ids of these feedback rows that a later row that counts (not undone and not
+    a bot rejection still on hold) on the same notice and profile has replaced.
+    A held rejection doesn't replace the status that still counts."""
+    out = set()
+    for r in rows:
+        if r.undone_at is not None:
+            continue
+        newer = conn.execute(select(feedback.c.id).where(
+            feedback.c.notice_id == r.notice_id, feedback.c.id > r.id, counts(now),
+            feedback.c.profile_id == _profile_of(conn, r.id)).limit(1)).first()
+        if newer:
+            out.add(r.id)
+    return out
+
+
+def _profile_of(conn, feedback_id: int):
+    return conn.execute(select(feedback.c.profile_id).where(feedback.c.id == feedback_id)).scalar()
 
 
 def undo(feedback_id: int, by: str) -> dict:
@@ -112,6 +137,8 @@ def undo(feedback_id: int, by: str) -> dict:
             raise UndoError(404, "no such status change")
         if r.author in set(_owners()):
             raise UndoError(400, "that one is yours; set a new status instead")
+        if r.undone_at is None and _replaced(conn, [r]):
+            raise UndoError(409, "a newer status replaced this one; change the status on the notice instead")
         if r.undone_at is None:
             conn.execute(update(feedback).where(feedback.c.id == feedback_id)
                          .values(undone_at=utcnow(), undone_by=by))

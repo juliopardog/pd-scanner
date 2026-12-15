@@ -530,7 +530,9 @@ export async function render(el, { arg, ctx, isCurrent }) {
   catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
   if (!isCurrent()) return;
   const o = d.opportunity, s = d.score || { score: 0, bucket: "not_useful", reasons: [] };
-  const latest = d.feedback.length ? d.feedback[d.feedback.length - 1] : null;
+  // The status that counts now (an undone row or a bot's no-bid on hold doesn't).
+  const cur = d.status_now;
+  const latest = cur ? { label: cur.status, author: cur.by, created_at: cur.at } : null;
   const byBot = {};
   for (const a of d.annotations) (byBot[a.author] = byBot[a.author] || []).push(a);
   const stateTxt = s.resolved_state || o.pop_state;
@@ -646,7 +648,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         <section class="card"><h2 style="margin-bottom:12px">Decision history</h2>
           ${d.feedback.length ? html`<ol class="timeline">${d.feedback.slice().reverse().map((f) => html`<li><span class="node amber"></span>
-            <div class="when">${fmtWhen(f.created_at)} · ${f.author}</div><div class="what">${labelBadge(f.label)}</div>
+            <div class="when">${fmtWhen(f.created_at)} · ${f.author}</div><div class="what">${labelBadge(f.label)}${f.undone_at ? html` <span class="small muted">undone</span>` : f.held ? html` <span class="small muted">on hold</span>` : ""}</div>
             ${f.note ? html`<div class="detail">${f.note}</div>` : ""}</li>`)}</ol>`
             : html`<p class="small muted" style="margin:0">Nobody has labeled this yet.</p>`}
         </section>

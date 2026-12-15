@@ -103,7 +103,7 @@ function botMoveRow(m) {
       <div class="s">${labelBadge(m.status)} by ${m.by} · ${when}</div>
       ${m.note ? html`<div class="s muted">${m.note.length > 160 ? m.note.slice(0, 160) + "…" : m.note}</div>` : ""}
     </div>
-    ${m.undone_at ? html`<span class="small muted">Undone</span>` : html`
+    ${m.undone_at ? html`<span class="small muted">Undone</span>` : m.replaced ? html`<span class="small muted">Replaced</span>` : html`
       ${m.held ? html`<button type="button" class="btn ghost sm" data-keep="${m.id}" data-keep-notice="${m.notice_id}" data-status="${m.status}">Keep</button>` : ""}
       <button type="button" class="btn sm" data-undo="${m.id}">Undo</button>`}
   </div>`;
@@ -119,6 +119,8 @@ function botRecap(moves) {
     <div class="card flush list" data-bot-moves>
       ${live.length ? live.slice(0, 6).map(botMoveRow)
         : html`<div style="padding:12px" class="muted small">No bot changed a status in the last 24 hours.</div>`}
+      ${live.length > 6 ? html`<details class="more-moves"><summary class="small" style="padding:8px 12px">Show ${num(live.length - 6)} more</summary>
+        ${live.slice(6).map(botMoveRow)}</details>` : ""}
     </div>`;
 }
 

@@ -32,6 +32,11 @@ def _load_dotenv(path: Path) -> None:
 _load_dotenv(ROOT / ".env")
 
 
+def calendar_label_list(raw: str) -> tuple:
+    """SCANNER_CALENDAR_LABELS: blank means the default (bid, interested)."""
+    return tuple(n.strip().lower() for n in ((raw or "").strip() or "bid,interested").split(",") if n.strip())
+
+
 @dataclass
 class Settings:
     database_url: str = os.getenv("SCANNER_DATABASE_URL", f"sqlite:///{ROOT / 'data' / 'scanner.db'}")
@@ -65,8 +70,8 @@ class Settings:
     # Deadlines calendar feed: GET /calendar/<token>.ics. Off (404) while blank.
     # Make one with: python -m scanner calendar-token
     calendar_token: str = os.getenv("SCANNER_CALENDAR_TOKEN", "").strip()
-    calendar_labels: tuple = tuple(n.strip().lower() for n in os.getenv(
-        "SCANNER_CALENDAR_LABELS", "bid,interested").split(",") if n.strip())
+    # Blank (as in .env.example) means the default, not "no labels".
+    calendar_labels: tuple = calendar_label_list(os.getenv("SCANNER_CALENDAR_LABELS", ""))
     # Schedule (read by the worker; the API reads it to say when the next scan is).
     interval_hours: float = float(os.getenv("SCANNER_INTERVAL_HOURS", "3") or 3)
     digest_hour: int = int(os.getenv("SCANNER_DIGEST_HOUR", "7") or 7)
