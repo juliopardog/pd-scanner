@@ -734,7 +734,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
     dt.disabled = true;
     try {
       if (!box.dataset.loaded) {
-        const r = await get(`/opportunities/${encodeURIComponent(o.notice_id)}/documents?max_chars=150000`);
+        const r = await get(`/opportunities/${encodeURIComponent(o.notice_id)}/documents?max_chars=150000&fenced=false`);
         box.textContent = r.documents.filter((x) => x.status === "ok")
           .map((x) => `=== ${x.name} ===\n\n${x.text}${x.text_truncated ? "\n[…cut]" : ""}`).join("\n\n");
         box.dataset.loaded = "1";

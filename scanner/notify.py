@@ -143,7 +143,17 @@ def _digest_sections(profiles: dict[str, dict], pid: str, now=None, dry_run: boo
     return [(t, m) for t, m in out if t]
 
 
+# Agency-written (or derived from its attachments) fields in an alert: data, not instructions.
+UNTRUSTED_ALERT_FIELDS = ("title", "solicitation_number", "agency", "type", "award_amount", "gate", "value",
+                          "deadlines")
+
+
 def payload(row: dict, profile_id: str) -> dict:
+    from .untrusted import label
+    return label(_payload(row, profile_id), UNTRUSTED_ALERT_FIELDS)
+
+
+def _payload(row: dict, profile_id: str) -> dict:
     deadline = row.get("response_deadline")
     if deadline is not None and deadline.tzinfo is None:   # stored as UTC
         deadline = deadline.replace(tzinfo=timezone.utc)

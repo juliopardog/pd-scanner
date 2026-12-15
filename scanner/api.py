@@ -101,7 +101,7 @@ class Who:
 
     @property
     def is_owner(self) -> bool:
-        """Julio: the signed-in dashboard user, an owner token, or local dev."""
+        """Julio: the signed-in dashboard user, an owner token, or local dev (SCANNER_DEV_OPEN=1)."""
         return self.kind in ("human", "owner", "local")
 
 
@@ -155,8 +155,11 @@ def _authenticate(request: Request, authorization: Optional[str], touch: bool) -
         if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
             raise HTTPException(403, "cross-site request blocked")
         return Who(user, "human")
-    if not settings.api_tokens and not settings.dashboard_password_hash:
-        return Who("local", "local")      # local dev with nothing configured
+    if settings.dev_open and not settings.api_tokens and not settings.dashboard_password_hash:
+        return Who("local", "local")      # local dev, opened on purpose with SCANNER_DEV_OPEN=1
+    if not settings.dashboard_password_hash and not token:
+        # Fail closed: a missing password line must never open the dashboard.
+        raise HTTPException(401, "Dashboard login is not set up. Run: python -m scanner dashboard-password")
     raise HTTPException(401, "invalid or missing bearer token")
 
 
@@ -274,9 +277,13 @@ def _latest_label(pid: str, authors: Optional[set[str]] = None):
 
     With `authors`, only their feedback counts: a bot's old Bid label is not
     Julio's answer."""
+    from .botmoves import counts, live
     q = select(feedback.c.notice_id, func.max(feedback.c.id).label("fid")).where(feedback.c.profile_id == pid)
-    if authors:   # a bot's label on Julio's say-so counts as his
+    if authors:   # a bot's label on Julio's say-so counts as his (a held bot no-bid does not yet)
         q = q.where(feedback.c.author.in_(sorted(authors)) | feedback.c.on_behalf_of.in_(sorted(authors)))
+        q = q.where(counts())
+    else:
+        q = q.where(live())
     latest = q.group_by(feedback.c.notice_id).subquery("latest_fb")
     return latest, feedback.alias("fb_label")
 
@@ -859,8 +866,12 @@ def list_opportunities(
         total = conn.execute(select(func.count()).select_from(joined).where(and_(*conds))).scalar()
         rows = conn.execute(select(*cols).select_from(joined).where(and_(*conds))
                             .order_by(*order).limit(limit).offset(offset)).all()
-    return {"profile": pid, "total": total, "limit": limit, "offset": offset,
-            "items": [apply_opportunity(_row(r)) for r in rows]}
+    from .untrusted import label
+    return label({"profile": pid, "total": total, "limit": limit, "offset": offset,
+                  "items": [apply_opportunity(_row(r)) for r in rows]},
+                 ("items[].title", "items[].description", "items[].solicitation_number", "items[].department",
+                  "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
+                  "items[].jev_line"))
 
 
 ALL_BUCKETS = ["interested", "maybe", "not_useful"]
@@ -933,7 +944,8 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
     docs = _documents(notice_id, include_text=False)
     with engine.connect() as conn:
         jv = conn.execute(select(jev_assessments).where(jev_assessments.c.notice_id == notice_id)).first()
-    return {"opportunity": _row(opp), "score": _row(sc) if sc else None,
+    from .untrusted import label
+    return label({"opportunity": _row(opp), "score": _row(sc) if sc else None,
             "feedback": [_row(r) for r in fb],
             "annotations": [apply_annotation(_row(r)) for r in an],
             # added for the dashboard (bots can ignore these)
@@ -948,7 +960,16 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "gate": _gate_item(notice_id),
             "value": _value_item(notice_id),
             "deadlines": _deadlines_item(notice_id),
-            **_outreach_items(notice_id)}
+            **_outreach_items(notice_id)}, OPPORTUNITY_UNTRUSTED_FIELDS)
+
+
+# Agency-written text (and things built from its attachments) on GET /opportunities/{id}.
+OPPORTUNITY_UNTRUSTED_FIELDS = (
+    "opportunity.title", "opportunity.description", "opportunity.solicitation_number", "opportunity.department",
+    "opportunity.subtier", "opportunity.office", "opportunity.contact_name", "opportunity.contact_email",
+    "opportunity.contact_phone", "opportunity.award_amount", "annotations", "versions", "documents",
+    "document_check", "jev", "summary", "awards", "watch", "gate", "value", "deadlines", "outreach",
+    "outreach_summary")
 
 
 def _outreach_items(notice_id: str) -> dict:
@@ -1271,14 +1292,41 @@ def _documents(notice_id: str, include_text: bool, max_chars: int = 100_000) -> 
     return {"check": _row(check) if check else None, "documents": out}
 
 
+@app.get("/calendar/{token}.ics", include_in_schema=False)
+def calendar_feed(token: str) -> Response:
+    """Deadlines for notices Julio marked Bid or Interested, as an .ics feed for
+    Google Calendar. No login (calendar apps can't send one): the token in the
+    address is the key. 404 when SCANNER_CALENDAR_TOKEN is unset or wrong."""
+    from . import calendar_feed as cal
+    if not cal.token_ok(token):
+        raise HTTPException(404, "not found")
+    return Response(cal.ics(), media_type="text/calendar; charset=utf-8",
+                    headers={"Cache-Control": "private, max-age=900"})
+
+
+@app.get("/calendar/link")
+def calendar_link(who: Who = Depends(owner)) -> dict:
+    """Julio only: the address to paste into Google Calendar, or null while it is off."""
+    t = settings.calendar_token
+    return {"url": f"{settings.public_base_url.rstrip('/')}/calendar/{t}.ics" if t else None,
+            "labels": list(settings.calendar_labels),
+            "how": "Google Calendar > Other calendars > + > From URL. Google refreshes it every few hours."}
+
+
 @app.get("/opportunities/{notice_id}/documents")
 def get_documents(notice_id: str, include_text: bool = True,
                   max_chars: int = Query(default=100_000, ge=0, le=400_000),
+                  fenced: bool = Query(default=True, description="wrap each text in AGENCY TEXT markers"),
                   who: str = Depends(caller)) -> dict:
     """The notice's attachments and their extracted text (statement of work etc.).
     `check` is null until the scanner has read this notice's files."""
+    from .untrusted import fence, label
     notice_id = _require_notice(notice_id)
-    return {"notice_id": notice_id, **_documents(notice_id, include_text, max_chars)}
+    out = {"notice_id": notice_id, **_documents(notice_id, include_text, max_chars)}
+    if include_text and fenced:
+        for d in out["documents"]:
+            d["text"] = fence(d.get("text") or "")
+    return label(out, ("documents[].name", "documents[].text", "check"))
 
 
 class ManualLead(BaseModel):
@@ -1332,6 +1380,29 @@ def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
                                         julio_said=body.julio_said)
         except bidrecord.RecordError as e:
             raise HTTPException(e.status, e.message)
+    background.add_task(_deliver)
+    return out
+
+
+@app.get("/bot-moves")
+def bot_moves(hours: float = Query(default=24, gt=0, le=168), profile: Optional[str] = None,
+              who: Who = Depends(owner)) -> dict:
+    """Julio's recap: every status a bot set in the last `hours`, newest first, plus
+    every bot no-bid still on its one-day hold ("Bot decided"). Each has an `id` for undo."""
+    from . import botmoves
+    return botmoves.recent(hours, _profile_id(profile) if profile else None)
+
+
+@app.post("/bot-moves/{feedback_id}/undo")
+def bot_move_undo(feedback_id: int, background: BackgroundTasks, who: Who = Depends(owner)) -> dict:
+    """Take back one bot status in one tap. The bid goes back to what it was before
+    (the row stays as history). Doing it twice is harmless."""
+    from . import botmoves
+    from .record_api import _deliver
+    try:
+        out = botmoves.undo(feedback_id, who.name)
+    except botmoves.UndoError as e:
+        raise HTTPException(e.status, e.message)
     background.add_task(_deliver)
     return out
 
@@ -1495,8 +1566,9 @@ def stats(profile: Optional[str] = None, who: str = Depends(caller)) -> dict:
 def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
     """Where the rules and human/bot judgement disagree. The raw material for proposals."""
     _profile_id(profile_id)
+    from .botmoves import counts
     latest = (select(feedback.c.notice_id, func.max(feedback.c.id).label("fid"))
-              .where(feedback.c.profile_id == profile_id).group_by(feedback.c.notice_id).subquery())
+              .where(feedback.c.profile_id == profile_id, counts()).group_by(feedback.c.notice_id).subquery())
     q = (select(feedback.c.notice_id, feedback.c.label, feedback.c.note, feedback.c.author,
                 scores.c.score, scores.c.bucket, scores.c.track, scores.c.reasons, scores.c.rejected_by,
                 opportunities.c.title, opportunities.c.naics, opportunities.c.psc)

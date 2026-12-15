@@ -18,6 +18,7 @@
   dashboard-password [--write-env FILE]   make the dashboard login hash for .env
   check-profile [FILE ...]  validate config/profiles/*.yaml (exit 1 on errors)
   gpr [--dry-run] [--force] [--prebids]   Georgia Procurement Registry check now (or list pre-bids)
+  calendar-token            make the deadlines-calendar token line for .env
 """
 from __future__ import annotations
 
@@ -134,7 +135,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("path", type=Path)
     p.add_argument("--apply", action="store_true", help="write the changes (default: report only)")
     sub.add_parser("deliver-events", help="send queued bot webhook deliveries now")
+    sub.add_parser("calendar-token", help="make a SCANNER_CALENDAR_TOKEN line for .env (deadlines calendar)")
     a = ap.parse_args(argv)
+
+    if a.cmd == "calendar-token":   # no database needed
+        import secrets
+        print(f"SCANNER_CALENDAR_TOKEN={secrets.token_urlsafe(32)}")
+        print("Then subscribe to <SCANNER_PUBLIC_URL>/calendar/<that token>.ics in Google Calendar "
+              "(Other calendars > + > From URL). Keep the address private: it is the key.")
+        return
 
     if a.cmd == "check-profile":   # no database needed
         from .profile_check import main as check_main

@@ -527,8 +527,9 @@ def _docs_text(conn, notice_id: str) -> tuple[str, int]:
 
 
 def _latest_labels(conn, pid: str) -> dict[str, str]:
+    from .botmoves import counts   # undone rows and held bot no-bids do not count yet
     latest = (select(feedback.c.notice_id, func.max(feedback.c.id).label("fid"))
-              .where(feedback.c.profile_id == pid).group_by(feedback.c.notice_id).subquery())
+              .where(feedback.c.profile_id == pid, counts()).group_by(feedback.c.notice_id).subquery())
     return dict(conn.execute(select(feedback.c.notice_id, feedback.c.label)
                              .join(latest, feedback.c.id == latest.c.fid)).all())
 

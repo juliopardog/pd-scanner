@@ -145,6 +145,10 @@ feedback = Table(
     # and note starts with what he said. Counts as Julio's answer.
     Column("on_behalf_of", String(64)),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+    # Julio pressed Undo on a bot's status (Brief recap). The row stays as history
+    # but no longer counts anywhere. Added later; ensure_schema adds them.
+    Column("undone_at", DateTime(timezone=True), nullable=True),
+    Column("undone_by", String(64), nullable=True),
 )
 
 # Free-form analysis a bot attaches to a notice (summary, risks, fit, next steps).
@@ -949,8 +953,15 @@ def ensure_schema() -> None:
             "ON opportunities (sam_notice_id)"))
         if "rejections" not in inspect(conn).get_table_names():
             rejections.create(conn)
-        if "on_behalf_of" not in {c["name"] for c in inspect(conn).get_columns("feedback")}:
+        fb_cols = {c["name"] for c in inspect(conn).get_columns("feedback")}
+        if "on_behalf_of" not in fb_cols:
             conn.execute(text("ALTER TABLE feedback ADD COLUMN on_behalf_of VARCHAR(64)"))
+        # Undo on a bot's status (additive, nullable; nothing is rewritten).
+        fb_ts = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
+        if "undone_at" not in fb_cols:
+            conn.execute(text(f"ALTER TABLE feedback ADD COLUMN undone_at {fb_ts}"))
+        if "undone_by" not in fb_cols:
+            conn.execute(text("ALTER TABLE feedback ADD COLUMN undone_by VARCHAR(64)"))
         if "webhook_cursors" not in inspect(conn).get_table_names():
             webhook_cursors.create(conn)
         # Subscriptions: a bot's own signing secret and opt-in Bearer header (additive).
