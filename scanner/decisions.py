@@ -112,7 +112,9 @@ def reconcile(conn, notice_id: str, now: Optional[datetime] = None) -> None:
                           .where(feedback.c.id == d.feedback_id)).first()
         if fb is None:
             continue
-        if fb.undone_at is not None:
+        if fb.undone_at is not None and fb.undone_by == "amendment":
+            state, by = "stale", "amendment"       # recheck.py: the notice changed during the hold
+        elif fb.undone_at is not None:
             state, by = "rejected", f"undo:{fb.undone_by or 'julio'}"
         elif _replaced(conn, [fb], now):
             newer = conn.execute(select(feedback.c.author).where(

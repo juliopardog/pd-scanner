@@ -1370,6 +1370,7 @@ class FeedbackIn(BaseModel):
     note: Optional[str] = Field(default=None, max_length=4000)
     approval: Optional[str] = Field(default=None, max_length=200)   # ignored (old approval codes are gone)
     julio_said: Optional[str] = Field(default=None, max_length=1000)
+    notice_version: Optional[int] = Field(default=None, ge=1)   # bots: the version you read (brief notice.version)
 
 
 @app.post("/opportunities/{notice_id}/feedback", status_code=201)
@@ -1387,7 +1388,7 @@ def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
     else:
         try:
             bidrecord.set_status_by_bot(notice_id, body.label, who.name, body.note, profile_id=pid,
-                                        julio_said=body.julio_said)
+                                        julio_said=body.julio_said, notice_version=body.notice_version)
         except bidrecord.RecordError as e:
             raise HTTPException(e.status, e.message)
     background.add_task(_deliver)

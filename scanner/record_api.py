@@ -41,6 +41,7 @@ class AnswerIn(BaseModel):
 class ProposalIn(BaseModel):
     status: Literal["bid", "no_bid", "research"]
     reason: str = Field(min_length=1, max_length=4000)
+    notice_version: Optional[int] = Field(default=None, ge=1)          # optional: the version you read
 
 
 class DecisionIn(BaseModel):
@@ -53,6 +54,7 @@ class StatusIn(BaseModel):
     note: Optional[str] = Field(default=None, max_length=4000)
     approval: Optional[str] = Field(default=None, max_length=200)       # ignored (old approval codes are gone)
     julio_said: Optional[str] = Field(default=None, max_length=1000)   # optional: what Julio told you
+    notice_version: Optional[int] = Field(default=None, ge=1)          # optional: the version you read
 
 
 class SubscriptionIn(BaseModel):
@@ -160,7 +162,8 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
     def propose(notice_id: str, body: ProposalIn, tasks: BackgroundTasks, who=Depends(auth)) -> dict:
         """Suggest bid / no_bid / research with a reason. Julio accepts or rejects it."""
         try:
-            row = rec.propose_status(canonical(notice_id), who.name, body.status, body.reason)
+            row = rec.propose_status(canonical(notice_id), who.name, body.status, body.reason,
+                                       notice_version=body.notice_version)
         except Exception as e:
             fail(e)
         tasks.add_task(_deliver)
@@ -189,7 +192,8 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
             if who.is_owner:
                 rec.set_status(nid, body.status, who.name, body.note)
             else:
-                rec.set_status_by_bot(nid, body.status, who.name, body.note, julio_said=body.julio_said)
+                rec.set_status_by_bot(nid, body.status, who.name, body.note, julio_said=body.julio_said,
+                                      notice_version=body.notice_version)
         except Exception as e:
             fail(e)
         tasks.add_task(_deliver)

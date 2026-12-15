@@ -241,4 +241,11 @@ def merge_duplicate_solicitations() -> dict:
             # Api and worker both run this at startup. Take the lock before reading
             # so the two of them don't each try to delete the same row.
             conn.execute(text("SELECT pg_advisory_xact_lock(5823901)"))
-        return _merge(conn)
+        out = _merge(conn)
+        # Recheck before acting: an amendment makes a bot's held no-bid or pending
+        # proposal stale (scanner/recheck.py). Same transaction, after the merge.
+        from .recheck import sweep
+        stale = sweep(conn)
+        if stale["statuses"] or stale["proposals"]:
+            out["stale"] = stale
+        return out

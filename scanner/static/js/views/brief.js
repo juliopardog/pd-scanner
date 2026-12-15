@@ -103,7 +103,7 @@ function botMoveRow(m) {
       <div class="s">${labelBadge(m.status)} by ${m.by} · ${when}</div>
       ${m.note ? html`<div class="s muted">${m.note.length > 160 ? m.note.slice(0, 160) + "…" : m.note}</div>` : ""}
     </div>
-    ${m.undone_at ? html`<span class="small muted">Undone</span>` : m.replaced ? html`<span class="small muted">Replaced</span>` : html`
+    ${m.undone_at ? html`<span class="small muted">${m.undone_by === "amendment" ? "Stale: notice changed" : "Undone"}</span>` : m.replaced ? html`<span class="small muted">Replaced</span>` : html`
       ${m.held ? html`<button type="button" class="btn ghost sm" data-keep="${m.id}" data-keep-notice="${m.notice_id}" data-status="${m.status}">Keep</button>` : ""}
       <button type="button" class="btn sm" data-undo="${m.id}">Undo</button>`}
   </div>`;
