@@ -208,8 +208,11 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
 
     def run(c):
         _require_notice(c, notice_id)
+        from .recheck import current_version
         fid = c.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid, label=label, note=note,
-                                                author=author, on_behalf_of=on_behalf_of)).inserted_primary_key[0]
+                                                author=author, on_behalf_of=on_behalf_of,
+                                                notice_version=current_version(c, notice_id))
+                        ).inserted_primary_key[0]
         if label in REJECTION_LABELS:
             from .scoring import profile_hash
             opp = c.execute(select(opportunities.c.type).where(opportunities.c.notice_id == notice_id)).first()
@@ -248,19 +251,26 @@ def can_set_status(bot: str) -> bool:
 
 
 def set_status_by_bot(notice_id: str, label: str, bot: str, note: Optional[str] = None,
-                      profile_id: Optional[str] = None, julio_said: Optional[str] = None) -> None:
+                      profile_id: Optional[str] = None, julio_said: Optional[str] = None,
+                      notice_version: Optional[int] = None) -> None:
     """A bot moves a bid. Only bots whose lane needs it may (SCANNER_BOT_STATUS_SETTERS);
     any other bot gets a 403 and should propose with status-proposals instead. It is
     stored under the bot's name with on_behalf_of = julio, so it counts as his answer
     and the card moves in the Brief. `julio_said` is optional; when sent, his words
-    lead the note. No award-history gate."""
+    lead the note. No award-history gate. `notice_version` is optional: the
+    version the bot read; if the notice has changed since, it is refused (409)."""
     if not can_set_status(bot):
         raise RecordError(403, f"{bot} can't set a bid's status. Propose it instead: "
                                f"POST /opportunities/{notice_id}/status-proposals")
     said = (julio_said or "").strip()
     full = (f'Julio said: "{_clip(said, 500)}"' + (f" | {note}" if note else "")) if said else note
+    from .recheck import StaleError, check_sent_version
     with engine.begin() as c:
         _require_notice(c, notice_id)
+        try:
+            check_sent_version(c, notice_id, notice_version)
+        except StaleError as e:
+            raise RecordError(409, e.message)
         set_status(notice_id, label, bot, full, conn=c, profile_id=profile_id, on_behalf_of=JULIO)
 
 
@@ -294,7 +304,7 @@ def award_evidence(conn, notice_id: str) -> Optional[str]:
 
 
 def propose_status(notice_id: str, author: str, status: str, reason: str, conn=None,
-                   emit_events: bool = True) -> dict:
+                   emit_events: bool = True, notice_version: Optional[int] = None) -> dict:
     if status not in STATUSES:
         raise RecordError(422, f"status must be one of: {', '.join(STATUSES)}")
     reason = " ".join((reason or "").split())
@@ -304,6 +314,11 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
 
     def run(c) -> dict:
         _require_notice(c, notice_id)
+        from .recheck import StaleError, check_sent_version, current_version
+        try:
+            check_sent_version(c, notice_id, notice_version)
+        except StaleError as e:
+            raise RecordError(409, e.message.replace("setting its status", "proposing a status"))
         now = utcnow()
         # A bot's newer proposal replaces its own older pending one.
         c.execute(update(status_proposals).where(
@@ -311,7 +326,7 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
             status_proposals.c.state == "pending").values(state="superseded", decided_at=now))
         pid_ = c.execute(insert(status_proposals).values(
             notice_id=notice_id, author=author, status=status, reason=reason, state="pending",
-            created_at=now)).inserted_primary_key[0]
+            created_at=now, notice_version=current_version(c, notice_id))).inserted_primary_key[0]
         row = _proposal(c.execute(select(status_proposals).where(status_proposals.c.id == pid_)).one())
         from . import decisions
         decisions.proposed(c, notice_id=notice_id, author=author, status=status, reason=reason,
@@ -335,11 +350,18 @@ def _proposal(r) -> dict:
 
 
 def decide_proposal(proposal_id: int, who: str, accept: bool, note: Optional[str] = None) -> dict:
+    # A proposal made before the notice changed is stale: the bot is asked to look
+    # again and it can't be accepted (Julio can still set the status himself).
+    from . import recheck
+    recheck.run()
     with engine.begin() as conn:
         p = conn.execute(select(status_proposals).where(status_proposals.c.id == proposal_id)).first()
         if not p:
             raise RecordError(404, "proposal not found")
         if p.state != "pending":
+            if p.state == "stale":
+                raise RecordError(409, "the notice changed after this was proposed, so the bot was asked "
+                                       "to look again; set the status yourself if you want it now")
             raise RecordError(409, f"proposal is already {p.state}")
         now = utcnow()
         conn.execute(update(status_proposals).where(status_proposals.c.id == proposal_id).values(
@@ -396,7 +418,7 @@ def julio_answered():
 
 # Bump when the brief's shape or labeling changes, so bots holding an old ETag
 # fetch the new form even if nothing about the bid changed.
-BRIEF_FORMAT = 2
+BRIEF_FORMAT = 3   # 3: notice.version (recheck before acting)
 
 
 def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) -> str:
@@ -528,6 +550,7 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
                 "agency": agency, "type": o.get("type"), "set_aside": o.get("set_aside_code"),
                 "naics": o.get("naics"), "psc": o.get("psc"), "place": place,
                 "due": _iso(o.get("response_deadline")), "link": o.get("link"), "source": o.get("source"),
+                "version": o.get("version"),
             }.items() if v},
             "fit": ({"score": round(sc.score) if sc.score is not None else None, "bucket": sc.bucket,
                      "track": sc.track, "lane": sc.lane, "pursuit": sc.pursuit,

@@ -129,6 +129,11 @@ A rejection (`no_bid`, `not_interested`, `lost`, `not_useful`) waits a day in hi
 undo any status you set; you get a `status.changed` event with `undone_feedback_id`.
 If Julio gave you the instruction in words, you may add `"julio_said": "<his words>"`;
 it is optional and goes at the front of the note. Always say why in `note`.
+You may also send `"notice_version": <n>`, the `notice.version` from the brief you read.
+If SAM changed the notice since (an amendment), the status is refused with 409: read the
+brief again first. If the notice changes while your rejection is still on its one-day hold,
+or while your proposal is still waiting for Julio, it is marked stale and never counts; you
+get a `decision.stale` event and can decide again on the new version.
 (An old `approval` field is accepted and ignored.)
 
 When you are not sure, you can still propose instead and let Julio decide:
@@ -198,6 +203,9 @@ Events:
 - `status.proposed`
 - `status.decided`
 - `status.changed`
+- `decision.stale`: the notice changed after you set a held rejection or a pending
+  proposal, so it no longer counts. `payload.bot` names whose it was; `feedback_id` or
+  `proposal_id`, `was_version` and `now_version` say which. Read the brief and decide again.
 - `outreach.updated`: a contact was added or changed, an email was logged, or the kill
   gate was set. `payload.action` is `contact.created`, `contact.updated` (with
   `changed` and, when it moved, `status_from`), `message.logged` or `gate.set`;

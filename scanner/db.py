@@ -149,6 +149,8 @@ feedback = Table(
     # but no longer counts anywhere. Added later; ensure_schema adds them.
     Column("undone_at", DateTime(timezone=True), nullable=True),
     Column("undone_by", String(64), nullable=True),
+    # The notice version the status was set on (recheck.py). Added later; ensure_schema adds it.
+    Column("notice_version", Integer, nullable=True),
 )
 
 # Free-form analysis a bot attaches to a notice (summary, risks, fit, next steps).
@@ -733,6 +735,8 @@ status_proposals = Table(
     Column("decided_at", DateTime(timezone=True), nullable=True),
     Column("decided_by", String(64), nullable=True),
     Column("decision_note", Text, nullable=True),
+    # The notice version the proposal was made on (recheck.py). Added later; ensure_schema adds it.
+    Column("notice_version", Integer, nullable=True),
 )
 
 # Decision log (review doc section 6, idea 1): one row per Jev call and per bot
@@ -1036,6 +1040,11 @@ def ensure_schema() -> None:
             for name, ddl in extra:
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        # Recheck before acting: which notice version a status or proposal was made on.
+        for table in ("feedback", "status_proposals"):
+            if table in inspect(conn).get_table_names() and "notice_version" not in {
+                    c["name"] for c in inspect(conn).get_columns(table)}:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN notice_version INTEGER"))
         if "notification_failures" in inspect(conn).get_table_names() and "alert_version" not in {
                 c["name"] for c in inspect(conn).get_columns("notification_failures")}:
             conn.execute(text("ALTER TABLE notification_failures ADD COLUMN alert_version INTEGER"))
