@@ -955,6 +955,7 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
                     if jv else None),
             "summary": _summary(notice_id),
             "awards": _awards_item(notice_id),
+            "award_intel": _award_intel_item(notice_id),
             "watch": _watch_item(notice_id),
             "gate": _gate_item(notice_id),
             "value": _value_item(notice_id),
@@ -1145,23 +1146,49 @@ def _awards_item(notice_id: str) -> Optional[dict]:
     return awards.get(notice_id)
 
 
+def _award_intel_item(notice_id: str) -> dict:
+    from . import award_intel
+    try:
+        return award_intel.notice_view(notice_id)
+    except Exception as e:      # never break the lead page
+        return {"status": "error", "error": f"{type(e).__name__}: {e}"[:300]}
+
+
 @app.get("/opportunities/{notice_id}/awards")
 def get_awards(notice_id: str, who: str = Depends(caller)) -> dict:
     """Who won this kind of work before (USAspending.gov): past awards at this
     buying office with the same NAICS, the likely current contract (incumbent),
     and price range / SDVOSB share / top winners for the same NAICS in the same
     state (or at the same agency when the work is remote). `item` is null until
-    looked up; each scan looks up open matches."""
+    looked up; each scan looks up open matches.
+
+    `intel` (award intelligence, scanner/award_intel.py): `status` ok | partial |
+    error | not looked up | not applicable (state/local leads: USAspending is
+    federal only). `incumbent` = {status found|none, message "no incumbent found",
+    candidates[]: recipient, UEI, obligated, base + all options, start / end /
+    potential end, extent competed, set-aside, offers, usaspending.gov link,
+    `confidence` HIGH|MEDIUM|LOW and the `reason`, `recompete` flag};
+    `top_recipients` (NAICS + agency, last 3 fiscal years; sdvosb / vosb / small
+    true|false|null = unknown); `subcontracting` (subawards of the incumbent
+    candidates + primes that subcontract and their subs; self-reported, may be
+    incomplete)."""
+    from . import award_intel
     notice_id = _require_notice(notice_id)
-    return {"notice_id": notice_id, "item": _awards_item(notice_id)}
+    return {"notice_id": notice_id, "item": _awards_item(notice_id), "intel": award_intel.notice_view(notice_id)}
 
 
 @app.post("/opportunities/{notice_id}/awards")
 def refresh_awards(notice_id: str, who: str = Depends(caller)) -> dict:
-    """Look up the award history now (about eight USAspending requests, free)."""
-    from . import awards
+    """Look up the award history + award intel now (USAspending, free, no key;
+    about 8-25 polite requests). State / local leads: `not applicable`, no request."""
+    from . import award_intel, awards
     notice_id = _require_notice(notice_id)
-    row = awards.refresh(notice_id)
+    try:
+        row = awards.refresh(notice_id)
+    except awards.BudgetExhausted as e:
+        raise HTTPException(503, f"award lookup postponed: {e}")
+    if row.get("status") == award_intel.NOT_APPLICABLE:
+        return {"notice_id": notice_id, "item": None, "intel": award_intel.notice_view(notice_id)}
     if row["error"]:
         raise HTTPException(502, f"award lookup failed: {row['error']}")
     try:
@@ -1169,7 +1196,21 @@ def refresh_awards(notice_id: str, who: str = Depends(caller)) -> dict:
         value.refresh(notice_id)          # new history can move the value ladder
     except Exception:
         pass
-    return {"notice_id": notice_id, "item": _awards_item(notice_id)}
+    return {"notice_id": notice_id, "item": _awards_item(notice_id), "intel": award_intel.notice_view(notice_id)}
+
+
+@app.get("/recompete-watch")
+def recompete_watch(naics: Optional[str] = Query(default=None, pattern=r"^\d{6}$"),
+                    limit: int = Query(default=200, ge=1, le=1000),
+                    who: str = Depends(caller)) -> dict:
+    """Federal awards under Pardo's NAICS (profile) whose potential end date
+    (base + all options) is inside the recompete window (award_intel.recompete_watch,
+    default 6-18 months out), soonest first, each with the notices whose likely
+    incumbent it is. From cached USAspending data (no request made here).
+    Awards without a potential end date are counted, never flagged."""
+    from . import award_intel
+    profile, cfg = award_intel.profile_config()
+    return award_intel.watch_list(profile, cfg, naics=naics, limit=limit)
 
 
 @app.get("/opportunities/{notice_id}/value")
