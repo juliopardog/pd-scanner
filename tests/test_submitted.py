@@ -59,3 +59,21 @@ def test_checks_and_undo(client):
     assert client.delete("/opportunities/n1/submitted", headers=OWNER).json() == {"ok": True}
     assert client.get("/opportunities/n1/submitted", headers=OWNER).json() == {"submitted": None}
     assert client.get("/opportunities/n1/brief", headers=OWNER).json()["status"]["status"] == "bid"
+
+
+def test_undo_replaces_the_bots_fact_with_a_correction(client):
+    seed(notice("n1"))
+    client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY)
+    assert client.delete("/opportunities/n1/submitted", headers=OWNER).json() == {"ok": True}
+    facts = json.dumps(client.get("/opportunities/n1/brief", headers=BOT).json()["facts"])
+    assert "entered by mistake" in facts and "Julio submitted the bid on" not in facts
+    again = client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY).json()
+    facts = client.get("/opportunities/n1/brief", headers=BOT).json()["facts"]
+    assert again["fact_id"] and "Julio submitted the bid on" in json.dumps(facts)
+    assert client.delete("/opportunities/nope/submitted", headers=OWNER).status_code == 404
+
+
+def test_today_is_julios_eastern_day():
+    from datetime import datetime
+    from scanner.deadlines import ET, today_et
+    assert today_et() == datetime.now(ET).date()

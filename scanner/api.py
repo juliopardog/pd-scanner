@@ -1633,10 +1633,14 @@ def get_submitted(notice_id: str, who: Who = Depends(owner)) -> dict:
 
 
 @app.delete("/opportunities/{notice_id}/submitted")
-def unmark_submitted(notice_id: str, who: Who = Depends(owner)) -> dict:
+def unmark_submitted(notice_id: str, background: BackgroundTasks, who: Who = Depends(owner)) -> dict:
     """Take back a Mark submitted entered by mistake. The status stays as it is."""
     from . import submitted
-    return {"ok": submitted.unmark(_require_notice(notice_id))}
+    from .record_api import _deliver
+    ok = submitted.unmark(_require_notice(notice_id), who.name)
+    if ok:
+        background.add_task(_deliver)
+    return {"ok": ok}
 
 
 @app.get("/submitted-bids")

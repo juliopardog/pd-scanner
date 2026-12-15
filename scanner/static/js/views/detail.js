@@ -771,12 +771,15 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
 /** Bid tracking part 1: Mark submitted. Julio only (the API answers bots with
  *  403, and then the card stays hidden). The price never leaves this card. */
+/** Today as YYYY-MM-DD on Julio's (Eastern) calendar, not UTC's. */
+const todayET = () => new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date());
+
 async function submittedCard(box, noticeId, rerender) {
   if (!box) return;
   let rec;
   try { rec = (await get(`/opportunities/${encodeURIComponent(noticeId)}/submitted`)).submitted; }
   catch { return; }
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayET();
   const money = (v) => (v == null ? "—" : "$" + Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 }));
   box.hidden = false;
   mount(box, html`

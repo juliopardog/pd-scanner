@@ -41,7 +41,8 @@ def mark(notice_id: str, who: str, submitted_on: date, total_price: Optional[flo
          profile_id: Optional[str] = None) -> dict:
     """Record (or correct) a submitted bid. Julio only; callers check that."""
     from . import bidrecord
-    if submitted_on > date.today():
+    from .deadlines import today_et
+    if submitted_on > today_et():
         raise SubmitError(422, "the submitted date can't be in the future")
     if total_price is not None and total_price < 0:
         raise SubmitError(422, "the total price can't be negative")
@@ -105,7 +106,18 @@ def list_all() -> list[dict]:
     return out
 
 
-def unmark(notice_id: str) -> bool:
-    """Take a submitted mark back (entered by mistake). The status stays as it is."""
+def unmark(notice_id: str, who: str = "julio") -> bool:
+    """Take a submitted mark back (entered by mistake). The status stays as it is,
+    and the bots' "submitted" fact is replaced by a correction, so nothing still
+    tells them the bid went in."""
+    from . import bidrecord
     with engine.begin() as c:
-        return bool(c.execute(delete(submitted_bids).where(submitted_bids.c.notice_id == notice_id)).rowcount)
+        prev = c.execute(select(submitted_bids).where(submitted_bids.c.notice_id == notice_id)).first()
+        if prev is None:
+            return False
+        if prev.fact_id and _fact_open(c, prev.fact_id):
+            bidrecord.add_fact(notice_id, who, "status_note",
+                               "Correction: the earlier note that Julio submitted this bid was entered by mistake.",
+                               conn=c, supersedes=prev.fact_id)
+        c.execute(delete(submitted_bids).where(submitted_bids.c.notice_id == notice_id))
+        return True

@@ -51,6 +51,11 @@ from .db import (
 )
 
 ET = ZoneInfo("America/New_York")
+
+
+def today_et() -> date:
+    """Julio's calendar day (the server itself runs on UTC)."""
+    return datetime.now(ET).date()
 KINDS = ("DUE", "QUESTIONS", "SITE_VISIT", "AMENDMENT_ACK", "ORAL", "OTHER")
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
