@@ -537,6 +537,11 @@ On a **new machine**: clone the repo, restore `.env` from your password manager,
 
 ## Deploy and scale path
 
+**Deploying an update to the laptop:** see [AGENTS.md](AGENTS.md#deploy-only-when-julio-asks).
+Run `ops/stamp-build.sh` in your git clone first, so **Settings → Running commit** shows
+exactly which commit is live.
+
+
 1. **Now: one small server.** On Lightsail or EC2 (t4g.small, roughly $10–15/mo), run
    `docker compose up -d`. That gives you Postgres, the API and a worker that cycles
    every 3 hours with a 7am digest. Put HTTPS in front before giving the URL to the

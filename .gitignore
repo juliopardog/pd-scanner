@@ -10,3 +10,4 @@ logs/
 *.tgz
 .claude/
 backups/
+scanner/BUILD_INFO.json
