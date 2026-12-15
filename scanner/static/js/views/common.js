@@ -44,6 +44,7 @@ export function pickCard(o, { actions = true, pursuing = false } = {}) {
 export function pursuingActions(o) {
   return html`<div class="actions" role="group" aria-label="Outcome">
     ${o.label === "won" ? "" : html`<button class="btn sm primary" data-quick="won" data-id="${o.notice_id}">Won</button>`}
+    ${o.label === "bid" ? html`<a class="btn sm" href="#/opp/${encodeURIComponent(o.notice_id)}" title="Opens the bid; Mark submitted is on its page">Mark submitted</a>` : ""}
     <button class="btn sm ghost" type="button" data-reject="${o.notice_id}">Lost / drop it</button>
   </div>
   <form class="reject-box" hidden data-reject-form="${o.notice_id}">
