@@ -186,3 +186,61 @@ def test_merging_duplicates_moves_the_watch(client):
         merge._repoint(c, "n1", "n2")
     with engine.connect() as c:
         assert {r.notice_id for r in c.execute(select(aw_table))} == {"n2"}
+
+
+def test_a_later_check_keeps_what_usaspending_added(client):
+    submitted(client)
+    sam_award()
+    gid = "CONT_AWD_36C24727P0001_3600"
+    now = datetime.now(timezone.utc)
+    award_watch.run(load_profiles(), usa=FakeUsa([usa_row(gid)], {gid: usa_detail(gid, None, offers="7")}), now=now)
+    award_watch.run(load_profiles(), usa=FakeUsa(fail=RuntimeError("503")), now=now + timedelta(days=1))
+    w = award_watch.get("n1")
+    assert (w["offers"], w["winner_uei"], w["source"]) == (7, "ACMEUEI00001", "sam+usaspending")
+    assert w["award_url"].endswith(gid)
+
+
+def test_the_match_can_sit_past_the_first_few_candidates(client, monkeypatch):
+    submitted(client)
+    monkeypatch.setattr(award_watch, "MAX_NEW_DETAILS", 2)
+    rows = [usa_row(f"CONT_AWD_36C24727P{i:04d}_3600", f"FIRM {i}") for i in range(10, 16)]
+    details = {r["generated_internal_id"]: usa_detail(r["generated_internal_id"], "SOL-other") for r in rows}
+    hit = rows[-1]["generated_internal_id"]
+    details[hit] = usa_detail(hit, "SOL-n1", name="FIRM 15", uei="FIRMUEI00015")
+    now = datetime.now(timezone.utc)
+    seen = []
+    for day in range(3):                       # 2 new details a day; earlier ones come from the cache
+        usa = FakeUsa(rows, details)
+        award_watch.run(load_profiles(), usa=usa, now=now + timedelta(days=day))
+        seen.append(sum(1 for p, _ in usa.calls if p.startswith("/awards/")))
+    assert seen == [2, 2, 2] and award_watch.get("n1")["winner"] == "FIRM 15"
+
+
+def test_running_out_of_requests_leaves_the_rest_due(client):
+    submitted(client, "n1")
+    submitted(client, "n2")
+    now = datetime.now(timezone.utc)
+    usa = FakeUsa()
+    usa.max_requests = 0
+
+    def capped(path, body):
+        raise awards.BudgetExhausted("cap")
+    usa.post = capped
+    out = award_watch.run(load_profiles(), usa=usa, now=now)
+    assert out["checked"] == 0 and "cap" in out["stopped"]
+    assert set(award_watch.due(now)) == {"n1", "n2"}
+
+
+def test_an_award_folded_in_before_the_upgrade_gets_its_awardee_from_the_next_csv(client):
+    submitted(client)
+    sam_award(awardee=None, number=None)                 # as stored before these columns existed
+    sam_award()                                          # the next CSV repeats the same posting
+    with engine.connect() as c:
+        o = c.execute(select(opportunities).where(opportunities.c.notice_id == "n1")).one()
+    assert o.awardee.startswith("ACME") and o.award_number == "36C24727P0001"
+
+
+def test_a_date_only_award_keeps_its_day():
+    d = ingest.parse_dt("2026-11-28")
+    assert award_watch._day(d) == "2026-11-28"
+    assert award_watch._day(datetime(2026, 11, 28, 3, 30, tzinfo=timezone.utc)) == "2026-11-27"

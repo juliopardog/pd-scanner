@@ -369,8 +369,10 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
             if not hash_changed and not material and (same_notice or already):
                 # pop_country / award_date are not hashed (adding them would
                 # re-version every stored notice); fill them in quietly.
+                # The current posting (often the award notice folded into its
+                # solicitation) may fill them too: it is the record's latest.
                 quiet = {f: row[f] for f in QUIET_FIELDS
-                         if same_notice and row.get(f) is not None and _norm(prev.get(f)) != _norm(row[f])}
+                         if row.get(f) is not None and _norm(prev.get(f)) != _norm(row[f])}
                 if quiet:
                     conn.execute(update(opportunities).where(opportunities.c.notice_id == canonical_id)
                                  .values(**quiet))
