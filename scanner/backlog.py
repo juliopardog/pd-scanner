@@ -47,8 +47,9 @@ def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
     notices, and deadlines that have already passed.
     """
     now = now or datetime.now(timezone.utc)
+    from .botmoves import live
     latest = (select(feedback.c.notice_id, func.max(feedback.c.id).label("fid"))
-              .where(feedback.c.profile_id == profile_id)
+              .where(feedback.c.profile_id == profile_id, live())
               .group_by(feedback.c.notice_id).subquery())
     fb = feedback.alias("fb_latest")
     # NOT EXISTS, not NOT IN: a null notice id in the subquery would drop every lead.

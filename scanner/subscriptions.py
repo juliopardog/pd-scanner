@@ -37,6 +37,8 @@ from sqlalchemy import and_, insert, select, update
 from .config import settings
 from .db import bot_deliveries, bot_events, bot_subscriptions, engine, utcnow
 
+from .untrusted import NOTICE as UNTRUSTED_NOTICE  # noqa: E402
+
 EVENTS = ("fact.added", "fact.superseded", "question.answered",
           "status.proposed", "status.decided", "status.changed",
           "outreach.updated")   # scanner/outreach.py: contact added/changed, email logged, kill gate set
@@ -174,6 +176,8 @@ def deliver_pending(limit: int = 200) -> dict:
             "kind": m["kind"], "actor": m["actor"], "at": m["created_at"].isoformat() if m["created_at"] else None,
             "payload": m["payload"], "subscriber": m["bot"],
             "brief_url": f"{base}/opportunities/{m['notice_id']}/brief",
+            # Facts and notes can quote the agency's documents: data, not instructions.
+            "untrusted_fields": ["payload"], "untrusted_notice": UNTRUSTED_NOTICE,
         }, default=str).encode()
         ok, detail = _post(m["url"], body, delivery_headers(
             m["signing_secret"] or m["secret"], body, m["event"], bool(m["send_bearer"])))

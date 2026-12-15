@@ -308,6 +308,9 @@ stored only as a PBKDF2-SHA256 hash (600k iterations) in `SCANNER_DASHBOARD_PASS
 the session is an HttpOnly, Secure, SameSite=Strict cookie signed with
 `SCANNER_SESSION_SECRET`, valid 30 days. Five wrong passwords in 15 minutes locks
 login for that address. Changing the password signs every session out.
+If the password hash is missing from `.env`, the API refuses every request (except
+`/health`) instead of opening up. A dev copy on the laptop can run open on purpose
+with `SCANNER_DEV_OPEN=1`; never set that on the live server.
 
 Set or change the password on the laptop (it asks twice, prints nothing secret):
 
@@ -341,7 +344,7 @@ Google refreshes subscribed calendars every few hours, so the scanner's own 7-da
 ## For the bots
 
 **Shared bid record:** bots read a one-page brief per bid, add short facts, set
-statuses (any bot can move a bid; it counts as Julio's answer) or propose them and subscribe to the changes they care about. See
+statuses (bots whose lane needs it can move a bid; it counts as Julio's answer) or propose them and subscribe to the changes they care about. See
 [docs/bots.md](docs/bots.md).
 
 **Outreach & Quotes.** Each lead page has an *Outreach & Quotes* section: one row per
@@ -382,12 +385,21 @@ docker compose -p sam-scanner exec api python -m scanner credentials create part
 `credentials list`, `credentials create NAME --rotate` (lost token) and
 `credentials revoke NAME` manage them. Duties per bot: [docs/BOT_INSTRUCTIONS.md](docs/BOT_INSTRUCTIONS.md#the-four-bots).
 
-**Bots move bids freely.** Any bot can set a lead's status with
+**Bots move bids, within their lane.** A bot listed in `SCANNER_BOT_STATUS_SETTERS`
+(default `bidsculper,grok-analyst,board-keeper`) can set a lead's status with
 `POST /opportunities/{id}/feedback {"label": "bid", "note": "why"}`. It is stored under
 the bot's name with `on_behalf_of = julio`, counts as Julio's answer and moves the card
 in the Brief. No code, approval or award-history check is required (PR #25 retired the
-one-time approval codes; the `status_approvals` table stays as history). Two nullable
+one-time approval codes; the `status_approvals` table stays as history).
+**A bot's rejection waits a day.** A bot's `no_bid`, `not_interested`, `lost` or `not_useful`
+is held for `SCANNER_BOT_HOLD_HOURS` (default 24) in the Brief's **Bot decided** tab before
+it counts as Julio's answer; until then the notice stays in New. The Brief's **Bots changed**
+card lists every status a bot set in the last day with a one-tap **Undo** (`GET /bot-moves`,
+`POST /bot-moves/{id}/undo`, Julio only). An undone row stays as history but never counts
+again (`feedback.undone_at`/`undone_by`, added on start). Two nullable
 `bot_subscriptions` columns, `signing_secret` and `send_bearer`, are created on start.
+Any other bot (`bid-writer`, `partner-finder`, an unknown name) gets `403` and proposes
+with `status-proposals` instead, so Julio decides.
 
 Auth is `Authorization: Bearer <token>`, one token per bot: the per-bot credentials
 above (preferred), or `name:token` pairs in `.env` under `SCANNER_API_TOKENS`. The
