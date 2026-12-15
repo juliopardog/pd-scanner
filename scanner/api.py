@@ -274,9 +274,13 @@ def _latest_label(pid: str, authors: Optional[set[str]] = None):
 
     With `authors`, only their feedback counts: a bot's old Bid label is not
     Julio's answer."""
+    from .botmoves import counts, live
     q = select(feedback.c.notice_id, func.max(feedback.c.id).label("fid")).where(feedback.c.profile_id == pid)
-    if authors:   # a bot's label on Julio's say-so counts as his
+    if authors:   # a bot's label on Julio's say-so counts as his (a held bot no-bid does not yet)
         q = q.where(feedback.c.author.in_(sorted(authors)) | feedback.c.on_behalf_of.in_(sorted(authors)))
+        q = q.where(counts())
+    else:
+        q = q.where(live())
     latest = q.group_by(feedback.c.notice_id).subquery("latest_fb")
     return latest, feedback.alias("fb_label")
 
@@ -1295,6 +1299,29 @@ def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
     return out
 
 
+@app.get("/bot-moves")
+def bot_moves(hours: float = Query(default=24, gt=0, le=168), profile: Optional[str] = None,
+              who: Who = Depends(owner)) -> dict:
+    """Julio's recap: every status a bot set in the last `hours`, newest first, plus
+    every bot no-bid still on its one-day hold ("Bot decided"). Each has an `id` for undo."""
+    from . import botmoves
+    return botmoves.recent(hours, _profile_id(profile) if profile else None)
+
+
+@app.post("/bot-moves/{feedback_id}/undo")
+def bot_move_undo(feedback_id: int, background: BackgroundTasks, who: Who = Depends(owner)) -> dict:
+    """Take back one bot status in one tap. The bid goes back to what it was before
+    (the row stays as history). Doing it twice is harmless."""
+    from . import botmoves
+    from .record_api import _deliver
+    try:
+        out = botmoves.undo(feedback_id, who.name)
+    except botmoves.UndoError as e:
+        raise HTTPException(e.status, e.message)
+    background.add_task(_deliver)
+    return out
+
+
 class AnnotationIn(BaseModel):
     profile_id: Optional[str] = None
     kind: Literal["summary", "fit_assessment", "risk", "action_items", "other"] = "other"
@@ -1454,8 +1481,9 @@ def stats(profile: Optional[str] = None, who: str = Depends(caller)) -> dict:
 def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
     """Where the rules and human/bot judgement disagree. The raw material for proposals."""
     _profile_id(profile_id)
+    from .botmoves import counts
     latest = (select(feedback.c.notice_id, func.max(feedback.c.id).label("fid"))
-              .where(feedback.c.profile_id == profile_id).group_by(feedback.c.notice_id).subquery())
+              .where(feedback.c.profile_id == profile_id, counts()).group_by(feedback.c.notice_id).subquery())
     q = (select(feedback.c.notice_id, feedback.c.label, feedback.c.note, feedback.c.author,
                 scores.c.score, scores.c.bucket, scores.c.track, scores.c.reasons, scores.c.rejected_by,
                 opportunities.c.title, opportunities.c.naics, opportunities.c.psc)
