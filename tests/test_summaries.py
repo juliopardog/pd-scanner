@@ -140,3 +140,9 @@ def test_api_detail_and_on_demand(monkeypatch):
         assert c.post("/opportunities/f1/summary").status_code == 401
         monkeypatch.setattr(settings, "anthropic_api_key", "")
         assert c.post("/opportunities/f1/summary", headers=BOT).status_code == 503
+
+
+def test_prompt_asks_for_exact_key_personnel_requirements():
+    assert "key personnel" in summaries.SYSTEM and "years of experience" in summaries.SYSTEM
+    desc = summaries.Summary.model_json_schema()["properties"]["who_can_bid"]["description"]
+    assert "key personnel" in desc and "certifications" in desc

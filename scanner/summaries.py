@@ -45,7 +45,12 @@ unless you explain them in the same sentence. Say what is actually being bought 
 winning company would physically or actually do day to day. Use concrete numbers (square feet, \
 rooms, buildings, users, dollar values, dates) when the text gives them; when it doesn't, say \
 "not stated" rather than guessing. Only use facts from the notice text and attachments. If the \
-text is thin or unclear, say so plainly."""
+text is thin or unclear, say so plainly.
+
+When the notice names key personnel or staffing requirements, state each one exactly as \
+written: the role, the years and kind of experience, and any degree, license or certification \
+(for example "Program manager: 15+ years of DoD cost analysis, PMP"). Never shorten these to \
+"years of experience"; they decide whether the business can staff the job."""
 
 
 class Term(BaseModel):
@@ -59,7 +64,9 @@ class Summary(BaseModel):
     where: str = Field(description="Exact place(s) the work happens, or 'remote', or 'not stated'.")
     when: str = Field(description="Key dates in plain words: questions due, site visit, bid due, work start/finish or contract length.")
     how_big: str = Field(description="Size: quantities, square feet, number of sites/users, estimated dollar value, or 'not stated'.")
-    who_can_bid: str = Field(description="Set-aside and any license, clearance, or experience requirements, in plain words.")
+    who_can_bid: str = Field(description="Set-aside and any license, clearance, or experience requirements, in plain words. "
+                                         "List every key personnel requirement exactly: role, years and kind of "
+                                         "experience, degrees, licenses and certifications.")
     what_to_send: list[str] = Field(description="What goes in the bid package (price sheet, forms, past performance, etc.).")
     watch_out: list[str] = Field(description="Gotchas: bonding, insurance, security clearance, wage rates, tight timelines, site visit required, brand-name products, etc. Empty if none.")
     fit_for_pardo: str = Field(description="1-2 sentences: is this realistically Pardo Digital's kind of work, and why.")
