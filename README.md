@@ -86,6 +86,13 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
   before trusting the counts. It changes nothing in the database. Use a key from a billed
   Cloud project, so Google doesn't use what you send:
   `python -m scanner bakeoff --notice 1305M327Q0043 --key key.txt --out /bakeoff`.
+  With `--summaries` it compares plain-English summaries instead: each notice goes to
+  Gemini 4 Neon and to the scanner's own Claude summary call (same prompt, same notice
+  text, same summary shape), and it writes a side-by-side page per notice plus totals of
+  tokens, cost and time to `summaries-<time>/`. Pick notices with `--notice` (repeatable)
+  or `--recent N` (the newest matches whose attachments were read). Needs both
+  `ANTHROPIC_API_KEY` and `GEMINI_API_KEY`. The stored summaries are never touched:
+  `python -m scanner bakeoff --summaries --recent 5 --out /bakeoff`.
 - **Who won this before (USAspending.gov, free, no key):** after alerts go out, each
   cycle looks up past contract awards for up to 20 open matches (plus anything labeled
   Interested/Bid). For each notice it shows (1) what this buying office bought under the

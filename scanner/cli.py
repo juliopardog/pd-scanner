@@ -20,6 +20,7 @@
   gpr [--dry-run] [--force] [--prebids]   Georgia Procurement Registry check now (or list pre-bids)
   calendar-token            make the deadlines-calendar token line for .env
   bakeoff --notice ID | --folder DIR [--key FILE] [--out DIR]   compare Gemini models on one bid package
+  bakeoff --summaries (--notice ID ... | --recent N) [--out DIR]   Gemini 4 Neon next to Claude on summaries
 """
 from __future__ import annotations
 
@@ -83,10 +84,23 @@ def cmd_explain(notice_id: str) -> None:
 def _bakeoff(a) -> None:
     from . import bakeoff
     from .config import settings
-    models = tuple(m.strip() for m in a.models.split(",") if m.strip())
+    models = tuple(m.strip() for m in (a.models or "").split(",") if m.strip())
+    out = a.out or settings.data_dir / "bakeoff"
     try:
-        bakeoff.run(notice_id=a.notice, folder=a.folder, answer_key=a.key,
-                    out_dir=a.out or settings.data_dir / "bakeoff", models=models)
+        if a.summaries:
+            from . import summary_bakeoff
+            if a.folder or a.key:
+                raise bakeoff.BakeoffError("--summaries works on notices in the scanner, not --folder or --key")
+            summary_bakeoff.run(refs=a.notice or [], recent=a.recent, out_dir=out,
+                                gemini_model=models[0] if models else summary_bakeoff.GEMINI_MODEL,
+                                thinking=None if a.thinking == "default" else a.thinking)
+            return
+        if a.recent:
+            raise bakeoff.BakeoffError("--recent goes with --summaries")
+        if a.notice and len(a.notice) > 1:
+            raise bakeoff.BakeoffError("the requirements bake-off takes one --notice at a time")
+        bakeoff.run(notice_id=(a.notice or [None])[0], folder=a.folder, answer_key=a.key,
+                    out_dir=out, models=models or bakeoff.DEFAULT_MODELS)
     except bakeoff.BakeoffError as e:
         raise SystemExit(str(e))
 
@@ -149,12 +163,18 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("deliver-events", help="send queued bot webhook deliveries now")
     sub.add_parser("calendar-token", help="make a SCANNER_CALENDAR_TOKEN line for .env (deadlines calendar)")
     p = sub.add_parser("bakeoff", help="send one bid package to Gemini 4 Neon and Hydrogen and compare (needs GEMINI_API_KEY)")
-    p.add_argument("--notice", help="a notice id or solicitation number already in the scanner")
+    p.add_argument("--notice", action="append",
+                   help="a notice id or solicitation number already in the scanner (repeatable with --summaries)")
     p.add_argument("--folder", type=Path, help="a folder of the package's files instead")
+    p.add_argument("--summaries", action="store_true",
+                   help="compare plain-English summaries: Gemini 4 Neon next to the scanner's Claude model")
+    p.add_argument("--recent", type=int, default=0, help="with --summaries: the N most recent matches")
+    p.add_argument("--thinking", default="low", choices=["low", "high", "default"],
+                   help="with --summaries: Gemini thinking level (Claude's summary call uses effort low)")
     p.add_argument("--key", type=Path, help="answer key: one requirement per line")
     p.add_argument("--out", type=Path, help="results folder (default: data/bakeoff)")
-    p.add_argument("--models", default=",".join(("gemini-4-neon", "gemini-4-hydrogen")),
-                   help="comma-separated Gemini model ids")
+    p.add_argument("--models", help="comma-separated Gemini model ids (default gemini-4-neon,gemini-4-hydrogen; "
+                                    "with --summaries the first one is used, default gemini-4-neon)")
     a = ap.parse_args(argv)
 
     if a.cmd == "calendar-token":   # no database needed
