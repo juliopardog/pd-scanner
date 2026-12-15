@@ -24,9 +24,8 @@ def test_mark_submitted_sets_bid_and_tells_bots_without_the_price(client):
     assert "48250" not in events
 
 
-def test_only_julio_can_mark_or_read_it(client):
+def test_only_julio_can_read_it(client):
     seed(notice("n1"))
-    assert client.put("/opportunities/n1/submitted", headers=BOT, json=BODY).status_code == 403
     client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY)
     for path in ("/opportunities/n1/submitted", "/submitted-bids"):
         assert client.get(path, headers=BOT).status_code == 403
@@ -77,3 +76,64 @@ def test_today_is_julios_eastern_day():
     from datetime import datetime
     from scanner.deadlines import ET, today_et
     assert today_et() == datetime.now(ET).date()
+
+
+def test_a_status_setting_bot_can_mark_it_but_never_reads_the_price(client):
+    seed(notice("n1"))
+    r = client.put("/opportunities/n1/submitted", headers=BOT, json=BODY)
+    assert r.status_code == 200
+    out = r.json()
+    assert "total_price" not in out and out["price_saved"] is True and out["marked_by"] == "grok-test"
+    assert "48250" not in json.dumps(out)
+    assert client.get("/opportunities/n1/submitted", headers=OWNER).json()["submitted"]["total_price"] == 48250.5
+    brief = client.get("/opportunities/n1/brief", headers=BOT).json()
+    assert brief["status"]["status"] == "bid" and "48250" not in json.dumps(brief)
+    with engine.connect() as c:
+        events = json.dumps([e.payload for e in c.execute(select(bot_events)).all()])
+    assert "48250" not in events
+    # Bots still can't read it or take it back.
+    assert client.get("/opportunities/n1/submitted", headers=BOT).status_code == 403
+    assert client.delete("/opportunities/n1/submitted", headers=BOT).status_code == 403
+
+
+def test_a_bot_mark_keeps_what_julio_entered(client):
+    seed(notice("n1"))
+    client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY)
+    r = client.put("/opportunities/n1/submitted", headers=BOT, json={"submitted_on": BODY["submitted_on"]})
+    assert r.status_code == 200 and r.json()["price_saved"] is True
+    row = client.get("/opportunities/n1/submitted", headers=OWNER).json()["submitted"]
+    assert row["total_price"] == 48250.5 and row["contracting_officer"] == "Dana Reyes"
+    assert row["proposal_file"] == "NOAA carpet proposal v3.pdf"
+
+
+def test_other_bots_still_cant_mark_it(client, monkeypatch):
+    from scanner.config import settings
+    monkeypatch.setattr(settings, "bot_status_setters", ())
+    seed(notice("n1"))
+    r = client.put("/opportunities/n1/submitted", headers=BOT, json=BODY)
+    assert r.status_code == 403 and "can't mark a bid submitted" in r.json()["detail"]
+    assert client.get("/opportunities/n1/submitted", headers=OWNER).json() == {"submitted": None}
+
+
+def test_bot_mark_shows_in_bots_changed_until_julio_undoes_or_remarks_it(client):
+    seed(notice("n1"), notice("n2"))
+    client.put("/opportunities/n1/submitted", headers=BOT, json=BODY)
+    client.put("/opportunities/n2/submitted", headers=OWNER, json=BODY)
+    items = [i for i in client.get("/bot-moves", headers=OWNER).json()["items"] if i["kind"] == "submitted"]
+    assert [i["notice_id"] for i in items] == ["n1"]
+    assert items[0]["by"] == "grok-test" and "48250" not in json.dumps(items)
+    assert client.delete("/opportunities/n1/submitted", headers=OWNER).json() == {"ok": True}
+    assert not [i for i in client.get("/bot-moves", headers=OWNER).json()["items"] if i["kind"] == "submitted"]
+    client.put("/opportunities/n1/submitted", headers=BOT, json=BODY)
+    client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY)        # Julio's own mark: his now
+    assert not [i for i in client.get("/bot-moves", headers=OWNER).json()["items"] if i["kind"] == "submitted"]
+
+
+def test_a_bot_can_add_a_bid_from_outside_sam_and_mark_it(client):
+    r = client.post("/opportunities", headers=BOT, json={"title": "Website support RFP", "notice_id": "arc-rfp804",
+                                                        "solicitation_number": "RFP804"})
+    assert r.status_code == 201
+    assert client.put("/opportunities/arc-rfp804/submitted", headers=BOT,
+                      json={"submitted_on": BODY["submitted_on"]}).status_code == 200
+    items = client.get("/submitted-bids", headers=OWNER).json()["items"]
+    assert [i["notice_id"] for i in items] == ["arc-rfp804"]

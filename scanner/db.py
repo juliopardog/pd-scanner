@@ -789,6 +789,7 @@ submitted_bids = Table(
     Column("contracting_officer", String(255), nullable=True),
     Column("fact_id", Integer, nullable=True),         # the status_note fact bots see (no price)
     Column("created_by", String(64)),
+    Column("marked_by", String(64), nullable=True),    # who made the latest mark (Julio or a bot)
     Column("created_at", DateTime(timezone=True), default=utcnow),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
 )
@@ -1122,6 +1123,10 @@ def ensure_schema() -> None:
             if table in inspect(conn).get_table_names() and "notice_version" not in {
                     c["name"] for c in inspect(conn).get_columns(table)}:
                 conn.execute(text(f"ALTER TABLE {table} ADD COLUMN notice_version INTEGER"))
+        # Bots may mark a bid submitted: who made the latest mark (additive, nullable).
+        if "submitted_bids" in inspect(conn).get_table_names() and "marked_by" not in {
+                c["name"] for c in inspect(conn).get_columns("submitted_bids")}:
+            conn.execute(text("ALTER TABLE submitted_bids ADD COLUMN marked_by VARCHAR(64)"))
         if "notification_failures" in inspect(conn).get_table_names() and "alert_version" not in {
                 c["name"] for c in inspect(conn).get_columns("notification_failures")}:
             conn.execute(text("ALTER TABLE notification_failures ADD COLUMN alert_version INTEGER"))

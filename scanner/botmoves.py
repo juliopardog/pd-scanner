@@ -92,7 +92,7 @@ def recent(hours: float = 24, profile_id: Optional[str] = None, limit: int = 100
         h = is_held(r, now) and not rep
         at = as_utc(r.created_at)
         items.append({
-            "id": r.id, "notice_id": r.notice_id, "title": r.title,
+            "kind": "status", "id": r.id, "notice_id": r.notice_id, "title": r.title,
             "solicitation_number": r.solicitation_number,
             "response_deadline": as_utc(r.response_deadline).isoformat() if r.response_deadline else None,
             "status": r.label, "by": r.author, "note": (r.note or "")[:300],
@@ -101,6 +101,10 @@ def recent(hours: float = 24, profile_id: Optional[str] = None, limit: int = 100
             "undone_at": as_utc(r.undone_at).isoformat() if r.undone_at else None, "undone_by": r.undone_by,
             "replaced": rep,
         })
+    from .submitted import bot_marks
+    items += bot_marks(since, profile_id)
+    items.sort(key=lambda i: i["at"] or "", reverse=True)
+    items = items[:limit]
     return {"hours": hours, "hold_hours": settings.bot_hold_hours, "items": items,
             "counts": {"changes": len(items), "held": sum(i["held"] for i in items),
                        "undone": sum(1 for i in items if i["undone_at"])}}

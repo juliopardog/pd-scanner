@@ -136,6 +136,26 @@ or while your proposal is still waiting for Julio, it is marked stale and never 
 get a `decision.stale` event and can decide again on the new version.
 (An old `approval` field is accepted and ignored.)
 
+### Mark a bid submitted
+
+The same bots that can set a status can record that Julio's bid went in. This starts
+Award watch and lets him set the debrief reminder:
+
+```
+PUT /opportunities/{id}/submitted
+{"submitted_on": "2026-12-14", "proposal_file": "optional", "contracting_officer": "optional",
+ "total_price": 48250.50}
+```
+
+`submitted_on` is the day it was sent (Eastern), never in the future. Everything else is
+optional. You may send Julio's total price, but you never get it back: the reply leaves it
+out and says `price_saved`. Fields you leave out keep what Julio entered. The bid's status
+becomes `bid` if it isn't already, and you get a `status_note` fact with the date and
+contracting officer. Julio sees your mark in his Brief's "Bots changed" card and can undo
+it; only he can. If the bid isn't in the scanner (it didn't come from SAM.gov), add it first
+with `POST /opportunities` (`title`, optional `notice_id`, `agency`, `solicitation_number`,
+`url`, `deadline`), then mark it.
+
 When you are not sure, you can still propose instead and let Julio decide:
 
 ```

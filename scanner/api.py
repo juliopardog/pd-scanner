@@ -1610,20 +1610,27 @@ class SubmittedIn(BaseModel):
 
 @app.put("/opportunities/{notice_id}/submitted")
 def mark_submitted(notice_id: str, body: SubmittedIn, background: BackgroundTasks,
-                   who: Who = Depends(owner)) -> dict:
-    """Julio: Mark submitted (bid tracking part 1). Records the day sent, his total
-    price, the proposal file and the contracting officer; sets the status to bid.
-    The price is returned only here and on GET; bots never see it."""
+                   who: Who = Depends(auth)) -> dict:
+    """Mark submitted (bid tracking part 1). Records the day sent, the total price,
+    the proposal file and the contracting officer; sets the status to bid. Julio,
+    or a bot that may set a bid's status (SCANNER_BOT_STATUS_SETTERS), on his behalf.
+    A bot may send the price but never gets it back; its mark shows in his Brief's
+    "Bots changed" card with Undo."""
     from . import submitted
+    from .bidrecord import can_set_status
     from .record_api import _deliver
+    by_bot = not who.is_owner
+    if by_bot and not (who.kind == "bot" and can_set_status(who.name)):
+        raise HTTPException(403, f"{who.name} can't mark a bid submitted; only Julio and the bots "
+                                 f"that set bid statuses can")
     try:
         out = submitted.mark(_require_notice(notice_id), who.name, body.submitted_on, body.total_price,
                              body.proposal_file, body.contracting_officer,
-                             _profile_id(body.profile_id))
+                             _profile_id(body.profile_id), by_bot=by_bot)
     except submitted.SubmitError as e:
         raise HTTPException(e.status, e.message)
     background.add_task(_deliver)
-    return out
+    return submitted.for_bot(out) if by_bot else out
 
 
 @app.get("/opportunities/{notice_id}/submitted")

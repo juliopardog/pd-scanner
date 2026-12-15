@@ -1,4 +1,4 @@
-import { get, post } from "../api.js";
+import { api, get, post } from "../api.js";
 import {
   agency, ago, captureBadge, due, empty, errorBox, fmtWhen, greeting, html, labelBadge, mount, noteBody, noteLabel,
   num, plural, scoreRing, skeleton, todayLong, toast, untilText,
@@ -96,6 +96,7 @@ function sideBanner(kind) {
 
 /** One bot status change with its one-tap Undo (and Keep, while a no-bid is on hold). */
 function botMoveRow(m) {
+  if (m.kind === "submitted") return botSubmittedRow(m);
   const when = m.held ? html`on hold, counts ${fmtWhen(m.counts_at)}` : ago(m.at);
   return html`<div class="list-item bot-move" data-move="${m.id}">
     <div class="grow">
@@ -109,6 +110,18 @@ function botMoveRow(m) {
   </div>`;
 }
 
+/** A bot marked a bid submitted for Julio. Undo takes the mark back (the status stays). */
+function botSubmittedRow(m) {
+  return html`<div class="list-item bot-move" data-move-submitted="${m.notice_id}">
+    <div class="grow">
+      <div class="t"><a href="#/opp/${encodeURIComponent(m.notice_id)}">${m.title || m.notice_id}</a></div>
+      <div class="s"><span class="badge">Submitted</span> by ${m.by} · ${ago(m.at)}</div>
+      ${m.note ? html`<div class="s muted">${m.note}</div>` : ""}
+    </div>
+    <button type="button" class="btn sm" data-unsubmit="${m.notice_id}">Undo</button>
+  </div>`;
+}
+
 /** Recap: what the bots changed in the last day, with Undo on each. */
 function botRecap(moves) {
   const items = (moves && moves.items) || [];
@@ -118,7 +131,7 @@ function botRecap(moves) {
       ${moves && moves.counts && moves.counts.held ? html`<a class="small" href="#/brief?tab=bots" data-goto-tab="bots">${num(moves.counts.held)} on hold →</a>` : ""}</div>
     <div class="card flush list" data-bot-moves>
       ${live.length ? live.slice(0, 6).map(botMoveRow)
-        : html`<div style="padding:12px" class="muted small">No bot changed a status in the last 24 hours.</div>`}
+        : html`<div style="padding:12px" class="muted small">No bot changed a status or marked a bid submitted in the last 24 hours.</div>`}
       ${live.length > 6 ? html`<details class="more-moves"><summary class="small" style="padding:8px 12px">Show ${num(live.length - 6)} more</summary>
         ${live.slice(6).map(botMoveRow)}</details>` : ""}
     </div>`;
@@ -380,12 +393,15 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
 
   /** Undo (or Keep) a bot's status in one tap, then reload so every tab is right. */
   async function botAction(e) {
-    const b = e.target.closest("[data-undo], [data-keep]");
+    const b = e.target.closest("[data-undo], [data-keep], [data-unsubmit]");
     if (!b) return;
     e.preventDefault();
     b.disabled = true;
     try {
-      if (b.dataset.undo) {
+      if (b.dataset.unsubmit) {
+        await api(`/opportunities/${encodeURIComponent(b.dataset.unsubmit)}/submitted`, { method: "DELETE" });
+        toast("Undone. The bid is no longer marked submitted.");
+      } else if (b.dataset.undo) {
         await post(`/bot-moves/${encodeURIComponent(b.dataset.undo)}/undo`);
         toast("Undone. The notice is back where it was.");
       } else {
