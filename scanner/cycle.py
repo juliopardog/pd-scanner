@@ -113,6 +113,11 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                     step("value_after_awards", value.run(profiles))
             except Exception as e:
                 step("awards", f"error: {type(e).__name__}: {e}"[:500])
+            try:   # bid tracking part 2: did a submitted bid get awarded? (daily; SAM via the CSV, then USAspending)
+                from . import award_watch
+                step("award_watch", award_watch.run(profiles))
+            except Exception as e:
+                step("award_watch", f"error: {type(e).__name__}: {e}"[:500])
         return out
     except Exception as e:
         status = "failed"

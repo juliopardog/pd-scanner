@@ -1697,6 +1697,44 @@ def delete_debrief(notice_id: str, who: Who = Depends(owner)) -> dict:
     return {"ok": debrief.remove(_require_notice(notice_id))}
 
 
+@app.get("/opportunities/{notice_id}/award-watch")
+def get_award_watch(notice_id: str, who: Who = Depends(owner)) -> dict:
+    """Award watch (bid tracking part 2): who SAM or USAspending says won this
+    submitted bid, and the Won or Lost it suggests. Confirm with the usual status."""
+    from . import award_watch
+    return {"award_watch": award_watch.get(_require_notice(notice_id))}
+
+
+@app.post("/opportunities/{notice_id}/award-watch/check")
+def check_award_watch(notice_id: str, who: Who = Depends(owner)) -> dict:
+    """Look now instead of waiting for the daily pass (a few USAspending requests)."""
+    from . import award_intel, award_watch, awards
+    notice_id = _require_notice(notice_id)
+    profile, cfg = award_intel.profile_config()
+    try:
+        award_watch.check(notice_id, profile, awards.client_for(cfg), cfg)
+    except LookupError:
+        raise HTTPException(409, "mark the bid submitted first")
+    return {"award_watch": award_watch.get(notice_id)}
+
+
+@app.post("/opportunities/{notice_id}/award-watch/dismiss")
+def dismiss_award_watch(notice_id: str, who: Who = Depends(owner)) -> dict:
+    """The award found isn't this bid's: forget it and keep watching."""
+    from . import award_watch
+    out = award_watch.dismiss(_require_notice(notice_id))
+    if out is None:
+        raise HTTPException(404, "nothing found for this bid yet")
+    return {"award_watch": out}
+
+
+@app.post("/opportunities/{notice_id}/award-watch/stop")
+def stop_award_watch(notice_id: str, who: Who = Depends(owner)) -> dict:
+    """Stop watching this bid."""
+    from . import award_watch
+    return {"award_watch": award_watch.stop(_require_notice(notice_id))}
+
+
 @app.get("/opportunities/{notice_id}/decisions")
 def notice_decisions(notice_id: str, who: Who = Depends(owner)) -> dict:
     """Every Jev call and bot status or proposal on this bid, oldest first:

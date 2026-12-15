@@ -98,10 +98,16 @@ def list_all() -> list[dict]:
         rows = c.execute(select(submitted_bids, o.c.title, o.c.solicitation_number, o.c.response_deadline)
                          .join(o, o.c.notice_id == submitted_bids.c.notice_id)
                          .order_by(submitted_bids.c.submitted_on.desc())).all()
+    from .db import award_watch
+    with engine.connect() as c:
+        watch = {w.notice_id: w for w in c.execute(select(award_watch.c.notice_id, award_watch.c.state,
+                                                         award_watch.c.winner, award_watch.c.suggestion))}
     out = []
     for r in rows:
         d = _row(r)
         d["response_deadline"] = r.response_deadline.isoformat() if r.response_deadline else None
+        w = watch.get(r.notice_id)
+        d["award_watch"] = ({"state": w.state, "winner": w.winner, "suggestion": w.suggestion} if w else None)
         out.append(d)
     return out
 

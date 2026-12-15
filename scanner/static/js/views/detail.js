@@ -797,7 +797,9 @@ async function submittedCard(box, noticeId, rerender) {
       <input class="input" id="sub-file" maxlength="255" value="${rec && rec.proposal_file ? rec.proposal_file : ""}"></div>
     <div class="field"><label class="label" for="sub-co">Contracting officer</label>
       <input class="input" id="sub-co" maxlength="255" value="${rec && rec.contracting_officer ? rec.contracting_officer : ""}"></div>
-    <button class="btn ${rec ? "" : "primary"}" id="sub-save" style="width:100%;margin-top:12px">${rec ? "Update" : "Mark submitted"}</button>`);
+    <button class="btn ${rec ? "" : "primary"}" id="sub-save" style="width:100%;margin-top:12px">${rec ? "Update" : "Mark submitted"}</button>
+    <div id="award-watch"></div>`);
+  if (rec) awardWatch(box.querySelector("#award-watch"), noticeId, rerender);
   const btn = box.querySelector("#sub-save");
   btn.addEventListener("click", async () => {
     const val = (id) => box.querySelector(id).value.trim();
@@ -870,4 +872,45 @@ ${rec.draft.body}</textarea></div>
   if (sent) sent.addEventListener("click", () => act(sent, () => post(`${url}/sent`, {}), "Marked sent. The alerts stop."));
   const rm = box.querySelector("#deb-del");
   if (rm) rm.addEventListener("click", () => act(rm, () => api(url, { method: "DELETE" }), "Debrief reminder removed."));
+}
+
+/** Bid tracking part 2: Award watch, under the submitted bid. Shows who SAM or
+ *  USAspending says won and suggests Won or Lost; his tap is the usual status. */
+async function awardWatch(box, noticeId, rerender) {
+  let w;
+  const base = `/opportunities/${encodeURIComponent(noticeId)}`;
+  try { w = (await get(`${base}/award-watch`)).award_watch; } catch { return; }
+  const money = (v) => (v == null ? null : "$" + Number(v).toLocaleString(undefined, { maximumFractionDigits: 0 }));
+  const SUG = { won: "Won", lost: "Lost" };
+  let body;
+  if (!w || w.state === "watching") {
+    body = html`<p class="small muted" style="margin:0 0 8px">No award posted yet. Checked daily on SAM, then USAspending${w && w.checked_at ? html` (last ${fmtWhen(w.checked_at)})` : ""}.</p>
+      <button class="btn" id="aw-check" style="width:100%">Check now</button>`;
+  } else if (w.state === "found") {
+    const facts = [w.award_date && `awarded ${w.award_date}`, money(w.amount), w.offers != null && `${w.offers} offers received`]
+      .filter(Boolean).join(" · ");
+    body = html`<p class="small" style="margin:0 0 4px"><b>${w.winner || "Winner not named yet"}</b>${w.winner_uei ? html` <span class="muted">UEI ${w.winner_uei}</span>` : ""}</p>
+      ${facts ? html`<p class="small muted" style="margin:0 0 4px">${facts}</p>` : ""}
+      <p class="small muted" style="margin:0 0 8px">${w.why || ""}${w.award_url ? html` <a href="${w.award_url}" target="_blank" rel="noopener">USAspending</a>` : ""}</p>
+      <div style="display:flex;gap:8px">
+        ${w.suggestion ? html`<button class="btn primary" id="aw-yes" data-label="${w.suggestion}" style="flex:1">Confirm ${SUG[w.suggestion]}</button>` : ""}
+        <button class="btn" id="aw-no" style="flex:1">Not this bid</button>
+      </div>`;
+  } else if (w.state === "confirmed") {
+    body = html`<p class="small muted" style="margin:0">Done: ${SUG[w.suggestion] || "settled"}${w.winner ? html` · winner ${w.winner}` : ""}.</p>`;
+  } else {
+    body = html`<p class="small muted" style="margin:0">Not watching this bid.</p>`;
+  }
+  mount(box, html`<h3 class="label" style="margin:16px 0 6px">Award watch</h3>${body}`);
+  const act = (id, fn, msg) => {
+    const b = box.querySelector(id); if (!b) return;
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try { await fn(b); toast(msg); rerender(); }
+      catch (err) { toast(err.message, { error: true }); b.disabled = false; }
+    });
+  };
+  act("#aw-check", () => post(`${base}/award-watch/check`, {}), "Checked.");
+  act("#aw-yes", (b) => post(`${base}/feedback`, { label: b.dataset.label, note: "Confirmed from Award watch" }), "Saved.");
+  act("#aw-no", () => post(`${base}/award-watch/dismiss`, {}), "Got it. Still watching.");
 }
