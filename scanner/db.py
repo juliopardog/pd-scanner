@@ -59,6 +59,11 @@ opportunities = Table(
     # SAM AwardDate. Awarded notices keep their original Type in the CSV, so a
     # date here means "awarded" whatever the type says (scan health, Gap 6).
     Column("award_date", DateTime(timezone=True)),
+    # Who SAM's award notice names (bid tracking part 2, Award watch). From the
+    # bulk CSV's Awardee / AwardNumber (or the API's award block). Not hashed.
+    Column("awardee", String(255)),
+    Column("awardee_uei", String(32)),
+    Column("award_number", String(64)),
     # Keyless amendment watcher (Gap 2): OK | CHANGED | UNKNOWN (SAM history
     # could not be read: never report "no change"). Null = not watched yet.
     Column("amendment_status", String(16), index=True),
@@ -806,6 +811,31 @@ debrief_requests = Table(
     Column("updated_at", DateTime(timezone=True), default=utcnow),
 )
 
+# Bid tracking part 2: Award watch. One row per submitted bid. Checked daily:
+# SAM's award notice (already in opportunities from the bulk CSV, no extra call),
+# then USAspending. It only suggests Won or Lost; Julio's own label decides.
+award_watch = Table(
+    "award_watch", metadata,
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), primary_key=True),
+    Column("profile_id", String(64)),
+    Column("state", String(16)),                        # watching | found | confirmed | dismissed
+    Column("source", String(32), nullable=True),        # sam | usaspending | sam+usaspending
+    Column("winner", String(255), nullable=True),
+    Column("winner_uei", String(32), nullable=True),
+    Column("award_number", String(64), nullable=True),
+    Column("award_date", String(10), nullable=True),
+    Column("amount", Float, nullable=True),
+    Column("offers", Integer, nullable=True),            # offers received (USAspending)
+    Column("award_url", Text, nullable=True),
+    Column("suggestion", String(8), nullable=True),     # won | lost (Julio confirms)
+    Column("why", Text, nullable=True),
+    Column("dismissed_award", String(64), nullable=True),   # the award Julio said isn't this bid's
+    Column("error", Text, nullable=True),
+    Column("checked_at", DateTime(timezone=True), nullable=True),
+    Column("found_at", DateTime(timezone=True), nullable=True),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
 # The one-page brief bots read, rebuilt when its fingerprint changes.
 bid_briefs = Table(
     "bid_briefs", metadata,
@@ -1003,7 +1033,9 @@ def ensure_schema() -> None:
         if "pop_country" not in cols:   # intake widening (Gap 1): overseas filter
             conn.execute(text("ALTER TABLE opportunities ADD COLUMN pop_country VARCHAR(32)"))
         ts = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
-        for name, ddl in (("award_date", ts), ("amendment_status", "VARCHAR(16)")):   # Gap 6 / Gap 2
+        for name, ddl in (("award_date", ts), ("amendment_status", "VARCHAR(16)"),   # Gap 6 / Gap 2
+                          ("awardee", "VARCHAR(255)"), ("awardee_uei", "VARCHAR(32)"),   # Award watch
+                          ("award_number", "VARCHAR(64)")):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_opportunities_amendment_status "

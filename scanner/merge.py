@@ -10,7 +10,7 @@ from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from .db import (
-    annotations, as_utc, bid_facts, debrief_requests, decisions, document_checks, engine, feedback, jev_assessments, notice_aliases, rejections,
+    annotations, as_utc, award_watch, bid_facts, debrief_requests, decisions, document_checks, engine, feedback, jev_assessments, notice_aliases, rejections,
     notice_documents, notification_failures, notifications, opportunities,
     opportunity_versions, outreach_contacts, outreach_gates, outreach_messages, score_history, scores,
     status_approvals, status_proposals, submitted_bids, utcnow,
@@ -25,7 +25,7 @@ UPDATABLE = (
     "naics", "psc", "pop_city", "pop_state", "pop_zip", "office_state", "active",
     "contact_name", "contact_email", "contact_phone", "link", "description",
     "source", "content_hash", "award_amount", "sam_notice_id", "pop_country",
-    "award_date",
+    "award_date", "awardee", "awardee_uei", "award_number",
 )
 
 
@@ -158,6 +158,7 @@ def _repoint(conn, dup_id: str, canonical_id: str) -> None:
     _move_pk(conn, jev_assessments, dup_id, canonical_id)
     _move_pk(conn, submitted_bids, dup_id, canonical_id)
     _move_debrief(conn, dup_id, canonical_id)
+    _move_pk(conn, award_watch, dup_id, canonical_id)
 
 
 def _adopt(conn, canonical_id: str, latest: dict, now) -> None:
@@ -174,8 +175,9 @@ def _adopt(conn, canonical_id: str, latest: dict, now) -> None:
     values = {k: latest.get(k) for k in UPDATABLE}
     if values.get("description") is None:
         values["description"] = current.get("description")
-    if values.get("award_amount") is None:
-        values["award_amount"] = current.get("award_amount")
+    for k in ("award_amount", "award_date", "awardee", "awardee_uei", "award_number"):
+        if values.get(k) is None:
+            values[k] = current.get(k)
     values.update(
         version=version, alert_version=alert, updated_at=now,
         sam_notice_id=latest.get("sam_notice_id") or latest["notice_id"],

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -44,7 +45,19 @@ from .identity import is_older_posting, key_for_row, material_changed, origin_ke
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
 
 # Stored and kept current, but not part of the content hash (see upsert).
-QUIET_FIELDS = ("pop_country", "award_date")
+QUIET_FIELDS = ("pop_country", "award_date", "awardee", "awardee_uei", "award_number")
+AWARD_FIELDS = ("awardee", "awardee_uei", "award_number")
+_UEI = re.compile(r"\bUEI\W{0,3}([A-Z0-9]{12})\b", re.I)
+
+
+def _awardee(text) -> tuple[str | None, str | None]:
+    """The CSV's Awardee is free text ("NAME, CITY, ST ZIP" and sometimes the UEI).
+    Returns (name as given, UEI if it names one)."""
+    t = _clean(text)
+    if not t:
+        return None, None
+    m = _UEI.search(t)
+    return t, (m.group(1).upper() if m else None)
 
 HASH_FIELDS = (
     "title", "type", "set_aside_code", "response_deadline", "naics", "psc",
@@ -136,6 +149,9 @@ def normalize_csv_row(r: dict) -> dict:
         "description": _clean(r.get("Description")),
         "award_amount": parse_award(r.get("Award$") or r.get("AwardAmount")),
         "award_date": parse_dt(r.get("AwardDate")),
+        "awardee": _awardee(r.get("Awardee"))[0],
+        "awardee_uei": _awardee(r.get("Awardee"))[1],
+        "award_number": _clean(r.get("AwardNumber")),
         "source": "bulk_csv",
     }
 
@@ -150,6 +166,13 @@ def _api_award(raw: dict):
     if isinstance(award, dict) and award.get("amount") not in (None, ""):
         return award.get("amount")
     return raw.get("awardAmount")
+
+
+def _api_awardee(raw: dict) -> dict:
+    award = raw.get("award") if isinstance(raw.get("award"), dict) else {}
+    who = award.get("awardee") if isinstance(award.get("awardee"), dict) else {}
+    return {"awardee": _clean(who.get("name")), "awardee_uei": _clean(who.get("ueiSAM")),
+            "award_number": _clean(award.get("number"))}
 
 
 def normalize_api_row(r: dict) -> dict:
@@ -187,6 +210,7 @@ def normalize_api_row(r: dict) -> dict:
         "description": None,
         "award_amount": parse_award(_api_award(r)),
         "award_date": _api_award_date(r),
+        **_api_awardee(r),
         "source": "api",
     }
 
@@ -330,6 +354,9 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
             # the full record, so an empty Award$ there is real.
             if row.get("award_amount") is None and (row.get("source") == "api" or "award_amount" not in row):
                 row["award_amount"] = prev.get("award_amount")
+            for f in AWARD_FIELDS:      # an older notice id's row has none: keep what the award notice gave
+                if row.get(f) is None:
+                    row[f] = prev.get(f)
             row["content_hash"] = content_hash(row)
             row["sam_notice_id"] = row["notice_id"]
             hash_changed = prev.get("content_hash") != row["content_hash"]
@@ -342,8 +369,10 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
             if not hash_changed and not material and (same_notice or already):
                 # pop_country / award_date are not hashed (adding them would
                 # re-version every stored notice); fill them in quietly.
+                # The current posting (often the award notice folded into its
+                # solicitation) may fill them too: it is the record's latest.
                 quiet = {f: row[f] for f in QUIET_FIELDS
-                         if same_notice and row.get(f) is not None and _norm(prev.get(f)) != _norm(row[f])}
+                         if row.get(f) is not None and _norm(prev.get(f)) != _norm(row[f])}
                 if quiet:
                     conn.execute(update(opportunities).where(opportunities.c.notice_id == canonical_id)
                                  .values(**quiet))
