@@ -330,7 +330,7 @@ edit; it does **not** edit the profile. Apply it by hand in `config/profiles/*.y
 ## For the bots
 
 **Shared bid record:** bots read a one-page brief per bid, add short facts, set
-statuses (any bot can move a bid; it counts as Julio's answer) or propose them and subscribe to the changes they care about. See
+statuses (bots whose lane needs it can move a bid; it counts as Julio's answer) or propose them and subscribe to the changes they care about. See
 [docs/bots.md](docs/bots.md).
 
 **Outreach & Quotes.** Each lead page has an *Outreach & Quotes* section: one row per
@@ -371,12 +371,15 @@ docker compose -p sam-scanner exec api python -m scanner credentials create part
 `credentials list`, `credentials create NAME --rotate` (lost token) and
 `credentials revoke NAME` manage them. Duties per bot: [docs/BOT_INSTRUCTIONS.md](docs/BOT_INSTRUCTIONS.md#the-four-bots).
 
-**Bots move bids freely.** Any bot can set a lead's status with
+**Bots move bids, within their lane.** A bot listed in `SCANNER_BOT_STATUS_SETTERS`
+(default `bidsculper,grok-analyst,board-keeper`) can set a lead's status with
 `POST /opportunities/{id}/feedback {"label": "bid", "note": "why"}`. It is stored under
 the bot's name with `on_behalf_of = julio`, counts as Julio's answer and moves the card
 in the Brief. No code, approval or award-history check is required (PR #25 retired the
 one-time approval codes; the `status_approvals` table stays as history). Two nullable
 `bot_subscriptions` columns, `signing_secret` and `send_bearer`, are created on start.
+Any other bot (`bid-writer`, `partner-finder`, an unknown name) gets `403` and proposes
+with `status-proposals` instead, so Julio decides.
 
 Auth is `Authorization: Bearer <token>`, one token per bot: the per-bot credentials
 above (preferred), or `name:token` pairs in `.env` under `SCANNER_API_TOKENS`. The

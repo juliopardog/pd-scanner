@@ -16,7 +16,7 @@ from typing import Any, Optional
 
 from sqlalchemy import func, insert, select, update
 
-from .config import load_profiles
+from .config import load_profiles, settings
 from .db import (
     annotations, award_lookups, bid_briefs, bid_facts, engine, feedback, opportunities, rejections, scores,
     status_proposals, utcnow,
@@ -215,12 +215,21 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
 JULIO = "julio"
 
 
+def can_set_status(bot: str) -> bool:
+    """True when this bot's lane lets it set a bid's real status."""
+    return (bot or "").strip().lower() in settings.bot_status_setters
+
+
 def set_status_by_bot(notice_id: str, label: str, bot: str, note: Optional[str] = None,
                       profile_id: Optional[str] = None, julio_said: Optional[str] = None) -> None:
-    """A bot moves a bid (Julio's choice: bots work freely, no say-so needed). It is
+    """A bot moves a bid. Only bots whose lane needs it may (SCANNER_BOT_STATUS_SETTERS);
+    any other bot gets a 403 and should propose with status-proposals instead. It is
     stored under the bot's name with on_behalf_of = julio, so it counts as his answer
     and the card moves in the Brief. `julio_said` is optional; when sent, his words
-    lead the note. Nothing blocks it (no award-history gate either)."""
+    lead the note. No award-history gate."""
+    if not can_set_status(bot):
+        raise RecordError(403, f"{bot} can't set a bid's status. Propose it instead: "
+                               f"POST /opportunities/{notice_id}/status-proposals")
     said = (julio_said or "").strip()
     full = (f'Julio said: "{_clip(said, 500)}"' + (f" | {note}" if note else "")) if said else note
     with engine.begin() as c:
