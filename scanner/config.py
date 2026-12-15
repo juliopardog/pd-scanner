@@ -95,6 +95,20 @@ class Settings:
     # need it: partner-finder and bid-writer are left out on purpose.
     bot_status_setters: tuple = tuple(n.strip().lower() for n in os.getenv(
         "SCANNER_BOT_STATUS_SETTERS", "bidsculper,grok-analyst,board-keeper").split(",") if n.strip())
+    # Bots that may mark a bid submitted and read a submitted bid back, price
+    # included. Julio's call (Dec 15): all four of his bots.
+    bot_submit_markers: tuple = tuple(n.strip().lower() for n in (os.getenv("SCANNER_BOT_SUBMIT_MARKERS") or
+        "bidsculper,grok-analyst,board-keeper,bid-writer,partner-finder").split(",") if n.strip())
+    # The names Julio calls his bots, shown in the dashboard and the audit log
+    # (scanner name=display name, comma separated).
+    bot_display_names: tuple = tuple(
+        (k.strip().lower(), v.strip()) for k, _, v in (pair.partition("=") for pair in (os.getenv("SCANNER_BOT_DISPLAY_NAMES") or
+            "bidsculper=BidSculper,grok-analyst=BidSculper,board-keeper=Penny,partner-finder=Geoffrey,"
+            "bid-writer=Bid Writer").split(",")) if k.strip() and v.strip())
+
+    def display_name(self, name: str) -> str:
+        """What Julio calls this account (his bots by name), else the name itself."""
+        return dict(self.bot_display_names).get((name or "").strip().lower(), name)
     # Jev (TypeSafe AI decision model): typed, calibrated answers about each
     # candidate notice. Optional; without a key the step is skipped.
     jev_api_key: str = os.getenv("JEV_API_KEY", "").strip()

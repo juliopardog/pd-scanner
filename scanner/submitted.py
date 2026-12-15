@@ -1,14 +1,14 @@
 """Bid tracking part 1: Mark submitted.
 
 Julio records a bid he sent: the day it went, his total price, the proposal
-file name and the contracting officer. The bots that may set a bid's status
-(SCANNER_BOT_STATUS_SETTERS) may record it for him too; they may send the
-price but never read it back, and their mark shows in his Brief's "Bots
-changed" card, where Undo takes it back (or, when the bot changed a record
-Julio had already made, puts his record back as it was). That marks the bid's status as "bid"
-(if it isn't already) and adds one status_note fact for the bots, with the
-date and contracting officer but never the price. The price is returned only
-by owner endpoints (api.py) and never goes into a bot brief, fact or event.
+file name and the contracting officer. His four bots (SCANNER_BOT_SUBMIT_MARKERS)
+may record it for him too and read submitted bids back, price included. A bot's
+mark shows in his Brief's "Bots changed" card, where Undo takes it back (or, when
+the bot changed a record Julio had already made, puts his record back as it was),
+and every mark is in the audit log (audit.py). Marking sets the bid's status to
+"bid" (if it isn't already) and adds one status_note fact for the bots, with the
+date and contracting officer. The price stays out of facts, events and briefs,
+which go further than the submitted-bid endpoints.
 Award watch (part 2) and the debrief reminder (part 5) start from these rows.
 """
 from __future__ import annotations
@@ -105,9 +105,16 @@ def _fact_summary(conn, fact_id: Optional[int]) -> Optional[str]:
     return conn.execute(select(bid_facts.c.summary).where(bid_facts.c.id == fact_id)).scalar()
 
 
+def can_mark(bot: str) -> bool:
+    """True for the bots that may mark a bid submitted and read it back (SCANNER_BOT_SUBMIT_MARKERS)."""
+    from .config import settings
+    return (bot or "").strip().lower() in settings.bot_submit_markers
+
+
 def for_bot(row: dict) -> dict:
-    """What a bot gets back after marking: everything but the price."""
-    out = {k: v for k, v in row.items() if k not in ("total_price", "before_bot")}
+    """What a bot reads: the whole record, price included, minus the undo copy of Julio's
+    earlier entry (the audit log keeps that)."""
+    out = {k: v for k, v in row.items() if k != "before_bot"}
     out["price_saved"] = row.get("total_price") is not None
     return out
 

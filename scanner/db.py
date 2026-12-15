@@ -795,6 +795,29 @@ submitted_bids = Table(
     Column("updated_at", DateTime(timezone=True), default=utcnow),
 )
 
+# The audit log, like AWS CloudTrail: one row for every change anyone asks the
+# API for (every request that isn't a read), bots and Julio alike, allowed or
+# refused. Written by the middleware in audit.py; never edited or deleted by the app.
+audit_log = Table(
+    "audit_log", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("at", DateTime(timezone=True), default=utcnow, index=True),   # event time
+    Column("actor", String(64), index=True),            # account name, or "anonymous"
+    Column("actor_kind", String(16)),                   # bot, human, owner, local, anonymous
+    Column("event", String(255)),                       # "PUT /opportunities/{notice_id}/submitted"
+    Column("method", String(10)),
+    Column("path", String(1024)),
+    Column("notice_id", String(64), nullable=True, index=True),
+    Column("status", Integer),                          # HTTP status; 4xx/5xx = refused or failed
+    Column("error", Text, nullable=True),
+    Column("source_ip", String(64), nullable=True),
+    Column("user_agent", String(255), nullable=True),
+    Column("request", JSON, nullable=True),             # what was sent, secrets redacted
+    Column("response", JSON, nullable=True),            # what came back, secrets redacted
+    Column("before", JSON, nullable=True),              # the record before the change, where the route gives it
+)
+
+
 # Bid tracking part 5: the debrief reminder. Julio enters the day the award (or
 # exclusion) notice reached him; the deadline goes on notice_deadlines as an
 # OTHER row with slot "debrief", which the calendar feed and alerts pick up.

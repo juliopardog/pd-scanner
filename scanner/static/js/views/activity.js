@@ -5,7 +5,7 @@ import {
 } from "../ui.js";
 import { timeline, timelineEvents } from "./common.js";
 
-const TABS = [["all", "Everything"], ["scans", "Scans"], ["alerts", "Alerts"], ["matches", "Matches"], ["people", "Decisions & bots"]];
+const TABS = [["all", "Everything"], ["scans", "Scans"], ["alerts", "Alerts"], ["matches", "Matches"], ["people", "Decisions & bots"], ["audit", "Audit log"]];
 
 /** Midnight (or end of day) of a YYYY-MM-DD date in Eastern time, as a Date. */
 function etDate(ymd, endOfDay = false) {
@@ -70,6 +70,24 @@ function matchList(title, items, note) {
       : html`<div style="padding:14px" class="small muted">None in this range.</div>`}</div>`;
 }
 
+/** One audit-log row: who asked for what, when, and whether it went through. Tap for the detail. */
+function auditRow(r) {
+  const ok = r.status < 400;
+  const pretty = (v) => JSON.stringify(v, null, 2);
+  return html`<details class="list-item" style="display:block">
+    <summary style="display:flex;gap:10px;align-items:center;cursor:pointer">
+      <span class="badge ${ok ? "okb" : "fail"}">${ok ? "done" : r.status === 403 ? "refused" : `failed ${r.status}`}</span>
+      <div class="grow"><div class="t">${r.actor_name}${r.actor_kind === "bot" ? " (bot)" : ""} · ${r.event}</div>
+        <div class="s">${r.notice_id ? html`<a href="#/opp/${encodeURIComponent(r.notice_id)}">${r.notice_id}</a> · ` : ""}${r.error || ""}</div></div>
+      <span class="label" style="white-space:nowrap">${fmtWhen(r.at)}</span>
+    </summary>
+    <div class="small muted" style="margin-top:6px">${r.method} ${r.path} · HTTP ${r.status}${r.source_ip ? ` · from ${r.source_ip}` : ""}</div>
+    ${r.before != null ? html`<div class="label" style="margin-top:8px">Before</div><pre class="code">${pretty(r.before)}</pre>` : ""}
+    ${r.request != null ? html`<div class="label" style="margin-top:8px">Sent</div><pre class="code">${pretty(r.request)}</pre>` : ""}
+    ${r.response != null ? html`<div class="label" style="margin-top:8px">Result</div><pre class="code">${pretty(r.response)}</pre>` : ""}
+  </details>`;
+}
+
 export async function render(el, { params, isCurrent }) {
   const tab = TABS.some(([k]) => k === params.tab) ? params.tab : "all";
   const today = ymdET(new Date());
@@ -98,6 +116,17 @@ export async function render(el, { params, isCurrent }) {
   });
 
   const since = etDate(from).toISOString(), until = etDate(to, true).toISOString();
+  if (tab === "audit") {
+    let log;
+    try { log = await get("/audit-log", { since, until, limit: 1000, failed: failedOnly ? "true" : undefined }); }
+    catch (err) { if (isCurrent()) mount(el.querySelector("#body"), errorBox(err)); return; }
+    if (!isCurrent()) return;
+    mount(el.querySelector("#body"), log.items.length ? html`
+      <p class="small muted" style="margin-top:0">Every change anyone asked for, bots and you, newest first. Tap one for what was sent, what came back and what it replaced.</p>
+      <div class="card flush list">${log.items.map(auditRow)}</div>`
+      : empty(failedOnly ? "Nothing was refused in this range." : "No changes in this range.", "Reads aren't logged, only changes."));
+    return;
+  }
   let runs, notes, act;
   try {
     [runs, notes, act] = await Promise.all([

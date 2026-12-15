@@ -101,7 +101,7 @@ function botMoveRow(m) {
   return html`<div class="list-item bot-move" data-move="${m.id}">
     <div class="grow">
       <div class="t"><a href="#/opp/${encodeURIComponent(m.notice_id)}">${m.title || m.notice_id}</a></div>
-      <div class="s">${labelBadge(m.status)} by ${m.by} · ${when}</div>
+      <div class="s">${labelBadge(m.status)} by ${m.by_name || m.by} · ${when}</div>
       ${m.note ? html`<div class="s muted">${m.note.length > 160 ? m.note.slice(0, 160) + "…" : m.note}</div>` : ""}
     </div>
     ${m.undone_at ? html`<span class="small muted">${m.undone_by === "amendment" ? "Stale: notice changed" : "Undone"}</span>` : m.replaced ? html`<span class="small muted">Replaced</span>` : html`
@@ -116,7 +116,7 @@ function botSubmittedRow(m) {
   return html`<div class="list-item bot-move" data-move-submitted="${m.notice_id}">
     <div class="grow">
       <div class="t"><a href="#/opp/${encodeURIComponent(m.notice_id)}">${m.title || m.notice_id}</a></div>
-      <div class="s"><span class="badge">Submitted</span> by ${m.by} · ${ago(m.at)}</div>
+      <div class="s"><span class="badge">Submitted</span> by ${m.by_name || m.by} · ${ago(m.at)}</div>
       ${m.note ? html`<div class="s muted">${m.note}</div>` : ""}
     </div>
     <button type="button" class="btn sm" data-unsubmit="${m.notice_id}">Undo</button>
