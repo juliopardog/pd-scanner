@@ -589,10 +589,15 @@ def top_recipients(usa: Usa, filters: dict, limit: int) -> dict:
                            else "not in USAspending's complete filtered list for this scope" if flags[flag] is False
                            else "unknown (filtered list incomplete)")
         sm, ots = bool(k & lists["small"]["keys"]), bool(k & lists["other_than_small"]["keys"])
-        flags["small"] = True if sm and not ots else False if ots and not sm else None
+        # "Only one kind" needs the other list to be complete; a truncated list
+        # can't show the recipient isn't on it.
+        sm_only = sm and not ots and lists["other_than_small"]["complete"]
+        ots_only = ots and not sm and lists["small"]["complete"]
+        flags["small"] = True if sm_only else False if ots_only else None
         basis["small"] = ("small-business awards only" if flags["small"] else
                           "other-than-small awards only" if flags["small"] is False else
-                          "mixed small / other-than-small awards" if sm and ots else "unknown")
+                          "mixed small / other-than-small awards" if sm and ots else
+                          "unknown (filtered list incomplete)" if sm or ots else "unknown")
         rid = r.get("recipient_id")
         items.append({"name": r.get("name"), "uei": r.get("uei") or None, "amount": _num(r.get("amount")),
                       "recipient_id": rid, "url": f"{SITE}/recipient/{rid}/latest" if rid else None,
@@ -727,10 +732,19 @@ def build(opp: dict, base: dict, usa: Usa, cfg: dict, pardo: list[str], today: O
         intel["subcontracting"] = sub
 
     parts = [intel["incumbent"], intel["top_recipients"], intel["subcontracting"]]
+    # A failure inside a part that still found something (one incumbent's detail,
+    # one subaward lookup) keeps what was found but marks the whole lookup partial,
+    # so it is retried after 12 hours instead of cached for days.
+    inner = [c.get("detail_error") for c in (intel["incumbent"] or {}).get("candidates") or []]
+    sub_ = intel["subcontracting"] or {}
+    inner += [e.get("status") in ("error", "skipped") for e in [*(sub_.get("incumbents") or []),
+                                                                 sub_.get("scope") or {}]]
     if any((p or {}).get("status") == "skipped" for p in parts) or budget_hit:
         intel["status"] = "partial"
     elif any((p or {}).get("status") == "error" for p in parts):
         intel["status"] = "error"
+    elif any(inner):
+        intel["status"] = "partial"
     return intel
 
 
@@ -759,7 +773,8 @@ def sweep(usa: Usa, profile: dict, cfg: dict, today: Optional[date] = None, now:
     w = window(today, cfg)
     fy = fiscal_years(today, int(cfg.get("fiscal_years") or 3))
     pages = max(1, int(rw.get("sweep_pages") or 3))
-    max_details = int(rw.get("max_details_per_cycle") or 15)
+    md = rw.get("max_details_per_cycle")
+    max_details = 15 if md is None else max(0, int(md))   # 0 means no detail requests
     todo: list[str] = []
     for naics in pardo_naics(profile, cfg):
         stats["naics"] += 1

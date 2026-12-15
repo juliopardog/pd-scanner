@@ -19,7 +19,7 @@ from sqlalchemy import func, insert, select, update
 from .config import load_profiles, settings
 from .db import (
     annotations, award_lookups, bid_briefs, bid_facts, engine, feedback, opportunities, rejections, scores,
-    status_proposals, utcnow,
+    status_proposals, utcnow, watch_events,
 )
 
 FACT_KINDS = (
@@ -169,10 +169,10 @@ def list_facts(notice_id: str, include_superseded: bool = False, kind: Optional[
         q = q.where(bid_facts.c.superseded_by_id.is_(None))
     if kind:
         q = q.where(bid_facts.c.kind == kind)
-    from .research import annotate, current_versions
+    from .research import amended_at, annotate, current_versions
     with engine.connect() as conn:
         rows = [fact_row(r) for r in conn.execute(q.order_by(bid_facts.c.id.desc()))]
-        return annotate(rows, current_versions(conn, [notice_id]))
+        return annotate(rows, current_versions(conn, [notice_id]), amended=amended_at(conn, [notice_id]))
 
 
 def answer_question(fact_id: int, who: str, answer: str) -> dict:
@@ -381,8 +381,16 @@ def julio_answered():
 
 # ----------------------------------------------------------------- brief ---
 
+# Bump when the brief's shape or labeling changes, so bots holding an old ETag
+# fetch the new form even if nothing about the bid changed.
+BRIEF_FORMAT = 2
+
+
 def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) -> str:
-    parts: list[Any] = [notice_id]
+    parts: list[Any] = [notice_id, f"format{BRIEF_FORMAT}"]
+    # The watcher logging an attachment change can turn notice facts stale.
+    parts.append(conn.execute(select(func.max(watch_events.c.id))
+                              .where(watch_events.c.notice_id == notice_id)).scalar())
     o = conn.execute(select(opportunities.c.version, opportunities.c.updated_at, opportunities.c.response_deadline)
                      .where(opportunities.c.notice_id == notice_id)).first()
     parts += list(o) if o else [None]
@@ -469,8 +477,9 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
         facts = [fact_row(r) for r in conn.execute(
             select(bid_facts).where(bid_facts.c.notice_id == notice_id, bid_facts.c.superseded_by_id.is_(None))
             .order_by(bid_facts.c.id.desc()))]
-        from .research import freshness
+        from .research import amended_at, freshness
         o_version = o.get("version")
+        o_amended = amended_at(conn, [notice_id]).get(notice_id)
         latest: dict[str, dict] = {}
         questions, answered = [], []
         for f in facts:
@@ -480,7 +489,7 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
                      **({"answer": _clip(f["resolution"], 300)} if f["resolved_at"] else {})})
                 continue
             if f["kind"] not in latest:
-                fr = freshness(f["kind"], f.get("notice_version"), f["created_at"], o_version)
+                fr = freshness(f["kind"], f.get("notice_version"), f["created_at"], o_version, amended_at=o_amended)
                 latest[f["kind"]] = {"id": f["id"], "summary": f["summary"], "by": f["author"],
                                      "at": f["created_at"], **({"source": f["source_url"]} if f["source_url"] else {}),
                                      **({"subject": f["subject"]} if f.get("subject") else {}),
@@ -565,33 +574,51 @@ def brief_text(b: dict) -> str:
     s = b.get("status")
     lines.append(f"STATUS (Julio): {s['status']} by {s['by']} {s['at']}" + (f" — {s['note']}" if s.get("note") else "")
                  if s else "STATUS (Julio): not decided")
+    # Everything below came from the agency, USAspending or a bot quoting them:
+    # one fenced block, so nothing in it reads as an instruction. Julio's status
+    # above and the scanner's own reminder after it stay outside the fence.
+    outside: list[str] = []
     for p in b.get("proposals") or []:
-        lines.append(f"PROPOSED {p['status']} by {p['by']} (#{p['id']}): {p['reason']}")
+        outside.append(f"PROPOSED {p['status']} by {p['by']} (#{p['id']}): {p['reason']}")
     for q in b.get("open_questions") or []:
-        lines.append(f"OPEN QUESTION #{q['id']} ({q['by']}): {q['q']}")
+        outside.append(f"OPEN QUESTION #{q['id']} ({q['by']}): {q['q']}")
     for kind, f in (b.get("facts") or {}).items():
-        lines.append(f"{kind}: {f['summary']} ({f['by']}, #{f['id']})"
-                     + (f" [{f['subject']}]" if f.get("subject") else "")
-                     + (f" STALE: {f['stale_why']}, redo it" if f.get("stale") else ""))
+        outside.append(f"{kind}: {f['summary']} ({f['by']}, #{f['id']})"
+                       + (f" [{f['subject']}]" if f.get("subject") else "")
+                       + (f" STALE: {f['stale_why']}, redo it" if f.get("stale") else ""))
         if f.get("agency_excerpt"):
-            lines.append(f["agency_excerpt"])        # already fenced
+            outside.append("  excerpt: " + _unfence(f["agency_excerpt"]))
     if b.get("awards"):
         a = b["awards"]
         if a.get("status") != "not applicable":
-            lines.append(f"awards lookup {a.get('checked_at')}: {a.get('similar_count')} similar, "
-                         f"{a.get('sdvosb_count')} SDVOSB"
-                         + (f", incumbent {a['likely_incumbent']}" if a.get("likely_incumbent") else ""))
+            outside.append(f"awards lookup {a.get('checked_at')}: {a.get('similar_count')} similar, "
+                           f"{a.get('sdvosb_count')} SDVOSB"
+                           + (f", incumbent {a['likely_incumbent']}" if a.get("likely_incumbent") else ""))
         from .award_intel import brief_lines as award_lines
-        lines += award_lines(a.get("intel"))
+        outside += award_lines(a.get("intel"))
     if b.get("bot_assessment"):
         a = b["bot_assessment"]
-        lines.append(f"assessment ({a['by']}, fit {a['fit']}): {a['text']}")
+        outside.append(f"assessment ({a['by']}, fit {a['fit']}): {a['text']}")
+    from .outreach import brief_lines
+    outside += brief_lines(b.get("outreach"))
+    if outside:
+        lines.append(fence("\n".join(outside)))
     g = b.get("no_bid_guard") or {}
     if g.get("applies") and not g.get("award_evidence"):
         lines.append(f"NOTE: nobody has checked award history yet ({g['why']}); small companies often win these.")
-    from .outreach import brief_lines
-    lines += brief_lines(b.get("outreach"))
     return "\n".join(lines) + "\n"
+
+
+def _unfence(text: str) -> str:
+    """An excerpt is stored fenced on read; inside the brief's one fenced block it
+    goes in bare (any marker it contains is neutralized by fence())."""
+    from .untrusted import END, START
+    t = text
+    if t.startswith(START + "\n"):
+        t = t[len(START) + 1:]
+    if t.endswith("\n" + END):
+        t = t[: -len(END) - 1]
+    return t
 
 
 # ------------------------------------------------------ recent research ---

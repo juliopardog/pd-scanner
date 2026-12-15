@@ -369,3 +369,16 @@ def test_a_failed_gpr_run_does_not_fire(monkeypatch):
         raise AssertionError("an empty GPR listing should fail the run")
     assert calls == []
     assert cursor() is None
+
+
+def test_a_bots_rejection_on_hold_keeps_the_lead_in_the_backlog():
+    """While a bot's no-bid waits its day, the lead is still open and still needs a fit note."""
+    add("held")
+    add("counted")
+    with engine.begin() as conn:
+        conn.execute(insert(feedback).values(notice_id="held", profile_id=PID, label="no_bid",
+                                             author="bidsculper", created_at=NOW - timedelta(hours=2)))
+        conn.execute(insert(feedback).values(notice_id="counted", profile_id=PID, label="no_bid",
+                                             author="bidsculper", created_at=NOW - timedelta(hours=30)))
+    ids = {r["notice_id"] for r in backlog.unscoped(PID, now=NOW)}
+    assert "held" in ids and "counted" not in ids

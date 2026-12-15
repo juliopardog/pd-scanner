@@ -585,3 +585,54 @@ def test_profile_check_validates_award_intel():
                  "subawards.search_limit", "subawards: unknown key 'x'"):
         assert frag in text, frag
     assert _check_award_intel("yes") and _check_award_intel({"recompete_watch": {"max_months": "18"}})
+
+
+# ------------------------------------------------------------------ review follow-ups
+
+def test_small_flag_is_unknown_when_the_other_size_list_is_cut_short():
+    """PEACH is on the small list. If the other-than-small list is a full page,
+    PEACH might be on it too, so 'small' must be unknown, not True."""
+    filler = [usa_fakes.recip(f"OTS {i}", f"ots-{i}-C", f"OTSUEI{i}") for i in range(award_intel.FLAG_LIST_LIMIT)]
+
+    class FullOts(Router):
+        def post(self, path, body):
+            out = super().post(path, body)
+            if (body.get("filters") or {}).get("recipient_type_names") == ["other_than_small_business"]:
+                out = {"results": filler, "page_metadata": {"hasNext": False}}
+            return out
+
+    out = award_intel.top_recipients(FullOts(), {"naics_codes": ["238330"]}, 10)
+    peach = {i["name"]: i for i in out["items"]}["PEACH FLOORS LLC"]
+    assert peach["small"] is None and peach["flag_basis"]["small"].startswith("unknown")
+
+
+def test_a_failed_incumbent_detail_marks_the_lookup_partial_so_it_is_retried():
+    seed(notice("a1"))
+    row = awards.refresh("a1", Router(**{"/awards/": RuntimeError("detail 500")}))
+    intel = row["result"]["intel"]
+    assert intel["top_recipients"]["status"] == "found"
+    assert "detail 500" in intel["incumbent"]["candidates"][0]["detail_error"]
+    assert intel["status"] == "partial" and award_intel.needs_retry(row["result"])
+
+
+def test_zero_detail_budget_means_no_detail_requests():
+    usa = Router()
+    gid = "CONT_AWD_ZERO_3600"
+    usa.sweep_rows = [{"Award ID": "ZERO", "End Date": (TODAY + timedelta(days=100)).isoformat(),
+                       "generated_internal_id": gid}]
+    usa.details[gid] = detail(gid, potential_end=(TODAY + timedelta(days=250)).isoformat(), naics="541512")
+    prof = {"award_intel": {"recompete_watch": {"naics": ["541512"], "max_details_per_cycle": 0}}}
+    st = award_intel.sweep(usa, prof, award_intel.config(prof), today=TODAY, now=NOW)
+    assert st["candidates"] == 1 and st["details"] == 0 and not usa.paths("/awards/")
+
+
+def test_award_intel_and_recompete_watch_are_marked_as_outside_text(monkeypatch):
+    seed(notice("a1"))
+    usa = Router()
+    usa.details[GID] = detail(GID, potential_end=(TODAY + timedelta(days=300)).isoformat())
+    monkeypatch.setattr(awards, "client_for", lambda cfg: usa)
+    c = TestClient(api_mod.app)
+    c.post("/opportunities/a1/awards", headers=BOT)
+    assert "award_intel" in c.get("/opportunities/a1", headers=BOT).json()["untrusted_fields"]
+    w = c.get("/recompete-watch", headers=BOT).json()
+    assert "items" in w["untrusted_fields"] and w["untrusted_notice"]

@@ -121,6 +121,6 @@ export function intelSection(intel) {
   if (!("incumbent" in intel)) {
     return intel.status === "error" ? html`<p class="small warn" style="margin:0 0 8px">Award intel failed (${intel.error}).</p>` : "";
   }
-  return html`${intel.status === "partial" ? html`<p class="small warn" style="margin:0 0 8px">Partly loaded (USAspending request cap for this scan); the rest fills in on a later scan.</p>` : ""}
+  return html`${intel.status === "partial" ? html`<p class="small warn" style="margin:0 0 8px">Partly loaded (a USAspending lookup failed or hit this scan's request cap); the rest fills in on a later scan.</p>` : ""}
     ${incumbentBlock(intel.incumbent)}${recipientsBlock(intel.top_recipients)}${subcontractingBlock(intel.subcontracting)}`;
 }

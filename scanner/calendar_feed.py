@@ -14,6 +14,7 @@ from __future__ import annotations
 import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import quote
 
 from sqlalchemy import func, select
 
@@ -70,12 +71,19 @@ def events(now: Optional[datetime] = None) -> list[dict]:
             r.link and f"SAM: {r.link}",
         ) if x]
         out.append({
-            "uid": f"{r.notice_id}-{r.kind}-{r.slot or 'main'}@pd-scanner",
+            "uid": uid(r.notice_id, r.kind, r.slot),
             "start": at, "end": at + LENGTH.get(r.kind, timedelta(minutes=30)),
             "summary": f"{what}: {r.title or r.notice_id}", "description": "\n".join(lines),
             "sequence": int(r.version or 1),
         })
     return out
+
+
+def uid(notice_id: str, kind: str, slot: Optional[str]) -> str:
+    """Stable per (notice, kind, slot), so a moved date updates the same event.
+    The empty slot and a slot named "main" must not share a UID."""
+    base = f"{notice_id}-{kind}"
+    return f"{base}@pd-scanner" if not slot else f"{base}-slot-{quote(slot, safe='')}@pd-scanner"
 
 
 def _esc(s: str) -> str:
