@@ -101,7 +101,7 @@ class Who:
 
     @property
     def is_owner(self) -> bool:
-        """Julio: the signed-in dashboard user, an owner token, or local dev."""
+        """Julio: the signed-in dashboard user, an owner token, or local dev (SCANNER_DEV_OPEN=1)."""
         return self.kind in ("human", "owner", "local")
 
 
@@ -155,8 +155,11 @@ def _authenticate(request: Request, authorization: Optional[str], touch: bool) -
         if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
             raise HTTPException(403, "cross-site request blocked")
         return Who(user, "human")
-    if not settings.api_tokens and not settings.dashboard_password_hash:
-        return Who("local", "local")      # local dev with nothing configured
+    if settings.dev_open and not settings.api_tokens and not settings.dashboard_password_hash:
+        return Who("local", "local")      # local dev, opened on purpose with SCANNER_DEV_OPEN=1
+    if not settings.dashboard_password_hash and not token:
+        # Fail closed: a missing password line must never open the dashboard.
+        raise HTTPException(401, "Dashboard login is not set up. Run: python -m scanner dashboard-password")
     raise HTTPException(401, "invalid or missing bearer token")
 
 
