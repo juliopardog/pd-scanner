@@ -866,8 +866,12 @@ def list_opportunities(
         total = conn.execute(select(func.count()).select_from(joined).where(and_(*conds))).scalar()
         rows = conn.execute(select(*cols).select_from(joined).where(and_(*conds))
                             .order_by(*order).limit(limit).offset(offset)).all()
-    return {"profile": pid, "total": total, "limit": limit, "offset": offset,
-            "items": [apply_opportunity(_row(r)) for r in rows]}
+    from .untrusted import label
+    return label({"profile": pid, "total": total, "limit": limit, "offset": offset,
+                  "items": [apply_opportunity(_row(r)) for r in rows]},
+                 ("items[].title", "items[].description", "items[].solicitation_number", "items[].department",
+                  "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
+                  "items[].jev_line"))
 
 
 ALL_BUCKETS = ["interested", "maybe", "not_useful"]
@@ -940,7 +944,8 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
     docs = _documents(notice_id, include_text=False)
     with engine.connect() as conn:
         jv = conn.execute(select(jev_assessments).where(jev_assessments.c.notice_id == notice_id)).first()
-    return {"opportunity": _row(opp), "score": _row(sc) if sc else None,
+    from .untrusted import label
+    return label({"opportunity": _row(opp), "score": _row(sc) if sc else None,
             "feedback": [_row(r) for r in fb],
             "annotations": [apply_annotation(_row(r)) for r in an],
             # added for the dashboard (bots can ignore these)
@@ -954,7 +959,16 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "gate": _gate_item(notice_id),
             "value": _value_item(notice_id),
             "deadlines": _deadlines_item(notice_id),
-            **_outreach_items(notice_id)}
+            **_outreach_items(notice_id)}, OPPORTUNITY_UNTRUSTED_FIELDS)
+
+
+# Agency-written text (and things built from its attachments) on GET /opportunities/{id}.
+OPPORTUNITY_UNTRUSTED_FIELDS = (
+    "opportunity.title", "opportunity.description", "opportunity.solicitation_number", "opportunity.department",
+    "opportunity.subtier", "opportunity.office", "opportunity.contact_name", "opportunity.contact_email",
+    "opportunity.contact_phone", "opportunity.award_amount", "annotations", "versions", "documents",
+    "document_check", "jev", "summary", "awards", "watch", "gate", "value", "deadlines", "outreach",
+    "outreach_summary")
 
 
 def _outreach_items(notice_id: str) -> dict:
@@ -1240,11 +1254,17 @@ def _documents(notice_id: str, include_text: bool, max_chars: int = 100_000) -> 
 @app.get("/opportunities/{notice_id}/documents")
 def get_documents(notice_id: str, include_text: bool = True,
                   max_chars: int = Query(default=100_000, ge=0, le=400_000),
+                  fenced: bool = Query(default=True, description="wrap each text in AGENCY TEXT markers"),
                   who: str = Depends(caller)) -> dict:
     """The notice's attachments and their extracted text (statement of work etc.).
     `check` is null until the scanner has read this notice's files."""
+    from .untrusted import fence, label
     notice_id = _require_notice(notice_id)
-    return {"notice_id": notice_id, **_documents(notice_id, include_text, max_chars)}
+    out = {"notice_id": notice_id, **_documents(notice_id, include_text, max_chars)}
+    if include_text and fenced:
+        for d in out["documents"]:
+            d["text"] = fence(d.get("text") or "")
+    return label(out, ("documents[].name", "documents[].text", "check"))
 
 
 class ManualLead(BaseModel):

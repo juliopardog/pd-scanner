@@ -92,7 +92,8 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
         if format == "text":
             return Response(rec.brief_text(b), media_type="text/plain; charset=utf-8", headers={"ETag": etag})
         response.headers["ETag"] = etag
-        return b
+        from .untrusted import label
+        return label(dict(b), rec.BRIEF_UNTRUSTED_FIELDS)
 
     @r.get("/opportunities/{notice_id}/facts")
     def facts(notice_id: str, include_superseded: bool = False, kind: Optional[str] = None,

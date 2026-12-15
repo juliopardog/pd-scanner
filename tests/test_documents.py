@@ -247,7 +247,9 @@ def test_api_lists_documents_and_serves_text_to_bots(monkeypatch):
             "https://sam.gov/api/prod/opps/v3/opportunities/resources/files/")
         t = c.get("/opportunities/g1/documents", headers=BOT).json()
         assert "luxury vinyl plank" in t["documents"][0]["text"]
-        t = c.get("/opportunities/g1/documents?max_chars=50", headers=BOT).json()
+        # Agency text is fenced and labeled untrusted by default (scanner/untrusted.py).
+        assert t["documents"][0]["text"].startswith("<<<AGENCY TEXT") and "documents[].text" in t["untrusted_fields"]
+        t = c.get("/opportunities/g1/documents?max_chars=50&fenced=false", headers=BOT).json()
         assert len(t["documents"][0]["text"]) == 50 and t["documents"][0]["text_truncated"]
         assert c.get("/opportunities/g1/documents").status_code == 401
         assert c.get("/opportunities/nope/documents", headers=BOT).status_code == 404
