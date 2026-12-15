@@ -303,8 +303,9 @@ def test_bot_sets_status_without_julio_said(client):
     assert rows[0].note is None and rows[1].note == "300 mi"
     assert rows[2].note == 'Julio said: "keep an eye on n3"'
     # It counts as Julio's answer: off the New inbox, onto Pursuing, and the brief's status.
+    # A bot's no-bid is held for a day first (tests/test_bot_moves.py), so n2 stays in New.
     new = client.get("/opportunities", headers=OWNER, params={"mine": "true", "unanswered": "true"}).json()
-    assert not {o["notice_id"] for o in new["items"]} & {"n1", "n2", "n3"}
+    assert {o["notice_id"] for o in new["items"]} & {"n1", "n2", "n3"} == {"n2"}
     pursuing = client.get("/opportunities", headers=OWNER,
                           params={"mine": "true", "labels": ["bid"], "open_only": "false"}).json()
     assert {o["notice_id"] for o in pursuing["items"]} == {"n1"}

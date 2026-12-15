@@ -16,7 +16,7 @@ from typing import Any, Optional
 
 from sqlalchemy import func, insert, select, update
 
-from .config import load_profiles
+from .config import load_profiles, settings
 from .db import (
     annotations, award_lookups, bid_briefs, bid_facts, engine, feedback, opportunities, rejections, scores,
     status_proposals, utcnow,
@@ -39,7 +39,7 @@ FACT_KINDS = (
 SUMMARY_MAX = 600
 STATUSES = ("bid", "no_bid", "research")
 # Julio's labels. "research" = keep looking before deciding.
-REJECTION_LABELS = ("not_interested", "no_bid", "lost", "not_useful")
+from .botmoves import REJECTION_LABELS  # noqa: E402  (one list: holds and rejections agree)
 AWARD_EVIDENCE_KINDS = ("award_history", "awards_check")
 # Resell/supply and IT work: small companies often win these, so a no-bid on a
 # rule assumption must be checked against who actually won before.
@@ -215,12 +215,21 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
 JULIO = "julio"
 
 
+def can_set_status(bot: str) -> bool:
+    """True when this bot's lane lets it set a bid's real status."""
+    return (bot or "").strip().lower() in settings.bot_status_setters
+
+
 def set_status_by_bot(notice_id: str, label: str, bot: str, note: Optional[str] = None,
                       profile_id: Optional[str] = None, julio_said: Optional[str] = None) -> None:
-    """A bot moves a bid (Julio's choice: bots work freely, no say-so needed). It is
+    """A bot moves a bid. Only bots whose lane needs it may (SCANNER_BOT_STATUS_SETTERS);
+    any other bot gets a 403 and should propose with status-proposals instead. It is
     stored under the bot's name with on_behalf_of = julio, so it counts as his answer
     and the card moves in the Brief. `julio_said` is optional; when sent, his words
-    lead the note. Nothing blocks it (no award-history gate either)."""
+    lead the note. No award-history gate."""
+    if not can_set_status(bot):
+        raise RecordError(403, f"{bot} can't set a bid's status. Propose it instead: "
+                               f"POST /opportunities/{notice_id}/status-proposals")
     said = (julio_said or "").strip()
     full = (f'Julio said: "{_clip(said, 500)}"' + (f" | {note}" if note else "")) if said else note
     with engine.begin() as c:
@@ -341,11 +350,13 @@ def julio_status(conn, notice_id: str) -> Optional[dict]:
 
 
 def julio_answered():
-    """Feedback that counts as Julio's answer: his own, or a bot's on his say-so."""
-    from sqlalchemy import or_
+    """Feedback that counts as Julio's answer: his own, or a bot's on his say-so,
+    not undone and (for a bot's rejection) past its one-day hold (botmoves)."""
+    from sqlalchemy import and_, or_
+    from .botmoves import counts
     from .credentials import owner_names
     names = sorted(owner_names())
-    return or_(feedback.c.author.in_(names), feedback.c.on_behalf_of.in_(names))
+    return and_(or_(feedback.c.author.in_(names), feedback.c.on_behalf_of.in_(names)), counts())
 
 
 # ----------------------------------------------------------------- brief ---
@@ -360,7 +371,12 @@ def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) ->
                               .where(bid_facts.c.notice_id == notice_id)).first())
     parts.append(conn.execute(select(func.max(status_proposals.c.id), func.count(status_proposals.c.decided_at))
                               .where(status_proposals.c.notice_id == notice_id)).first())
-    parts.append(conn.execute(select(func.max(feedback.c.id)).where(feedback.c.notice_id == notice_id)).scalar())
+    from .botmoves import held
+    # An undo, or a bot no-bid leaving its hold, changes the status without a new row.
+    parts.append(conn.execute(select(func.max(feedback.c.id), func.count(feedback.c.undone_at))
+                              .where(feedback.c.notice_id == notice_id)).first())
+    parts.append(conn.execute(select(func.count()).select_from(feedback)
+                              .where(feedback.c.notice_id == notice_id, held())).scalar())
     parts.append(conn.execute(select(func.max(annotations.c.id)).where(annotations.c.notice_id == notice_id)).scalar())
     parts.append(conn.execute(select(award_lookups.c.fetched_at).where(award_lookups.c.notice_id == notice_id)).scalar())
     parts.append(conn.execute(select(scores.c.score, scores.c.bucket, scores.c.scored_at)
