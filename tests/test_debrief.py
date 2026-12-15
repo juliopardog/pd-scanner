@@ -100,12 +100,42 @@ def test_owner_only_and_checks(client):
     assert _active_debrief_rows() == []
 
 
-def test_merging_duplicates_moves_it(client):
+def test_merging_duplicates_moves_it_with_its_deadline(client):
     from scanner import merge
     seed(notice("n1"), notice("n2"))
+    _lost("n1")
     client.put("/opportunities/n1/debrief", headers=OWNER, json={"received_on": GOT.isoformat()})
     with engine.begin() as c:
         merge._repoint(c, "n1", "n2")
     with engine.connect() as c:
         ids = {r.notice_id for r in c.execute(select(debrief_requests))}
-    assert ids == {"n2"}
+    assert ids == {"n2"} and len(_active_debrief_rows("n2")) == 1 and _active_debrief_rows("n1") == []
+    assert calendar_feed.uid("n2", "OTHER", "debrief") in {e["uid"] for e in calendar_feed.events()}
+
+
+def test_merging_when_both_have_one_keeps_the_canonical_one(client):
+    from scanner import merge
+    seed(notice("n1"), notice("n2"))
+    client.put("/opportunities/n1/debrief", headers=OWNER, json={"received_on": GOT.isoformat()})
+    client.put("/opportunities/n2/debrief", headers=OWNER,
+               json={"received_on": (GOT - timedelta(days=1)).isoformat()})
+    with engine.begin() as c:
+        merge._repoint(c, "n1", "n2")
+    rows = _active_debrief_rows("n2")
+    assert len(rows) == 1 and _active_debrief_rows("n1") == []
+    assert debrief.get("n2")["received_on"] == (GOT - timedelta(days=1)).isoformat()
+
+
+def test_a_held_debrief_email_is_not_cancelled_for_a_lost_bid(client):
+    from scanner.db import deadline_alerts
+    seed(notice("n1"))
+    _lost()
+    client.put("/opportunities/n1/debrief", headers=OWNER, json={"received_on": GOT.isoformat()})
+    row = _active_debrief_rows()[0]
+    with engine.begin() as c:
+        c.execute(insert(deadline_alerts).values(deadline_id=row.id, notice_id="n1", profile_id=PID, kind="OTHER",
+                                                 slot="debrief", threshold="72h", deadline_at=row.at,
+                                                 email_status="digest"))
+    with engine.connect() as c:
+        live, covered, expired, cancelled = deadlines._resolve_held(c, PID, datetime.now(timezone.utc) - timedelta(days=5))
+    assert [h.notice_id for h in live] == ["n1"] and cancelled == []
