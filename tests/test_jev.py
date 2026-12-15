@@ -92,7 +92,7 @@ def test_waits_for_documents_then_assesses_with_them(monkeypatch):
     assert stats["assessed"] == 1 and stats["input_tokens"] == 1200 and stats["est_cost_usd"] > 0
     call = seen[0]
     assert call["auth"] == "Bearer test-jev-key" and call["model"] == settings.jev_model
-    assert set(call["questions"]) == {"fit", "flooring_main", "it_remote", "line"}
+    assert set(call["questions"]) == {"fit", "flooring_main", "it_remote", "line", "lane"}   # lane: menu (shadow)
     assert "luxury vinyl plank" in call["state"] and "TITLE: Replace Flooring" in call["state"]
     with engine.connect() as conn:
         r = conn.execute(select(jev_assessments)).one()

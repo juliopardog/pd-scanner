@@ -110,7 +110,8 @@ export async function render(el, { params, ctx, isCurrent }) {
       <div class="section-head section"><h2>Rules said no, Jev says yes</h2><span class="label">${j.rescues.length}</span></div>
       ${list(j.rescues, "No rejected notice that Jev rates 60+.")}
       <div class="section-head section"><h2>Rules said yes, Jev doubts it</h2><span class="label">${j.doubts.length}</span></div>
-      ${list(j.doubts, "No current match that Jev rates under 40.")}`);
+      ${list(j.doubts, "No current match that Jev rates under 40.")}
+      ${menuSection(j.menu, list)}`);
   } else {
     const list = (items, why) => items.length ? html`<div class="card flush list">${items.map((t) => html`
       <a class="list-item" href="#/opp/${encodeURIComponent(t.notice_id)}"><div class="grow"><div class="t">${t.title}</div>
@@ -122,4 +123,24 @@ export async function render(el, { params, ctx, isCurrent }) {
       <div class="section-head section"><h2>False alarms</h2><span class="label">${tuning.false_positives.length}</span></div>
       ${list(tuning.false_positives, "Nothing labeled not interested / no-bid that the rules scored as interested.")}`);
   }
+}
+
+/** Menu with abstain (test mode): Jev's lane picks, how sure it was, and the
+ *  notices it isn't sure about once the cutoffs are set. Nothing moves. */
+function menuSection(m, list) {
+  if (!m || !m.enabled) return "";
+  const counts = (o) => Object.entries(o || {}).map(([k, v]) => `${k.replace("_", " ")} ${v}`).join(" · ") || "—";
+  const cut = m.cutoffs || {};
+  const set = cut.abstain_below != null || cut.abstain_margin != null;
+  return html`
+    <div class="section-head section"><h2>Jev's lane pick (test mode)</h2><span class="label">${m.picked}</span></div>
+    <div class="note">Jev also picks a lane: bid, watch, research or no-bid. Nothing moves on it yet.
+      ${set ? "Notices it isn't sure about are listed below." : "The cutoffs for \"Jev isn't sure\" are not set yet; the spread below shows where to set them."}</div>
+    <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+      <div class="kpi"><div class="label">Lanes</div><div class="sub">${counts(m.lanes)}</div></div>
+      <div class="kpi"><div class="label">How sure (confidence)</div><div class="sub">${counts(m.confidence)}</div></div>
+      <div class="kpi"><div class="label">Gap to 2nd lane</div><div class="sub">${counts(m.margin)}</div></div>
+    </div>
+    ${set ? html`<div class="section-head section"><h2>Needs you: Jev isn't sure</h2><span class="label">${m.needs_you.length}</span></div>
+      ${list(m.needs_you, "Jev is sure about every open notice you haven't labeled.")}` : ""}`;
 }

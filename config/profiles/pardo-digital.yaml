@@ -83,6 +83,19 @@ jev:
   max_per_cycle: 400
   remote_it_pass: 0.6
   # company: "..."   # optional: override how Pardo Digital is described to Jev
+  # Menu with abstain (review doc section 6, idea 3), test mode: Jev also picks a
+  # lane. Its pick is stored and shown on the Bots > Jev tab; nothing moves.
+  # Leave the two cutoffs empty until the decision log shows where to set them;
+  # while they are empty, nothing goes on the Needs you list.
+  menu:
+    mode: shadow
+    lanes:
+      bid: "Pardo should prepare a bid: the main work is one of its lines and it can qualify"
+      watch: "Worth following but not ready to bid (early notice, sources sought, or the files are not out)"
+      research: "Could fit, but something must be checked first (unclear scope, staffing, bonding, site visit)"
+      no_bid: "Pardo should pass: not its work, it can't qualify, or the deadline is too close"
+    abstain_below:         # Jev's confidence in its lane under this (0-1) -> Needs you
+    abstain_margin:        # top two lanes closer than this (0-1) -> Needs you
 
 geography:
   states:                  # state code: score bonus

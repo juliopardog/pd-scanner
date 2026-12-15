@@ -207,15 +207,21 @@ def jev_call(conn, *, row: dict, profile: dict) -> int:
         state, fallback = "error", "rules only"
     else:
         state, fallback = ("applied" if mode == "active" else "shadow"), None
+    from .jev import abstains, menu
+    m = menu(profile)
     detail = {"fit": row.get("fit"), "flooring_main": row.get("flooring_main"),
               "it_remote": row.get("it_remote"), "line": row.get("line"), "mode": mode,
+              "lane": row.get("lane"), "lane_confidence": row.get("lane_confidence"),
+              "lane_margin": row.get("lane_margin"),
+              "would_abstain": abstains(row.get("lane_confidence"), row.get("lane_margin"), m),
               "promote_at": cfg.get("promote_at"), "drop_below": cfg.get("drop_below"),
               "doc_chars": row.get("doc_chars")}
     if row.get("error"):
         detail["error"] = str(row["error"])[:200]
     return record(conn, kind="jev", notice_id=row["notice_id"], profile_id=row.get("profile_id"),
                   actor=row.get("model") or "jev", pick=jev_move(row.get("fit"), profile),
-                  options={"move": list(JEV_MOVES), "line": ["flooring", "cloud_it", "other"]},
+                  options={"move": list(JEV_MOVES), "line": ["flooring", "cloud_it", "other"],
+                           **({"lane": list(m["lanes"])} if m else {})},
                   state=state, fallback=fallback, detail=detail,
                   notice_version=row.get("notice_version"))
 
