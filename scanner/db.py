@@ -790,6 +790,7 @@ submitted_bids = Table(
     Column("fact_id", Integer, nullable=True),         # the status_note fact bots see (no price)
     Column("created_by", String(64)),
     Column("marked_by", String(64), nullable=True),    # who made the latest mark (Julio or a bot)
+    Column("before_bot", JSON, nullable=True),         # Julio's record as it was before a bot changed it (owner only)
     Column("created_at", DateTime(timezone=True), default=utcnow),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
 )
@@ -1127,6 +1128,10 @@ def ensure_schema() -> None:
         if "submitted_bids" in inspect(conn).get_table_names() and "marked_by" not in {
                 c["name"] for c in inspect(conn).get_columns("submitted_bids")}:
             conn.execute(text("ALTER TABLE submitted_bids ADD COLUMN marked_by VARCHAR(64)"))
+        if "submitted_bids" in inspect(conn).get_table_names() and "before_bot" not in {
+                c["name"] for c in inspect(conn).get_columns("submitted_bids")}:
+            conn.execute(text("ALTER TABLE submitted_bids ADD COLUMN before_bot " +
+                              ("JSONB" if conn.dialect.name == "postgresql" else "JSON")))
         if "notification_failures" in inspect(conn).get_table_names() and "alert_version" not in {
                 c["name"] for c in inspect(conn).get_columns("notification_failures")}:
             conn.execute(text("ALTER TABLE notification_failures ADD COLUMN alert_version INTEGER"))

@@ -1,4 +1,4 @@
-import { api, get, post } from "../api.js";
+import { get, post } from "../api.js";
 import {
   agency, ago, captureBadge, due, empty, errorBox, fmtWhen, greeting, html, labelBadge, mount, noteBody, noteLabel,
   num, plural, scoreRing, skeleton, todayLong, toast, untilText,
@@ -110,7 +110,8 @@ function botMoveRow(m) {
   </div>`;
 }
 
-/** A bot marked a bid submitted for Julio. Undo takes the mark back (the status stays). */
+/** A bot marked a bid submitted for Julio. Undo takes the mark back (the status stays),
+ *  or puts Julio's own record back if the bot changed one he had made. */
 function botSubmittedRow(m) {
   return html`<div class="list-item bot-move" data-move-submitted="${m.notice_id}">
     <div class="grow">
@@ -399,8 +400,9 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     b.disabled = true;
     try {
       if (b.dataset.unsubmit) {
-        await api(`/opportunities/${encodeURIComponent(b.dataset.unsubmit)}/submitted`, { method: "DELETE" });
-        toast("Undone. The bid is no longer marked submitted.");
+        const r = await post(`/opportunities/${encodeURIComponent(b.dataset.unsubmit)}/submitted/undo-bot`);
+        toast(r && r.result === "restored" ? "Undone. Your own record of this bid is back."
+          : "Undone. The bid is no longer marked submitted.");
       } else if (b.dataset.undo) {
         await post(`/bot-moves/${encodeURIComponent(b.dataset.undo)}/undo`);
         toast("Undone. The notice is back where it was.");

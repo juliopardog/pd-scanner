@@ -4,7 +4,7 @@ from datetime import date, timedelta
 
 from sqlalchemy import select
 
-from scanner.db import bot_events, engine, submitted_bids
+from scanner.db import bid_facts, bot_events, engine, submitted_bids
 from test_shared_record import BOT, OWNER, client, fresh_db, notice, seed  # noqa: F401  (fixtures too)
 
 BODY = {"submitted_on": (date.today() - timedelta(days=1)).isoformat(), "total_price": 48250.5,
@@ -137,3 +137,36 @@ def test_a_bot_can_add_a_bid_from_outside_sam_and_mark_it(client):
                       json={"submitted_on": BODY["submitted_on"]}).status_code == 200
     items = client.get("/submitted-bids", headers=OWNER).json()["items"]
     assert [i["notice_id"] for i in items] == ["arc-rfp804"]
+
+
+def test_undoing_a_bot_update_puts_julios_record_back(client):
+    seed(notice("n1"))
+    mine = client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY).json()
+    later = date.today().isoformat()
+    r = client.put("/opportunities/n1/submitted", headers=BOT, json={"submitted_on": later,
+                                                                     "contracting_officer": "Sam Ortiz"})
+    assert r.status_code == 200 and "before_bot" not in r.json() and "48250" not in json.dumps(r.json())
+    client.put("/opportunities/n1/submitted", headers=BOT, json={"submitted_on": later})   # a second bot mark
+    items = [i for i in client.get("/bot-moves", headers=OWNER).json()["items"] if i["kind"] == "submitted"]
+    assert items[0]["restores"] and items[0]["note"].startswith("Updated your submitted record")
+    assert "48250" not in json.dumps(items)
+    r = client.post("/opportunities/n1/submitted/undo-bot", headers=OWNER)
+    assert r.json() == {"ok": True, "result": "restored"}
+    back = client.get("/opportunities/n1/submitted", headers=OWNER).json()["submitted"]
+    for k in ("submitted_on", "total_price", "proposal_file", "contracting_officer"):
+        assert back[k] == mine[k]
+    assert back["before_bot"] is None
+    with engine.connect() as c:
+        open_facts = [f.summary for f in c.execute(select(bid_facts).where(
+            bid_facts.c.notice_id == "n1", bid_facts.c.superseded_by_id.is_(None))).all()]
+    assert [f for f in open_facts if "submitted" in f] == [f"Julio submitted the bid on {BODY['submitted_on']} to Dana Reyes."]
+    assert not [i for i in client.get("/bot-moves", headers=OWNER).json()["items"] if i["kind"] == "submitted"]
+    assert client.post("/opportunities/n1/submitted/undo-bot", headers=OWNER).status_code == 409   # nothing left
+
+
+def test_undoing_a_bot_made_record_removes_it_and_only_julio_can(client):
+    seed(notice("n1"))
+    client.put("/opportunities/n1/submitted", headers=BOT, json=BODY)
+    assert client.post("/opportunities/n1/submitted/undo-bot", headers=BOT).status_code == 403
+    assert client.post("/opportunities/n1/submitted/undo-bot", headers=OWNER).json()["result"] == "removed"
+    assert client.get("/opportunities/n1/submitted", headers=OWNER).json()["submitted"] is None

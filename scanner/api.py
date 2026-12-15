@@ -1650,6 +1650,19 @@ def unmark_submitted(notice_id: str, background: BackgroundTasks, who: Who = Dep
     return {"ok": ok}
 
 
+@app.post("/opportunities/{notice_id}/submitted/undo-bot")
+def undo_bot_submitted(notice_id: str, background: BackgroundTasks, who: Who = Depends(owner)) -> dict:
+    """Undo a bot's Mark submitted (the Brief's "Bots changed" card). A record the bot
+    made goes; a record of Julio's that the bot changed goes back to how he left it."""
+    from . import submitted
+    from .record_api import _deliver
+    done = submitted.undo_bot_mark(_require_notice(notice_id), who.name)
+    if done is None:
+        raise HTTPException(409, "there's no bot mark on this bid to undo")
+    background.add_task(_deliver)
+    return {"ok": True, "result": done}
+
+
 @app.get("/submitted-bids")
 def submitted_bids_list(who: Who = Depends(owner)) -> dict:
     """Every bid Julio marked submitted, newest first (owner only: has prices)."""
