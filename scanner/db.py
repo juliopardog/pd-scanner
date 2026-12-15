@@ -735,6 +735,34 @@ status_proposals = Table(
     Column("decision_note", Text, nullable=True),
 )
 
+# Decision log (review doc section 6, idea 1): one row per Jev call and per bot
+# status or proposal. What was offered, what was picked, whether it stuck (and what
+# settled it: the 24-hour hold, Julio's Undo, Julio's answer, a newer status) and,
+# once the bid ends, the outcome. History only: nothing reads it to score or act.
+decisions = Table(
+    "decisions", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64), nullable=True),
+    Column("kind", String(16), index=True),            # jev | bot_status | proposal
+    Column("actor", String(64), index=True),           # bot name, or the Jev model
+    Column("options", JSON),                           # what it was choosing between
+    Column("pick", String(32)),
+    Column("detail", JSON, nullable=True),             # scores, reason, mode
+    Column("fallback", String(64), nullable=True),     # e.g. "rules only" when Jev failed
+    Column("notice_version", Integer, nullable=True),
+    # pending|held|accepted|rejected|superseded|shadow|applied|error
+    Column("state", String(16), index=True),
+    Column("settled_by", String(64), nullable=True),   # hold | undo:julio | julio | newer_status | ...
+    Column("settled_at", DateTime(timezone=True), nullable=True),
+    Column("hold_until", DateTime(timezone=True), nullable=True),
+    Column("feedback_id", Integer, nullable=True, index=True),
+    Column("proposal_id", Integer, nullable=True, index=True),
+    Column("outcome", String(16), nullable=True),      # won | lost | no_award
+    Column("outcome_at", DateTime(timezone=True), nullable=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
 # The one-page brief bots read, rebuilt when its fingerprint changes.
 bid_briefs = Table(
     "bid_briefs", metadata,

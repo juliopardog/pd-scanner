@@ -1594,7 +1594,18 @@ def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
                 misses.append(d)
             elif not positive and d["bucket"] == "interested":
                 false_positives.append(d)
-    return {"profile": profile_id, "missed_good_opportunities": misses, "false_positives": false_positives}
+    from . import decisions
+    return {"profile": profile_id, "missed_good_opportunities": misses, "false_positives": false_positives,
+            "decisions": decisions.summary(profile_id)}
+
+
+@app.get("/opportunities/{notice_id}/decisions")
+def notice_decisions(notice_id: str, who: Who = Depends(owner)) -> dict:
+    """Every Jev call and bot status or proposal on this bid, oldest first:
+    what was offered, the pick, whether it stuck and how the bid ended."""
+    from . import decisions
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "items": decisions.for_notice(notice_id)}
 
 
 @app.get("/bots")

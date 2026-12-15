@@ -298,6 +298,8 @@ def run(profiles: dict[str, dict], client: Optional[httpx.Client] = None,
             with engine.begin() as conn:
                 conn.execute(delete(jev_assessments).where(jev_assessments.c.notice_id == nid))
                 conn.execute(insert(jev_assessments).values(**row))
+                from .decisions import jev_call
+                jev_call(conn, row=row, profile=profiles[pid])
                 if row["fit"] is not None or row["it_remote"] is not None:
                     # Jev's answers feed the score (remote IT, promote/drop):
                     # rescore this notice in the same cycle

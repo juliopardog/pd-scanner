@@ -10,7 +10,7 @@ from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from .db import (
-    annotations, as_utc, bid_facts, document_checks, engine, feedback, jev_assessments, notice_aliases, rejections,
+    annotations, as_utc, bid_facts, decisions, document_checks, engine, feedback, jev_assessments, notice_aliases, rejections,
     notice_documents, notification_failures, notifications, opportunities,
     opportunity_versions, outreach_contacts, outreach_gates, outreach_messages, score_history, scores,
     status_approvals, status_proposals, utcnow,
@@ -121,7 +121,7 @@ def _repoint(conn, dup_id: str, canonical_id: str) -> None:
     # duplicate's delete fails (and with it init_db). Outreach contacts and
     # their messages are never dropped, only re-pointed.
     for table in (feedback, rejections, annotations, notification_failures, opportunity_versions, score_history,
-                  bid_facts, status_proposals, status_approvals, outreach_contacts, outreach_messages):
+                  bid_facts, status_proposals, status_approvals, outreach_contacts, outreach_messages, decisions):
         conn.execute(update(table).where(table.c.notice_id == dup_id).values(notice_id=canonical_id))
     _move_outreach_gate(conn, dup_id, canonical_id)
     _move_scores(conn, dup_id, canonical_id)
