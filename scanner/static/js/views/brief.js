@@ -1,7 +1,7 @@
 import { get, post } from "../api.js";
 import {
   agency, ago, captureBadge, due, empty, errorBox, fmtWhen, greeting, html, labelBadge, mount, noteBody, noteLabel,
-  num, plural, scoreRing, skeleton, todayLong, untilText,
+  num, plural, scoreRing, skeleton, todayLong, toast, untilText,
 } from "../ui.js";
 import { bindQuickActions, pickCard, timeline, timelineEvents } from "./common.js";
 
@@ -75,15 +75,16 @@ function summarySentence(s) {
 //   Revenue: real solicitations that can be awarded and paid (pursuit "bid").
 //   Market research: sources sought, RFIs, presolicitations, special notices and
 //   white-paper calls (pursuit "capture"). No award comes from these.
-// Answers count when they are his, or a bot's (bots move bids freely and are
-// stored on his behalf). Once answered, the card moves:
+// Answers count when they are his, or a bot's (stored on his behalf; a bot's rejection
+// waits a day under Bot decided first). Once answered, the card moves:
 // Bid/Won → Pursuing, Interested → Interested, Track → Tracking, a rejection → Rejected.
 const PURSUING_TAB = "Pursuing";
 const INTERESTED_TAB = "Interested";
 const RESEARCH_TAB = "Market Research - Review Later";
 const TRACKING_TAB = "Tracking";
 const REJECTED_TAB = "Rejected Notices";
-const TABS = ["new", "pursuing", "interested", "research", "tracking", "rejected"];
+const BOT_TAB = "Bot decided";
+const TABS = ["new", "pursuing", "interested", "research", "tracking", "rejected", "bots"];
 const REVENUE_NOTE = "Real solicitations: these can be awarded and paid.";
 const RESEARCH_NOTE = "Sources sought, RFIs, presolicitations, special notices and white-paper calls. Nobody gets paid from these; answering one shapes the bid that may come later.";
 
@@ -91,6 +92,34 @@ function sideBanner(kind) {
   return kind === "revenue"
     ? html`<div class="side-banner revenue"><span class="side-tag">$ Revenue</span> ${REVENUE_NOTE}</div>`
     : html`<div class="side-banner research"><span class="side-tag">Market research</span> ${RESEARCH_NOTE}</div>`;
+}
+
+/** One bot status change with its one-tap Undo (and Keep, while a no-bid is on hold). */
+function botMoveRow(m) {
+  const when = m.held ? html`on hold, counts ${fmtWhen(m.counts_at)}` : ago(m.at);
+  return html`<div class="list-item bot-move" data-move="${m.id}">
+    <div class="grow">
+      <div class="t"><a href="#/opp/${encodeURIComponent(m.notice_id)}">${m.title || m.notice_id}</a></div>
+      <div class="s">${labelBadge(m.status)} by ${m.by} · ${when}</div>
+      ${m.note ? html`<div class="s muted">${m.note.length > 160 ? m.note.slice(0, 160) + "…" : m.note}</div>` : ""}
+    </div>
+    ${m.undone_at ? html`<span class="small muted">Undone</span>` : html`
+      ${m.held ? html`<button type="button" class="btn ghost sm" data-keep="${m.id}" data-keep-notice="${m.notice_id}" data-status="${m.status}">Keep</button>` : ""}
+      <button type="button" class="btn sm" data-undo="${m.id}">Undo</button>`}
+  </div>`;
+}
+
+/** Recap: what the bots changed in the last day, with Undo on each. */
+function botRecap(moves) {
+  const items = (moves && moves.items) || [];
+  const live = items.filter((m) => !m.undone_at);
+  return html`
+    <div class="section-head section"><h2>Bots changed</h2>
+      ${moves && moves.counts && moves.counts.held ? html`<a class="small" href="#/brief?tab=bots" data-goto-tab="bots">${num(moves.counts.held)} on hold →</a>` : ""}</div>
+    <div class="card flush list" data-bot-moves>
+      ${live.length ? live.slice(0, 6).map(botMoveRow)
+        : html`<div style="padding:12px" class="muted small">No bot changed a status in the last 24 hours.</div>`}
+    </div>`;
 }
 
 function isPast(iso) { return !!iso && new Date(iso).getTime() < Date.now(); }
@@ -146,10 +175,13 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["research", "interested", "bid", "won"],
                               pursuit: "capture", sort: "deadline", limit: 100 }),
       get("/opportunities", { mine: true, rejected: true, sort: "updated", limit: 30 }),
+      // Bot recap and the "Bot decided" hold list (owner only; an older server just shows none).
+      get("/bot-moves", { hours: 24 }).catch(() => ({ items: [], counts: {} })),
     ]);
   }
 
-  function draw([sys, act, picks, maybes, pursuing, interested, research, tracking, rejected]) {
+  function draw([sys, act, picks, maybes, pursuing, interested, research, tracking, rejected, moves]) {
+    const held = ((moves && moves.items) || []).filter((m) => m.held && !m.undone_at);
     sys = sys || {};
     const s = act.summary;
     const sinceTxt = act.since_source === "last_visit"
@@ -211,6 +243,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
           <span class="tab-group-label" aria-hidden="true">Passed</span>
           <div class="tab-group-row" role="presentation">
             ${tabBtn("rejected", REJECTED_TAB, rejected.total)}
+            ${tabBtn("bots", BOT_TAB, held.length, held.length ? "tab-hot" : "")}
           </div>
         </div>
       </div>
@@ -239,6 +272,8 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
           <div class="card">
             ${events.length ? timeline(events) : empty("Quiet since your last visit.", "No scans, alerts or bot actions in this window.")}
           </div>
+
+          ${botRecap(moves)}
 
           <div class="section-head section"><h2>Bots said</h2><a class="small" href="#/bots">Bots →</a></div>
           <div class="card stack">
@@ -311,9 +346,17 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
               ${o.rejection_note ? html`<div class="s">${o.rejection_note}</div>` : ""}</div>
             ${due(o.response_deadline)}
           </a>`)}</div>` : html`<div class="card" style="padding:16px">${empty("You have not rejected anything.", "Reject a notice and say why. Not interested, no-bid, lost, and not useful all stay on this list.")}</div>`}
+      </div>
+
+      <div data-brief-panel="bots" ${tab === "bots" ? "" : "hidden"}>
+        <div class="section-head"><h2>${BOT_TAB}</h2></div>
+        <p class="small muted" style="margin-top:0">A bot's no-bid, not interested, lost or not useful waits here for a day before it counts as yours. Undo puts the notice back; Keep makes it yours now. If you do nothing, it counts when the day is up.</p>
+        ${held.length ? html`<div class="card flush list" data-bot-moves>${held.map(botMoveRow)}</div>`
+          : html`<div class="card" style="padding:16px">${empty("Nothing on hold.", "When a bot rejects a notice it shows up here first.")}</div>`}
       </div>`);
 
     el.querySelectorAll("[data-answerable]").forEach((box) => bindQuickActions(box, { onDone: moved }));
+    el.querySelectorAll("[data-bot-moves]").forEach((box) => box.addEventListener("click", botAction));
     // Bound to elements this draw created, so a redraw never stacks listeners.
     el.querySelectorAll(".tabs, .pursuing-strip").forEach((node) => node.addEventListener("click", (e) => {
       const b = e.target.closest("[data-brief-tab], [data-goto-tab]");
@@ -331,6 +374,39 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     });
     const hash = name === "new" ? "#/brief" : `#/brief?tab=${name}`;
     if (location.hash !== hash) history.replaceState(null, "", hash);
+  }
+
+  /** Undo (or Keep) a bot's status in one tap, then reload so every tab is right. */
+  async function botAction(e) {
+    const b = e.target.closest("[data-undo], [data-keep]");
+    if (!b) return;
+    e.preventDefault();
+    b.disabled = true;
+    try {
+      if (b.dataset.undo) {
+        await post(`/bot-moves/${encodeURIComponent(b.dataset.undo)}/undo`);
+        toast("Undone. The notice is back where it was.");
+      } else {
+        await post(`/opportunities/${encodeURIComponent(b.dataset.keepNotice)}/feedback`, { label: b.dataset.status });
+        toast("Kept. It counts as yours now.");
+      }
+      await reloadQuietly();
+    } catch (err) {
+      b.disabled = false;
+      toast(err.message || "That didn't work. Try again.", { error: true });
+    }
+  }
+
+  async function reloadQuietly() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const data = await load();
+      if (!isCurrent()) return;
+      const y = window.scrollY;
+      draw(data);
+      window.scrollTo(0, y);
+    } finally { refreshing = false; }
   }
 
   /** He answered: take the card out now, then reload every tab quietly so it lands in its new place. */

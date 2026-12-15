@@ -43,12 +43,22 @@ YEARS = 5
 MAX_PER_CYCLE = 20
 REFRESH_DAYS = 7
 RETRY_ERROR_HOURS = 12
+# Politeness (USAspending publishes no hard limit; be a good citizen). The
+# per-cycle cap and spacing can be changed in the profile's award_intel block.
+SPACING_SECONDS = 0.5      # at least this long between two requests
+MAX_RETRIES = 3            # retries on 429 / 5xx / network error (so at most 4 tries)
+BACKOFF_SECONDS = 2.0      # 2, 4, 8 s ... (or the server's Retry-After)
+MAX_BACKOFF_SECONDS = 60.0
+MAX_REQUESTS_PER_CYCLE = 400
+RETRY_STATUS = (429, 500, 502, 503, 504)
+EST_REQUESTS_PER_NOTICE = 24   # lookup (~8) + award intel (details, recipients, subawards)
 CONTRACTS = ["A", "B", "C", "D"]          # BPA call, purchase order, delivery order, definitive contract
 FIELDS = ["Award ID", "Recipient Name", "Award Amount", "Start Date", "End Date",
           "Awarding Agency", "Awarding Sub Agency", "Description", "NAICS", "PSC",
-          "Place of Performance State Code", "recipient_id"]
+          "Place of Performance State Code", "recipient_id", "Recipient UEI"]
 SDVOSB = "service_disabled_veteran_owned_business"
-SCHEMA = 2           # bump when lookup() gains pools; older stored results are re-looked up
+SCHEMA = 3           # bump when lookup() gains pools; older stored results are re-looked up
+                     # (3: award intelligence - incumbents with confidence, recipients, subawards)
 MAX_CITED = 3        # predecessor contract numbers looked up per notice
 # A contract number the notice cites as the one it replaces / follows on.
 CITE_CONTEXT = re.compile(r"(incumbent|current contract|existing contract|previous contract|prior contract|"
@@ -121,6 +131,8 @@ def _award(r: dict) -> dict:
         "psc": psc.get("code") if isinstance(psc, dict) else psc,
         "state": r.get("Place of Performance State Code"),
         "url": f"{SITE}/award/{gid}" if gid else None,
+        "generated_id": gid,
+        "uei": r.get("Recipient UEI"),
     }
 
 
@@ -169,29 +181,78 @@ def likely_current(title: str, awards: list[dict], today: date) -> Optional[dict
 
 # ---------------------------------------------------------------- USAspending client
 
-class Usa:
-    """Tiny USAspending client: POST JSON, retry once on 429/5xx."""
+class BudgetExhausted(RuntimeError):
+    """The per-cycle USAspending request cap is used up (polite, not an outage)."""
 
-    def __init__(self, client: Optional[httpx.Client] = None):
+
+class Usa:
+    """Tiny, polite USAspending client (no key; never touches SAM.gov or its quota).
+
+    - spacing: at least `spacing` seconds between two requests;
+    - max_requests: hard cap for this client's life (one cycle) -> BudgetExhausted;
+    - retries: bounded retries on 429 / 5xx / network errors, exponential backoff
+      (honours a numeric Retry-After, capped at MAX_BACKOFF_SECONDS).
+    `sleep` and `clock` are injectable so tests never really wait."""
+
+    def __init__(self, client: Optional[httpx.Client] = None, *, spacing: float = SPACING_SECONDS,
+                 max_requests: Optional[int] = None, retries: int = MAX_RETRIES,
+                 sleep: Optional[Callable[[float], None]] = None, clock: Optional[Callable[[], float]] = None):
         self.client = client or httpx.Client(timeout=60, headers={"User-Agent": "opportunity-scanner/1.0"})
         self.requests = 0
+        self.retried = 0
+        self.spacing = max(0.0, float(spacing or 0))
+        self.max_requests = max_requests
+        self.retries = max(0, int(retries))
+        self.sleep = sleep or time.sleep
+        self.clock = clock or time.monotonic
+        self._last: Optional[float] = None
 
-    def post(self, path: str, body: dict) -> dict:
-        for attempt in range(2):
+    def remaining(self) -> Optional[int]:
+        return None if self.max_requests is None else max(0, self.max_requests - self.requests)
+
+    def _space(self) -> None:
+        if self._last is not None and self.spacing:
+            wait = self.spacing - (self.clock() - self._last)
+            if wait > 0:
+                self.sleep(wait)
+
+    @staticmethod
+    def _backoff(attempt: int, resp: Optional[httpx.Response]) -> float:
+        ra = resp.headers.get("Retry-After") if resp is not None else None
+        if ra and ra.strip().isdigit():
+            return min(float(ra), MAX_BACKOFF_SECONDS)
+        return min(BACKOFF_SECONDS * (2 ** attempt), MAX_BACKOFF_SECONDS)
+
+    def _send(self, method: str, path: str, body: Optional[dict] = None) -> dict:
+        for attempt in range(self.retries + 1):
+            if self.max_requests is not None and self.requests >= self.max_requests:
+                raise BudgetExhausted(f"USAspending request cap reached ({self.max_requests} per cycle)")
+            self._space()
             self.requests += 1
-            r = self.client.post(f"{API}{path}", json=body)
-            if r.status_code in (429, 500, 502, 503, 504) and attempt == 0:
-                time.sleep(3)
+            try:
+                r = (self.client.post(f"{API}{path}", json=body) if method == "POST"
+                     else self.client.get(f"{API}{path}"))
+            except httpx.TransportError:
+                self._last = self.clock()
+                if attempt < self.retries:
+                    self.retried += 1
+                    self.sleep(self._backoff(attempt, None))
+                    continue
+                raise
+            self._last = self.clock()
+            if r.status_code in RETRY_STATUS and attempt < self.retries:
+                self.retried += 1
+                self.sleep(self._backoff(attempt, r))
                 continue
             r.raise_for_status()
             return r.json()
         raise RuntimeError("unreachable")
 
+    def post(self, path: str, body: dict) -> dict:
+        return self._send("POST", path, body)
+
     def get(self, path: str) -> dict:
-        self.requests += 1
-        r = self.client.get(f"{API}{path}")
-        r.raise_for_status()
-        return r.json()
+        return self._send("GET", path)
 
     def awards(self, filters: dict, limit: int = 100, sort: str = "Start Date") -> list[dict]:
         body = {"filters": {"award_type_codes": CONTRACTS, **filters}, "fields": FIELDS,
@@ -275,6 +336,7 @@ def lookup(opp: dict, score: Optional[dict], usa: Usa, today: Optional[date] = N
     out["likely_current"] = likely_current(opp.get("title") or "", pool, today) or \
         likely_current(opp.get("title") or "", sample, today)
     _value_pools(opp, usa, out, code, period, today, doc_text, cache)
+    out["agency_filter"] = cache.get("ag")      # reused by award_intel (no second agency lookup)
     return out
 
 
@@ -318,8 +380,23 @@ def _value_pools(opp: dict, usa: Usa, out: dict, code: Optional[str], period: li
         out["predecessors"] = {"cited": cited, "awards": found}
 
 
-def refresh(notice_id: str, usa: Optional[Usa] = None) -> dict:
-    """Look up (or re-look up) one notice's award history and store it."""
+def client_for(cfg: dict) -> Usa:
+    """A polite client with the profile's limits (award_intel block)."""
+    usa = Usa()
+    usa.spacing = max(0.0, float(cfg.get("request_spacing_seconds", SPACING_SECONDS)))
+    usa.retries = max(0, int(cfg.get("max_retries", MAX_RETRIES)))
+    usa.max_requests = int(cfg.get("max_requests_per_cycle") or MAX_REQUESTS_PER_CYCLE)
+    return usa
+
+
+def refresh(notice_id: str, usa: Optional[Usa] = None, profiles: Optional[dict] = None,
+            today: Optional[date] = None) -> dict:
+    """Look up (or re-look up) one notice's award history + award intel and store it.
+
+    State / local leads are "not applicable": no request, nothing stored. Raises
+    BudgetExhausted (nothing stored, the previous lookup is kept) when the
+    per-cycle request cap runs out in the middle of the base lookup."""
+    from . import award_intel
     with engine.connect() as conn:
         o = conn.execute(select(opportunities).where(opportunities.c.notice_id == notice_id)).first()
         if not o:
@@ -327,7 +404,12 @@ def refresh(notice_id: str, usa: Optional[Usa] = None) -> dict:
         sc = conn.execute(select(scores.c.resolved_state, scores.c.location_basis)
                           .where(scores.c.notice_id == notice_id).order_by(scores.c.score.desc())).first()
     opp = dict(o._mapping)
-    usa = usa or Usa()
+    fed, why = award_intel.applicability(opp)
+    if not fed:
+        return {"notice_id": notice_id, "status": award_intel.NOT_APPLICABLE, "reason": why, "result": None,
+                "error": None, "requests": 0}
+    prof, cfg = award_intel.profile_config(profiles)
+    usa = usa or client_for(cfg)
     row = {"notice_id": notice_id, "notice_version": opp["version"], "result": None, "error": None,
            "requests": 0, "fetched_at": utcnow()}
     started, before = time.monotonic(), usa.requests
@@ -335,30 +417,47 @@ def refresh(notice_id: str, usa: Optional[Usa] = None) -> dict:
         from .documents import document_text
         with engine.connect() as conn:
             docs = document_text(conn, notice_id) or ""
-        row["result"] = lookup(opp, dict(sc._mapping) if sc else None, usa, doc_text=docs[:200_000])
+        row["result"] = lookup(opp, dict(sc._mapping) if sc else None, usa, today=today, doc_text=docs[:200_000])
+    except BudgetExhausted:
+        raise
     except Exception as e:
         row["error"] = f"{type(e).__name__}: {e}"[:500]
+    if row["result"] is not None and cfg.get("enabled", True):
+        try:   # award intel: each part fails on its own; never fails the lookup
+            row["result"]["intel"] = award_intel.build(opp, row["result"], usa, cfg,
+                                                       award_intel.pardo_naics(prof, cfg), today=today)
+        except Exception as e:
+            row["result"]["intel"] = {"version": award_intel.INTEL_VERSION, "status": "error", "applicable": True,
+                                      "error": f"{type(e).__name__}: {e}"[:500]}
     row["latency_ms"] = int(1000 * (time.monotonic() - started))
     row["requests"] = usa.requests - before
     with engine.begin() as conn:
         conn.execute(delete(award_lookups).where(award_lookups.c.notice_id == notice_id))
         conn.execute(insert(award_lookups).values(**row))
-    return row
+    return {**row, "status": "error" if row["error"] else "ok"}
 
 
 def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
     """Open matches and notices Julio marked interested/bid, whose lookup is
-    missing, for an older version, stale, or failed a while ago."""
+    missing, for an older version, stale, or failed a while ago (award intel
+    that failed or was cut short counts as failed). Federal notices only: state /
+    local leads are not applicable and never cost a request."""
+    from . import award_intel
+    _, cfg = award_intel.profile_config(profiles)
+    fresh_days = float(cfg.get("cache_days") or REFRESH_DAYS)
+    intel_on = cfg.get("enabled", True)
     now = now or datetime.now(timezone.utc)
+    cols = (opportunities.c.version, opportunities.c.source, opportunities.c.department,
+            opportunities.c.solicitation_number)
     with engine.connect() as conn:
         open_ = or_(opportunities.c.response_deadline.is_(None), opportunities.c.response_deadline >= now)
         rows = conn.execute(
-            select(scores.c.notice_id, opportunities.c.version)
+            select(scores.c.notice_id, *cols)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)), scores.c.bucket.in_(["interested", "maybe"]), open_)
             .order_by(scores.c.score.desc())).all()
         labeled = conn.execute(
-            select(feedback.c.notice_id, opportunities.c.version)
+            select(feedback.c.notice_id, *cols)
             .join(opportunities, opportunities.c.notice_id == feedback.c.notice_id)
             .where(feedback.c.label.in_(["interested", "bid"]), open_)).all()
         done = {r.notice_id: r for r in conn.execute(
@@ -366,7 +465,7 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
                    award_lookups.c.error, award_lookups.c.fetched_at, award_lookups.c.result))}
     out: list[str] = []
     for r in [*labeled, *rows]:
-        if r.notice_id in out:
+        if r.notice_id in out or not award_intel.applicability(dict(r._mapping))[0]:
             continue
         prev = done.get(r.notice_id)
         if prev:
@@ -374,21 +473,35 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
             if prev.error and age < timedelta(hours=RETRY_ERROR_HOURS):
                 continue
             current = isinstance(prev.result, dict) and (prev.result.get("schema") or 1) >= SCHEMA
-            if not prev.error and current and prev.notice_version == r.version and age < timedelta(days=REFRESH_DAYS):
-                continue
+            if not prev.error and current and prev.notice_version == r.version and age < timedelta(days=fresh_days):
+                if not (intel_on and award_intel.needs_retry(prev.result)):
+                    continue
+                # award intel failed or was cut short: retry, but not every cycle
+                if age < timedelta(hours=RETRY_ERROR_HOURS):
+                    continue
         out.append(r.notice_id)
     return out
 
 
 def run(profiles: dict, usa: Optional[Usa] = None, echo: Optional[Callable[[str], None]] = None) -> dict:
+    """Look up candidates (capped per cycle), then the recompete-watch sweep.
+    Never raises for USAspending trouble: errors are counted and stored."""
+    from . import award_intel
+    prof, cfg = award_intel.profile_config(profiles)
     todo = candidates(profiles)
-    stats = {"candidates": len(todo), "looked_up": 0, "errors": 0, "requests": 0}
-    if not todo:
-        return stats
-    usa = usa or Usa()
+    stats: dict = {"candidates": len(todo), "looked_up": 0, "errors": 0, "requests": 0}
+    usa = usa or client_for(cfg)
+    before = usa.requests
     for nid in todo[:MAX_PER_CYCLE]:
-        row = refresh(nid, usa)
-        stats["requests"] += row["requests"]
+        left = usa.remaining()
+        if left is not None and left < EST_REQUESTS_PER_NOTICE:
+            stats["stopped"] = "USAspending request cap reached for this cycle"
+            break
+        try:
+            row = refresh(nid, usa, profiles)
+        except BudgetExhausted:
+            stats["stopped"] = "USAspending request cap reached for this cycle"
+            break
         if row["error"]:
             stats["errors"] += 1
             if echo:
@@ -398,6 +511,14 @@ def run(profiles: dict, usa: Optional[Usa] = None, echo: Optional[Callable[[str]
                 break
         else:
             stats["looked_up"] += 1
+    if cfg.get("enabled", True) and "stopped" not in stats:
+        try:   # recompete watch: a few requests per Pardo NAICS, cached for cache_days
+            stats["recompete_sweep"] = award_intel.sweep(usa, prof, cfg)
+        except Exception as e:
+            stats["recompete_sweep"] = f"error: {type(e).__name__}: {e}"[:300]
+    stats["requests"] = usa.requests - before
+    if usa.retried:
+        stats["retries"] = usa.retried
     return stats
 
 

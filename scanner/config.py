@@ -62,6 +62,11 @@ class Settings:
     # Receivers that want "Authorization: Bearer <key>" (e.g. a bot routine).
     webhook_token: str = os.getenv("SCANNER_WEBHOOK_TOKEN", "").strip()
     public_base_url: str = os.getenv("SCANNER_PUBLIC_URL", "http://localhost:8000")
+    # Deadlines calendar feed: GET /calendar/<token>.ics. Off (404) while blank.
+    # Make one with: python -m scanner calendar-token
+    calendar_token: str = os.getenv("SCANNER_CALENDAR_TOKEN", "").strip()
+    calendar_labels: tuple = tuple(n.strip().lower() for n in os.getenv(
+        "SCANNER_CALENDAR_LABELS", "bid,interested").split(",") if n.strip())
     # Schedule (read by the worker; the API reads it to say when the next scan is).
     interval_hours: float = float(os.getenv("SCANNER_INTERVAL_HOURS", "3") or 3)
     digest_hour: int = int(os.getenv("SCANNER_DIGEST_HOUR", "7") or 7)
@@ -71,13 +76,29 @@ class Settings:
     dashboard_password_hash: str = os.getenv("SCANNER_DASHBOARD_PASSWORD_HASH", "").strip()
     session_secret: str = os.getenv("SCANNER_SESSION_SECRET", "").strip()
     public_docs: bool = os.getenv("SCANNER_PUBLIC_DOCS", "") == "1"
+    # 1 = with no dashboard password and no tokens in .env, the API runs open
+    # (everyone is Julio). For a laptop dev copy only; never on the live server.
+    # Blank (the default) = such a request is refused, so a blank or broken
+    # password line in .env can't open the dashboard to the internet.
+    dev_open: bool = os.getenv("SCANNER_DEV_OPEN", "") == "1"
     # Bots whose fit_assessment takes a lead off newtab.backlog. grok-analyst is
     # the old name of bidsculper; its notes already in the database still count.
     analyst_bots: tuple = tuple(n.strip().lower() for n in os.getenv(
         "SCANNER_ANALYST_BOTS", "bidsculper,grok-analyst").split(",") if n.strip())
+    # Bots allowed to set a bid's real status (bid, no_bid, won...). Every other bot
+    # proposes with status-proposals and Julio decides. Keep it to the lanes that
+    # need it: partner-finder and bid-writer are left out on purpose.
+    bot_status_setters: tuple = tuple(n.strip().lower() for n in os.getenv(
+        "SCANNER_BOT_STATUS_SETTERS", "bidsculper,grok-analyst,board-keeper").split(",") if n.strip())
     # Jev (TypeSafe AI decision model): typed, calibrated answers about each
     # candidate notice. Optional; without a key the step is skipped.
     jev_api_key: str = os.getenv("JEV_API_KEY", "").strip()
+    # A bot's no-bid / not-interested / lost waits this long in the Brief's "Bot decided"
+    # list before it counts as Julio's answer. 0 turns the hold off.
+    bot_hold_hours: float = float(os.getenv("SCANNER_BOT_HOLD_HOURS", "24") or 24)
+    # Research library: facts about the outside world (award history, partners,
+    # competitors) count as stale after this many days.
+    research_max_age_days: float = float(os.getenv("SCANNER_RESEARCH_MAX_AGE_DAYS", "30") or 30)
     jev_model: str = os.getenv("JEV_MODEL", "jev-latest").strip() or "jev-latest"
     jev_url: str = os.getenv("JEV_URL", "https://api.typesafe.ai/v1/systemone").strip()
     # Plain-English summaries (Claude). No key = summaries are skipped.

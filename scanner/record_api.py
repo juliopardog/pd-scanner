@@ -24,6 +24,14 @@ class FactIn(BaseModel):
     summary: str = Field(max_length=4000, description=f"distilled, at most {rec.SUMMARY_MAX} characters")
     source_url: Optional[str] = Field(default=None, max_length=2000)
     supersedes: Optional[int] = Field(default=None, description="id of the fact this replaces (kept, marked superseded)")
+    subject: Optional[str] = Field(default=None, max_length=200,
+                                   description="what it is about beyond this notice, so others reuse it: "
+                                               "company:<name or UEI> | office:<code> | agency:<name> | "
+                                               "contract:<number> | naics:<code>")
+    agency_excerpt: Optional[str] = Field(default=None, max_length=4000,
+                                          description="text copied from the notice or an attachment, at most "
+                                                      "2000 characters; kept apart from summary and always "
+                                                      "fenced as untrusted when read")
 
 
 class AnswerIn(BaseModel):
@@ -92,7 +100,8 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
         if format == "text":
             return Response(rec.brief_text(b), media_type="text/plain; charset=utf-8", headers={"ETag": etag})
         response.headers["ETag"] = etag
-        return b
+        from .untrusted import label
+        return label(dict(b), rec.BRIEF_UNTRUSTED_FIELDS)
 
     @r.get("/opportunities/{notice_id}/facts")
     def facts(notice_id: str, include_superseded: bool = False, kind: Optional[str] = None,
@@ -105,11 +114,32 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
         """Add a short fact. To correct one, post a new fact with `supersedes`."""
         try:
             row = rec.add_fact(canonical(notice_id), who.name, body.kind, body.summary, body.source_url,
-                               body.supersedes)
+                               body.supersedes, subject=body.subject, agency_excerpt=body.agency_excerpt)
         except Exception as e:
             fail(e)
         tasks.add_task(_deliver)
         return row
+
+    @r.get("/research")
+    def research(notice_id: Optional[str] = None,
+                 subject: list[str] = Query(default=[], description="repeat for several, at most 10"),
+                 kind: Optional[str] = None, include_stale: bool = False,
+                 limit: int = Query(default=50, ge=1, le=200),
+                 format: Literal["json", "text"] = "json", who=Depends(auth)):
+        """Research library: check here before researching. Returns the fresh
+        facts on this notice, on other notices that share a subject with it, and
+        on any subject you name, with who found them and when. Stale facts
+        (amended notice, or outside research older than the age limit) are left
+        out and counted in `stale_skipped`; redo those."""
+        from . import research as lib
+        from .untrusted import label
+        try:
+            res = lib.lookup(canonical(notice_id) if notice_id else None, subject, kind, include_stale, limit)
+        except lib.ResearchError as e:
+            raise HTTPException(404 if str(e) == "notice not found" else 422, str(e)) from None
+        if format == "text":
+            return Response(lib.lookup_text(res), media_type="text/plain; charset=utf-8")
+        return label(res, lib.UNTRUSTED_FIELDS)
 
     @r.post("/facts/{fact_id}/answer")
     def answer(fact_id: int, body: AnswerIn, tasks: BackgroundTasks, who=Depends(owner)) -> dict:

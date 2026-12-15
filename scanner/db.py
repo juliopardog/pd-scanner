@@ -145,6 +145,10 @@ feedback = Table(
     # and note starts with what he said. Counts as Julio's answer.
     Column("on_behalf_of", String(64)),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+    # Julio pressed Undo on a bot's status (Brief recap). The row stays as history
+    # but no longer counts anywhere. Added later; ensure_schema adds them.
+    Column("undone_at", DateTime(timezone=True), nullable=True),
+    Column("undone_by", String(64), nullable=True),
 )
 
 # Free-form analysis a bot attaches to a notice (summary, risks, fit, next steps).
@@ -333,6 +337,43 @@ award_lookups = Table(
     Column("requests", Integer, default=0),
     Column("latency_ms", Integer),
     Column("error", Text),
+    Column("fetched_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Award intelligence (scanner.award_intel), cached from USAspending.gov. Read-only
+# toward leads: these rows describe federal awards, never an opportunity.
+# One row per award (GET /api/v2/awards/<generated id>/), fetched for a notice's
+# likely-incumbent candidates and for the recompete-watch sweep, plus that award's
+# subawards (POST /api/v2/subawards/). Dates are ISO "YYYY-MM-DD" strings so range
+# checks compare the same way on SQLite and Postgres.
+award_details = Table(
+    "award_details", metadata,
+    Column("generated_id", String(200), primary_key=True),   # e.g. CONT_AWD_36C24723C0011_3600_-NONE-_-NONE-
+    Column("award_id", String(64)),                          # the PIID
+    Column("naics", String(8), index=True),
+    Column("psc", String(8)),
+    Column("recipient_name", String(255)),
+    Column("recipient_uei", String(32)),
+    Column("potential_end_date", String(10), index=True),
+    Column("detail", JSON),                                  # award_intel.parse_detail(...)
+    Column("origin", String(16)),                            # incumbent | sweep
+    Column("error", Text),
+    Column("fetched_at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("subawards", JSON, nullable=True),                # {status, count, items[]}
+    Column("subawards_error", Text, nullable=True),
+    Column("subawards_fetched_at", DateTime(timezone=True), nullable=True),
+)
+
+# Scope-level USAspending answers shared by many notices (same NAICS + agency +
+# fiscal years): top recipients with SDVOSB/VOSB/small flags, primes that
+# subcontract and their subs, and the per-NAICS recompete sweep. Keyed by scope.
+usaspending_cache = Table(
+    "usaspending_cache", metadata,
+    Column("key", String(255), primary_key=True),
+    Column("kind", String(32), index=True),                  # recipients | subawards | sweep
+    Column("result", JSON),
+    Column("error", Text),
+    Column("requests", Integer, default=0),
     Column("fetched_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
@@ -670,6 +711,13 @@ bid_facts = Table(
     Column("resolved_at", DateTime(timezone=True), nullable=True),
     Column("resolved_by", String(64), nullable=True),
     Column("resolution", Text, nullable=True),
+    # Research library (scanner/research.py): which notice version a fact was
+    # based on, what it is about beyond this notice (a company, office or
+    # contract, so other notices can reuse it), and any text copied from the
+    # agency, kept apart from the bot's own words and always fenced on read.
+    Column("notice_version", Integer, nullable=True),
+    Column("subject", String(160), nullable=True, index=True),
+    Column("agency_excerpt", Text, nullable=True),
 )
 
 # A bot's suggested status for a bid. Only Julio turns one into the real status.
@@ -912,10 +960,27 @@ def ensure_schema() -> None:
             "ON opportunities (sam_notice_id)"))
         if "rejections" not in inspect(conn).get_table_names():
             rejections.create(conn)
-        if "on_behalf_of" not in {c["name"] for c in inspect(conn).get_columns("feedback")}:
+        fb_cols = {c["name"] for c in inspect(conn).get_columns("feedback")}
+        if "on_behalf_of" not in fb_cols:
             conn.execute(text("ALTER TABLE feedback ADD COLUMN on_behalf_of VARCHAR(64)"))
+        # Undo on a bot's status (additive, nullable; nothing is rewritten).
+        fb_ts = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
+        if "undone_at" not in fb_cols:
+            conn.execute(text(f"ALTER TABLE feedback ADD COLUMN undone_at {fb_ts}"))
+        if "undone_by" not in fb_cols:
+            conn.execute(text("ALTER TABLE feedback ADD COLUMN undone_by VARCHAR(64)"))
         if "webhook_cursors" not in inspect(conn).get_table_names():
             webhook_cursors.create(conn)
+        # Research library columns on bid_facts (additive, nullable).
+        if "bid_facts" in inspect(conn).get_table_names():
+            bf_cols = {c["name"] for c in inspect(conn).get_columns("bid_facts")}
+            if "notice_version" not in bf_cols:
+                conn.execute(text("ALTER TABLE bid_facts ADD COLUMN notice_version INTEGER"))
+            if "subject" not in bf_cols:
+                conn.execute(text("ALTER TABLE bid_facts ADD COLUMN subject VARCHAR(160)"))
+            if "agency_excerpt" not in bf_cols:
+                conn.execute(text("ALTER TABLE bid_facts ADD COLUMN agency_excerpt TEXT"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_bid_facts_subject ON bid_facts (subject)"))
         # Subscriptions: a bot's own signing secret and opt-in Bearer header (additive).
         if "bot_subscriptions" in inspect(conn).get_table_names():
             sub_cols = {c["name"] for c in inspect(conn).get_columns("bot_subscriptions")}
@@ -927,6 +992,10 @@ def ensure_schema() -> None:
         # keeps ensure_schema alone enough on an older database).
         have = set(inspect(conn).get_table_names())
         for t in (outreach_contacts, outreach_messages, outreach_gates):
+            if t.name not in have:
+                t.create(conn)
+        # Award intelligence caches (USAspending): new tables only.
+        for t in (award_details, usaspending_cache):
             if t.name not in have:
                 t.create(conn)
         # Alert dedupe / per-channel retries (additive, nullable; nothing is rewritten).
