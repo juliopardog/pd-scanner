@@ -145,3 +145,25 @@ def test_notice_page_shows_the_status_that_counts(client):
     fid = next(i["id"] for i in client.get("/bot-moves", headers=OWNER).json()["items"] if i["notice_id"] == "n2")
     client.post(f"/bot-moves/{fid}/undo", headers=OWNER)
     assert client.get("/opportunities/n2", headers=OWNER).json()["status_now"] is None
+
+
+def test_a_held_rejection_does_not_block_undo_of_the_status_that_counts(client):
+    seed(notice("n1"))
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "bid"})
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "no_bid"})     # on hold
+    items = [i for i in client.get("/bot-moves", headers=OWNER).json()["items"] if i["notice_id"] == "n1"]
+    bid = next(i for i in items if i["status"] == "bid")
+    assert not bid["replaced"]
+    assert client.get("/opportunities/n1", headers=OWNER).json()["status_now"]["status"] == "bid"
+    assert client.post(f"/bot-moves/{bid['id']}/undo", headers=OWNER).status_code == 200
+
+
+def test_a_rejection_replaces_the_earlier_status_once_its_hold_ends(client):
+    seed(notice("n1"))
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "bid"})
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "no_bid"})
+    _age("n1", 25)
+    items = [i for i in client.get("/bot-moves", headers=OWNER, params={"hours": 48}).json()["items"]
+             if i["notice_id"] == "n1"]
+    bid = next(i for i in items if i["status"] == "bid")
+    assert bid["replaced"] and client.post(f"/bot-moves/{bid['id']}/undo", headers=OWNER).status_code == 409

@@ -83,7 +83,7 @@ def recent(hours: float = 24, profile_id: Optional[str] = None, limit: int = 100
         q = q.where(feedback.c.profile_id == profile_id)
     with engine.connect() as conn:
         rows = conn.execute(q.order_by(feedback.c.id.desc()).limit(limit)).all()
-        replaced = _replaced(conn, rows)
+        replaced = _replaced(conn, rows, now)
     items = []
     for r in rows:
         # A newer status on the same notice (Julio's Keep, his own label, or another
@@ -106,15 +106,16 @@ def recent(hours: float = 24, profile_id: Optional[str] = None, limit: int = 100
                        "undone": sum(1 for i in items if i["undone_at"])}}
 
 
-def _replaced(conn, rows) -> set:
-    """Ids of these feedback rows that a later, not-undone row on the same notice
-    and profile has replaced."""
+def _replaced(conn, rows, now: Optional[datetime] = None) -> set:
+    """Ids of these feedback rows that a later row that counts (not undone and not
+    a bot rejection still on hold) on the same notice and profile has replaced.
+    A held rejection doesn't replace the status that still counts."""
     out = set()
     for r in rows:
         if r.undone_at is not None:
             continue
         newer = conn.execute(select(feedback.c.id).where(
-            feedback.c.notice_id == r.notice_id, feedback.c.id > r.id, live(),
+            feedback.c.notice_id == r.notice_id, feedback.c.id > r.id, counts(now),
             feedback.c.profile_id == _profile_of(conn, r.id)).limit(1)).first()
         if newer:
             out.add(r.id)
