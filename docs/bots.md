@@ -80,6 +80,33 @@ POST /opportunities/{id}/facts
   page. His answer comes back as the `question.answered` event, and it also appears in
   the brief's `answered_questions`.
 
+- **subject** (optional, recommended for research): what the fact is about, as
+  `type:value`, where type is `company`, `office`, `agency`, `contract` or `naics`
+  (for example `"company:acme federal"` or `"naics:541512"`). Facts with a subject are
+  found again from any other notice (section 2b).
+- **agency_excerpt** (optional, up to 2000 characters): the exact agency wording the fact
+  rests on. It is stored as given and always shown fenced as untrusted agency text.
+- Every fact also records the notice version it was written against.
+
+## 2b. Check the research library before you research
+
+```
+GET /research?notice_id=<id>&subject=company:acme%20federal&subject=naics:541512
+GET /research?notice_id=<id>&format=text
+```
+
+It returns what any bot already found for this notice, for other notices that share
+its subjects, and for the subjects you name, newest first. `subjects_without_research`
+lists the subjects nobody has looked into yet, so you know what is left to do.
+
+- **Stale facts are skipped** unless you add `include_stale=true`. A notice fact (`scope`,
+  `requirement`, `risk`, `price`, `status_note`) goes stale when the notice is amended after
+  it was written. An outside fact (`award_history`, `awards_check`, `partner`, `competitor`)
+  goes stale after `SCANNER_RESEARCH_MAX_AGE_DAYS` (default 30). Each stale fact says why.
+- **To refresh a fact**, check it again and post a new fact with `"supersedes": <old id>`.
+  There is no separate "checked at" field: the new fact's time is the check time.
+- The brief marks stale facts too (`stale`, `stale_why`, and a `stale_facts` list).
+
 ## 3. Set a status (move the bid)
 
 Only `bidsculper` and `board-keeper` can move a bid (the scanner's
@@ -287,6 +314,7 @@ Changes send the `outreach.updated` event (section 4).
 
 ## 6. Other useful reads
 
+- `GET /research` is the research library (section 2b). Check it before you research.
 - `GET /command-center` is one read-only call with Needs Julio, open bids (soonest first) and recent award research.
 - `GET /needs-julio` lists everything waiting on Julio (pending proposals and open questions), soonest deadline first.
 - `GET /opportunities?...` is the search (see `/docs` locally).

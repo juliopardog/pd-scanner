@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from sqlalchemy import func, insert, select, update
@@ -87,6 +87,10 @@ def fact_row(r) -> dict:
     d = dict(r._mapping)
     for k in ("created_at", "superseded_at", "resolved_at"):
         d[k] = _iso(d.get(k))
+    if d.get("agency_excerpt"):
+        # Copied agency text is fenced on every read (scanner/untrusted.py).
+        from .untrusted import fence
+        d["agency_excerpt"] = fence(d["agency_excerpt"])
     d["state"] = ("superseded" if d.get("superseded_by_id") else
                   "answered" if d.get("resolved_at") else "active")
     return d
@@ -96,8 +100,18 @@ def fact_row(r) -> dict:
 
 def add_fact(notice_id: str, author: str, kind: str, summary: str, source_url: Optional[str] = None,
              supersedes: Optional[int] = None, created_at: Optional[datetime] = None, conn=None,
-             emit_events: bool = True, clip: bool = False) -> dict:
-    """Add one fact. With `supersedes`, the older fact is marked replaced (kept)."""
+             emit_events: bool = True, clip: bool = False, subject: Optional[str] = None,
+             agency_excerpt: Optional[str] = None) -> dict:
+    """Add one fact. With `supersedes`, the older fact is marked replaced (kept).
+    `subject` (company:/office:/agency:/contract:/naics:) lets other notices reuse
+    it; `agency_excerpt` holds text copied from the agency (always fenced on read).
+    The notice's current version is recorded so amendments can mark it stale."""
+    from .research import ResearchError, clean_excerpt, normalize_subject
+    try:
+        subject = normalize_subject(subject)
+        agency_excerpt = clean_excerpt(agency_excerpt)
+    except ResearchError as e:
+        raise RecordError(422, str(e)) from None
     if kind not in FACT_KINDS:
         raise RecordError(422, f"kind must be one of: {', '.join(FACT_KINDS)}")
     summary = " ".join((summary or "").split())
@@ -122,9 +136,12 @@ def add_fact(notice_id: str, author: str, kind: str, summary: str, source_url: O
                 raise RecordError(409, f"fact {supersedes} was already superseded by fact "
                                        f"{old.superseded_by_id}; supersede that one")
         now = utcnow()
+        version = c.execute(select(opportunities.c.version)
+                            .where(opportunities.c.notice_id == notice_id)).scalar()
         fid = c.execute(insert(bid_facts).values(
             notice_id=notice_id, author=author, kind=kind, summary=summary, source_url=source_url,
-            created_at=created_at or now, supersedes_id=supersedes)).inserted_primary_key[0]
+            created_at=created_at or now, supersedes_id=supersedes, notice_version=version or 1,
+            subject=subject, agency_excerpt=agency_excerpt)).inserted_primary_key[0]
         if old is not None:
             c.execute(update(bid_facts).where(bid_facts.c.id == supersedes)
                       .values(superseded_by_id=fid, superseded_at=now))
@@ -132,7 +149,8 @@ def add_fact(notice_id: str, author: str, kind: str, summary: str, source_url: O
         if emit_events:
             from .subscriptions import emit
             payload = {"fact": {k: row[k] for k in ("id", "kind", "summary", "author", "source_url",
-                                                    "supersedes_id", "created_at")}}
+                                                    "supersedes_id", "created_at", "notice_version",
+                                                    "subject", "agency_excerpt")}}
             emit(c, "fact.added", notice_id, author, kind=kind, payload=payload)
             if old is not None:
                 emit(c, "fact.superseded", notice_id, author, kind=kind,
@@ -151,8 +169,10 @@ def list_facts(notice_id: str, include_superseded: bool = False, kind: Optional[
         q = q.where(bid_facts.c.superseded_by_id.is_(None))
     if kind:
         q = q.where(bid_facts.c.kind == kind)
+    from .research import annotate, current_versions
     with engine.connect() as conn:
-        return [fact_row(r) for r in conn.execute(q.order_by(bid_facts.c.id.desc()))]
+        rows = [fact_row(r) for r in conn.execute(q.order_by(bid_facts.c.id.desc()))]
+        return annotate(rows, current_versions(conn, [notice_id]))
 
 
 def answer_question(fact_id: int, who: str, answer: str) -> dict:
@@ -369,6 +389,13 @@ def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) ->
     parts.append(conn.execute(select(func.max(bid_facts.c.id), func.count(bid_facts.c.superseded_by_id),
                                      func.count(bid_facts.c.resolved_at))
                               .where(bid_facts.c.notice_id == notice_id)).first())
+    from .research import OUTSIDE_KINDS
+    if settings.research_max_age_days > 0:
+        # A research fact aging past the limit turns stale without a new row.
+        cutoff = utcnow() - timedelta(days=settings.research_max_age_days)
+        parts.append(conn.execute(select(func.count()).select_from(bid_facts).where(
+            bid_facts.c.notice_id == notice_id, bid_facts.c.superseded_by_id.is_(None),
+            bid_facts.c.kind.in_(OUTSIDE_KINDS), bid_facts.c.created_at < cutoff)).scalar())
     parts.append(conn.execute(select(func.max(status_proposals.c.id), func.count(status_proposals.c.decided_at))
                               .where(status_proposals.c.notice_id == notice_id)).first())
     from .botmoves import held
@@ -423,6 +450,8 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
         facts = [fact_row(r) for r in conn.execute(
             select(bid_facts).where(bid_facts.c.notice_id == notice_id, bid_facts.c.superseded_by_id.is_(None))
             .order_by(bid_facts.c.id.desc()))]
+        from .research import freshness
+        o_version = o.get("version")
         latest: dict[str, dict] = {}
         questions, answered = [], []
         for f in facts:
@@ -432,8 +461,12 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
                      **({"answer": _clip(f["resolution"], 300)} if f["resolved_at"] else {})})
                 continue
             if f["kind"] not in latest:
+                fr = freshness(f["kind"], f.get("notice_version"), f["created_at"], o_version)
                 latest[f["kind"]] = {"id": f["id"], "summary": f["summary"], "by": f["author"],
-                                     "at": f["created_at"], **({"source": f["source_url"]} if f["source_url"] else {})}
+                                     "at": f["created_at"], **({"source": f["source_url"]} if f["source_url"] else {}),
+                                     **({"subject": f["subject"]} if f.get("subject") else {}),
+                                     **({"agency_excerpt": f["agency_excerpt"]} if f.get("agency_excerpt") else {}),
+                                     **({"stale": True, "stale_why": fr["why"]} if fr["stale"] else {})}
         props = [{"id": p["id"], "status": p["status"], "by": p["author"], "reason": _clip(p["reason"], 300),
                   "at": p["created_at"]}
                  for p in (_proposal(r) for r in conn.execute(
@@ -463,6 +496,10 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
             "open_questions": questions,
             "answered_questions": answered[:3],
             "facts": latest,
+            # Research library: the latest facts that are out of date (amended
+            # notice, or outside research past its age limit). Redo these.
+            "stale_facts": [{"id": f["id"], "kind": k, "why": f["stale_why"]}
+                            for k, f in latest.items() if f.get("stale")],
             "awards": _awards_compact(conn, notice_id),
             "bot_assessment": ({"by": note.author, "fit": note.fit_score, "text": _clip(note.body, 300)}
                                if note else None),
@@ -514,7 +551,11 @@ def brief_text(b: dict) -> str:
     for q in b.get("open_questions") or []:
         lines.append(f"OPEN QUESTION #{q['id']} ({q['by']}): {q['q']}")
     for kind, f in (b.get("facts") or {}).items():
-        lines.append(f"{kind}: {f['summary']} ({f['by']}, #{f['id']})")
+        lines.append(f"{kind}: {f['summary']} ({f['by']}, #{f['id']})"
+                     + (f" [{f['subject']}]" if f.get("subject") else "")
+                     + (f" STALE: {f['stale_why']}, redo it" if f.get("stale") else ""))
+        if f.get("agency_excerpt"):
+            lines.append(f["agency_excerpt"])        # already fenced
     if b.get("awards"):
         a = b["awards"]
         lines.append(f"awards lookup {a.get('checked_at')}: {a.get('similar_count')} similar, "

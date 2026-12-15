@@ -674,6 +674,13 @@ bid_facts = Table(
     Column("resolved_at", DateTime(timezone=True), nullable=True),
     Column("resolved_by", String(64), nullable=True),
     Column("resolution", Text, nullable=True),
+    # Research library (scanner/research.py): which notice version a fact was
+    # based on, what it is about beyond this notice (a company, office or
+    # contract, so other notices can reuse it), and any text copied from the
+    # agency, kept apart from the bot's own words and always fenced on read.
+    Column("notice_version", Integer, nullable=True),
+    Column("subject", String(160), nullable=True, index=True),
+    Column("agency_excerpt", Text, nullable=True),
 )
 
 # A bot's suggested status for a bid. Only Julio turns one into the real status.
@@ -927,6 +934,16 @@ def ensure_schema() -> None:
             conn.execute(text("ALTER TABLE feedback ADD COLUMN undone_by VARCHAR(64)"))
         if "webhook_cursors" not in inspect(conn).get_table_names():
             webhook_cursors.create(conn)
+        # Research library columns on bid_facts (additive, nullable).
+        if "bid_facts" in inspect(conn).get_table_names():
+            bf_cols = {c["name"] for c in inspect(conn).get_columns("bid_facts")}
+            if "notice_version" not in bf_cols:
+                conn.execute(text("ALTER TABLE bid_facts ADD COLUMN notice_version INTEGER"))
+            if "subject" not in bf_cols:
+                conn.execute(text("ALTER TABLE bid_facts ADD COLUMN subject VARCHAR(160)"))
+            if "agency_excerpt" not in bf_cols:
+                conn.execute(text("ALTER TABLE bid_facts ADD COLUMN agency_excerpt TEXT"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_bid_facts_subject ON bid_facts (subject)"))
         # Subscriptions: a bot's own signing secret and opt-in Bearer header (additive).
         if "bot_subscriptions" in inspect(conn).get_table_names():
             sub_cols = {c["name"] for c in inspect(conn).get_columns("bot_subscriptions")}
