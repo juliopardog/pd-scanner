@@ -76,7 +76,8 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
   `{"kind": "fit_assessment", "fit_score": 0-100, "body": "...", "data": {...}}`
   kinds: `summary`, `fit_assessment`, `risk`, `action_items`, `other`.
 - **Move a bid (set its status):** `POST /opportunities/{notice_id}/feedback`
-  `{"label": "bid", "note": "why"}`. Any bot may, no code or approval needed; it counts
+  `{"label": "bid", "note": "why"}`. Only bots whose lane needs it may (see the four bots
+  below); the rest get `403` and propose. No code or approval needed; it counts
   as Julio's answer and moves the card in his Brief. Optional `"julio_said": "<his words>"`
   when he told you to. Unsure? Propose instead: `POST /opportunities/{notice_id}/status-proposals`
   `{"status": "bid|no_bid|research", "reason": "..."}`.
@@ -190,7 +191,10 @@ Stay in your lane; hand off with a fact or a `question_for_julio`.
 | `board-keeper` | `SCANNER_API_TOKEN_BOARD_KEEPER` | **Project/status logging desk:** logs status and milestones, keeps team tracking in sync. |
 | `partner-finder` | `SCANNER_API_TOKEN_TEAM` | **Capture & relationships desk:** researches prior awards, incumbents and teaming partners. |
 
-Any of them can set a lead's status (above). Julio can always change it back.
+Only `bidsculper` and `board-keeper` can set a lead's status (above). `bid-writer` and
+`partner-finder` get `403` if they try: they propose it with `status-proposals` and Julio
+decides. (The list is `SCANNER_BOT_STATUS_SETTERS` on the scanner.) Julio can always
+change a status back.
 
 ### bidsculper (`SCANNER_API_TOKEN`)
 - Handle every webhook alert and every `newtab.backlog` (fit assessment as above). Your
