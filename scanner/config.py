@@ -109,6 +109,8 @@ class Settings:
     # Plain-English summaries (Claude). No key = summaries are skipped.
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "").strip()
     summary_model: str = os.getenv("SUMMARY_MODEL", "claude-haiku-5-5").strip() or "claude-haiku-5-5"
+    # Gemini (Google). Used only by the one-off model bake-off (`python -m scanner bakeoff`).
+    gemini_api_key: str = os.getenv("GEMINI_API_KEY", "").strip()
     # Dead-man's switch: pinged after every scan (healthchecks.io or any "ping a
     # URL" monitor). When pings stop, that service emails you, even if this
     # laptop is off. Blank = off.

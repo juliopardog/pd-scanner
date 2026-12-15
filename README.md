@@ -75,6 +75,17 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
   `jev.mode: shadow` (the default) shows the answers on each notice and on the Bots →
   Jev tab ("rules said no, Jev says yes" and the reverse) without changing scores or
   alerts. `GET /jev` returns the same comparison; `python -m scanner jev [--report]`.
+- **Model bake-off (one-off test, needs `GEMINI_API_KEY`):** sends one bid package to
+  Gemini 4 Neon and Gemini 4 Hydrogen with the same instructions ("list every requirement
+  the offeror must meet") and writes each model's list, tokens, cost and time to
+  `bakeoff-*.md` and `.json`. Give it a notice id or solicitation number already in the
+  scanner (the files are downloaded again from SAM.gov so PDFs go as PDFs; the stored text
+  is the fallback) or a folder of files. With `--key FILE` (one requirement per line, `#`
+  lines ignored) it scores each model: found, missed, and made up, with a made-up
+  requirement counting as much as a missed one. Matching is by wording, so read the lists
+  before trusting the counts. It changes nothing in the database. Use a key from a billed
+  Cloud project, so Google doesn't use what you send:
+  `python -m scanner bakeoff --notice 1305M327Q0043 --key key.txt --out /bakeoff`.
 - **Who won this before (USAspending.gov, free, no key):** after alerts go out, each
   cycle looks up past contract awards for up to 20 open matches (plus anything labeled
   Interested/Bid). For each notice it shows (1) what this buying office bought under the
