@@ -631,6 +631,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
           <button class="btn primary" id="save" style="width:100%;margin-top:12px" disabled>Save decision</button>
         </section>
 
+        <section class="card" id="submitted-card" aria-labelledby="sub-h" hidden></section>
+
         ${jevCard(d.jev)}
 
         <section class="card"><h2 style="margin-bottom:14px">Key facts</h2>
@@ -746,6 +748,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
     dt.disabled = false;
   });
 
+  submittedCard(el.querySelector("#submitted-card"), o.notice_id, () => render(el, { arg, ctx, isCurrent }));
+
   let chosen = null;
   const save = el.querySelector("#save");
   el.querySelector(".opts").addEventListener("click", (e) => {
@@ -762,5 +766,45 @@ export async function render(el, { arg, ctx, isCurrent }) {
       toast(`Saved: ${LABELS[chosen]}.`);
       render(el, { arg, ctx, isCurrent });
     } catch (err) { toast(err.message, { error: true }); save.disabled = false; }
+  });
+}
+
+/** Bid tracking part 1: Mark submitted. Julio only (the API answers bots with
+ *  403, and then the card stays hidden). The price never leaves this card. */
+async function submittedCard(box, noticeId, rerender) {
+  if (!box) return;
+  let rec;
+  try { rec = (await get(`/opportunities/${encodeURIComponent(noticeId)}/submitted`)).submitted; }
+  catch { return; }
+  const today = new Date().toISOString().slice(0, 10);
+  const money = (v) => (v == null ? "—" : "$" + Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 }));
+  box.hidden = false;
+  mount(box, html`
+    <h2 id="sub-h">Submitted bid</h2>
+    ${rec ? html`<p class="small muted" style="margin:6px 0 12px">Sent ${rec.submitted_on} · your total ${money(rec.total_price)}
+      ${rec.contracting_officer ? ` · to ${rec.contracting_officer}` : ""}${rec.proposal_file ? ` · ${rec.proposal_file}` : ""}</p>`
+      : html`<p class="small muted" style="margin:6px 0 12px">Mark it once you send the bid. Your price stays with you; the bots only see the date.</p>`}
+    <div class="field"><label class="label" for="sub-on">Date sent</label>
+      <input class="input" type="date" id="sub-on" max="${today}" value="${rec ? rec.submitted_on : today}"></div>
+    <div class="field"><label class="label" for="sub-price">Your total price ($)</label>
+      <input class="input" type="number" id="sub-price" min="0" step="0.01" value="${rec && rec.total_price != null ? rec.total_price : ""}"></div>
+    <div class="field"><label class="label" for="sub-file">Proposal file name</label>
+      <input class="input" id="sub-file" maxlength="255" value="${rec && rec.proposal_file ? rec.proposal_file : ""}"></div>
+    <div class="field"><label class="label" for="sub-co">Contracting officer</label>
+      <input class="input" id="sub-co" maxlength="255" value="${rec && rec.contracting_officer ? rec.contracting_officer : ""}"></div>
+    <button class="btn ${rec ? "" : "primary"}" id="sub-save" style="width:100%;margin-top:12px">${rec ? "Update" : "Mark submitted"}</button>`);
+  const btn = box.querySelector("#sub-save");
+  btn.addEventListener("click", async () => {
+    const val = (id) => box.querySelector(id).value.trim();
+    const price = val("#sub-price");
+    btn.disabled = true;
+    try {
+      await put(`/opportunities/${encodeURIComponent(noticeId)}/submitted`, {
+        submitted_on: val("#sub-on"), total_price: price === "" ? null : Number(price),
+        proposal_file: val("#sub-file") || null, contracting_officer: val("#sub-co") || null,
+      });
+      toast(rec ? "Submitted bid updated." : "Marked submitted.");
+      rerender();
+    } catch (err) { toast(err.message, { error: true }); btn.disabled = false; }
   });
 }
