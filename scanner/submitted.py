@@ -86,21 +86,12 @@ def mark(notice_id: str, who: str, submitted_on: date, total_price: Optional[flo
         else:
             c.execute(update(submitted_bids).where(submitted_bids.c.notice_id == notice_id).values(**values))
         current = bidrecord.julio_status(c, notice_id)
-        proposed = False
         if not current or current.get("status") != "bid":
-            if by_bot and not bidrecord.can_set_status(who):
-                # A bot outside SCANNER_BOT_STATUS_SETTERS records the submission, but the
-                # status change stays a proposal for Julio (AGENTS.md rule 3).
-                bidrecord.propose_status(notice_id, who, "bid", f"{who} marked this bid submitted, "
-                                         f"sent {submitted_on.isoformat()}.", conn=c)
-                proposed = True
-            else:
-                bidrecord.set_status(notice_id, "bid", who, note="Marked submitted", conn=c, profile_id=profile_id,
-                                     on_behalf_of=bidrecord.JULIO if by_bot else None)
-        out = _row(c.execute(select(submitted_bids).where(submitted_bids.c.notice_id == notice_id)).one())
-        if proposed:
-            out["status_proposed"] = True
-        return out
+            # Every bot allowed to mark submitted (SCANNER_BOT_SUBMIT_MARKERS) sets "bid" here,
+            # status setter or not: Julio's call (Dec 15). It's in the audit log and his Brief.
+            bidrecord.set_status(notice_id, "bid", who, note="Marked submitted", conn=c, profile_id=profile_id,
+                                 on_behalf_of=bidrecord.JULIO if by_bot else None)
+        return _row(c.execute(select(submitted_bids).where(submitted_bids.c.notice_id == notice_id)).one())
 
 
 def _fact_open(conn, fact_id: int) -> bool:

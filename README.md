@@ -441,8 +441,8 @@ docker compose -p sam-scanner exec api python -m scanner credentials create part
 `credentials revoke NAME` manage them. Duties per bot: [docs/BOT_INSTRUCTIONS.md](docs/BOT_INSTRUCTIONS.md#the-four-bots).
 
 **Julio's bots are treated like staff, and everything is logged.** All four can mark a bid
-submitted and read submitted bids back, price included (`SCANNER_BOT_SUBMIT_MARKERS`); a
-bot outside `SCANNER_BOT_STATUS_SETTERS` proposes the `bid` status instead of setting it. The
+submitted and read submitted bids back, price included (`SCANNER_BOT_SUBMIT_MARKERS`); marking
+it sets the status to `bid`, even for a bot outside `SCANNER_BOT_STATUS_SETTERS`. The
 dashboard calls them by Julio's names: BidSculper (`bidsculper`), Penny (`board-keeper`),
 Geoffrey (`partner-finder`) and Bid Writer (`bid-writer`) (`SCANNER_BOT_DISPLAY_NAMES`).
 Every change request, by a bot or by Julio, allowed or refused, gets an `audit_log` row like
