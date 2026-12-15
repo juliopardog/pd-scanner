@@ -200,7 +200,7 @@ def answer_question(fact_id: int, who: str, answer: str) -> dict:
 
 def set_status(notice_id: str, label: str, author: str, note: Optional[str] = None, conn=None,
                profile_id: Optional[str] = None, on_behalf_of: Optional[str] = None,
-               approval_id: Optional[int] = None):
+               approval_id: Optional[int] = None, notice_version: Optional[int] = None):
     """Julio's decision (a feedback label). Callers check that `author` is Julio,
     or that a bot is acting on his instruction (use set_status_for_julio).
     Returns the new feedback row's id."""
@@ -211,7 +211,8 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
         from .recheck import current_version
         fid = c.execute(insert(feedback).values(notice_id=notice_id, profile_id=pid, label=label, note=note,
                                                 author=author, on_behalf_of=on_behalf_of,
-                                                notice_version=current_version(c, notice_id))
+                                                notice_version=notice_version if notice_version is not None
+                                                else current_version(c, notice_id, lock=True))
                         ).inserted_primary_key[0]
         if label in REJECTION_LABELS:
             from .scoring import profile_hash
@@ -268,10 +269,11 @@ def set_status_by_bot(notice_id: str, label: str, bot: str, note: Optional[str] 
     with engine.begin() as c:
         _require_notice(c, notice_id)
         try:
-            check_sent_version(c, notice_id, notice_version)
+            version = check_sent_version(c, notice_id, notice_version)
         except StaleError as e:
             raise RecordError(409, e.message)
-        set_status(notice_id, label, bot, full, conn=c, profile_id=profile_id, on_behalf_of=JULIO)
+        set_status(notice_id, label, bot, full, conn=c, profile_id=profile_id, on_behalf_of=JULIO,
+                   notice_version=version)
 
 
 def needs_award_history(conn, notice_id: str) -> Optional[str]:
@@ -314,9 +316,9 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
 
     def run(c) -> dict:
         _require_notice(c, notice_id)
-        from .recheck import StaleError, check_sent_version, current_version
+        from .recheck import StaleError, check_sent_version
         try:
-            check_sent_version(c, notice_id, notice_version)
+            version = check_sent_version(c, notice_id, notice_version)
         except StaleError as e:
             raise RecordError(409, e.message.replace("setting its status", "proposing a status"))
         now = utcnow()
@@ -326,7 +328,7 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
             status_proposals.c.state == "pending").values(state="superseded", decided_at=now))
         pid_ = c.execute(insert(status_proposals).values(
             notice_id=notice_id, author=author, status=status, reason=reason, state="pending",
-            created_at=now, notice_version=current_version(c, notice_id))).inserted_primary_key[0]
+            created_at=now, notice_version=version)).inserted_primary_key[0]
         row = _proposal(c.execute(select(status_proposals).where(status_proposals.c.id == pid_)).one())
         from . import decisions
         decisions.proposed(c, notice_id=notice_id, author=author, status=status, reason=reason,

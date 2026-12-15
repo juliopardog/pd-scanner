@@ -109,3 +109,29 @@ def test_an_existing_database_gains_the_version_columns():
     with engine.connect() as c:
         for t in ("feedback", "status_proposals"):
             assert "notice_version" in {col["name"] for col in inspect(c).get_columns(t)}
+
+
+def test_a_replaced_no_bid_keeps_its_reason_through_an_amendment(client):
+    seed(notice("n1"))
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "no_bid"})
+    client.post("/opportunities/n1/feedback", headers=OWNER, json={"label": "bid"})
+    amend()
+    with engine.connect() as c:
+        d = c.execute(select(decisions.c.state, decisions.c.settled_by)).one()
+        undone = c.execute(select(feedback.c.undone_at).order_by(feedback.c.id)).scalars().all()
+    assert (d.state, d.settled_by) == ("superseded", "newer_status:julio")
+    assert undone == [None, None]
+
+
+def test_the_version_checked_is_the_version_recorded(client, monkeypatch):
+    from scanner import bidrecord
+    seed(notice("n1"))
+    seen = {}
+    real = bidrecord.set_status
+
+    def spy(*a, **k):
+        seen["version"] = k.get("notice_version")
+        return real(*a, **k)
+    monkeypatch.setattr(bidrecord, "set_status", spy)
+    client.post("/opportunities/n1/feedback", headers=BOT, json={"label": "no_bid", "notice_version": 1})
+    assert seen["version"] == 1
