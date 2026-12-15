@@ -10,7 +10,7 @@ from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from .db import (
-    annotations, as_utc, bid_facts, decisions, document_checks, engine, feedback, jev_assessments, notice_aliases, rejections,
+    annotations, as_utc, bid_facts, debrief_requests, decisions, document_checks, engine, feedback, jev_assessments, notice_aliases, rejections,
     notice_documents, notification_failures, notifications, opportunities,
     opportunity_versions, outreach_contacts, outreach_gates, outreach_messages, score_history, scores,
     status_approvals, status_proposals, submitted_bids, utcnow,
@@ -91,6 +91,32 @@ def _move_pk(conn, table, dup_id: str, canonical_id: str) -> None:
     conn.execute(update(table).where(table.c.notice_id == dup_id).values(notice_id=canonical_id))
 
 
+def _move_debrief(conn, dup_id: str, canonical_id: str) -> None:
+    """A debrief reminder moves with its deadline row and that row's alert history,
+    so the calendar and alerts keep it. If the canonical notice has its own
+    reminder, that one stays and the duplicate's deadline is retired."""
+    from .db import deadline_alerts, notice_deadlines, utcnow
+    dup = conn.execute(select(debrief_requests).where(debrief_requests.c.notice_id == dup_id)).first()
+    if dup is None:
+        return
+    rows = notice_deadlines.c.notice_id == dup_id
+    slot = notice_deadlines.c.slot == "debrief"
+    if conn.execute(select(debrief_requests.c.notice_id).where(debrief_requests.c.notice_id == canonical_id)).first():
+        conn.execute(update(notice_deadlines).where(rows, slot).values(active=False, status="removed", superseded_at=utcnow()))
+        conn.execute(delete(debrief_requests).where(debrief_requests.c.notice_id == dup_id))
+        return
+    ids = [r.id for r in conn.execute(select(notice_deadlines.c.id).where(rows, slot))]
+    if ids:
+        # the canonical notice can't hold another active debrief row (no reminder there)
+        conn.execute(update(notice_deadlines).where(notice_deadlines.c.notice_id == canonical_id, slot)
+                     .values(active=False, status="removed"))
+        conn.execute(update(notice_deadlines).where(notice_deadlines.c.id.in_(ids)).values(notice_id=canonical_id))
+        conn.execute(update(deadline_alerts).where(deadline_alerts.c.deadline_id.in_(ids))
+                     .values(notice_id=canonical_id))
+    conn.execute(update(debrief_requests).where(debrief_requests.c.notice_id == dup_id)
+                 .values(notice_id=canonical_id))
+
+
 def _move_outreach_gate(conn, dup_id: str, canonical_id: str) -> None:
     """outreach_gates is keyed by notice_id. Only the duplicate has one: move
     it. Both have one: keep the canonical row, take the EARLIER kill gate (the
@@ -131,6 +157,7 @@ def _repoint(conn, dup_id: str, canonical_id: str) -> None:
     _move_pk(conn, document_checks, dup_id, canonical_id)
     _move_pk(conn, jev_assessments, dup_id, canonical_id)
     _move_pk(conn, submitted_bids, dup_id, canonical_id)
+    _move_debrief(conn, dup_id, canonical_id)
 
 
 def _adopt(conn, canonical_id: str, latest: dict, now) -> None:

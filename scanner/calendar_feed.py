@@ -47,6 +47,9 @@ def _labels() -> dict[str, str]:
 def events(now: Optional[datetime] = None) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     wanted = {n for n, label in _labels().items() if label in settings.calendar_labels}
+    from .debrief import active_notice_ids
+    with engine.connect() as conn:
+        wanted |= active_notice_ids(conn)      # a debrief deadline shows even after a lost label
     if not wanted:
         return []
     with engine.connect() as conn:

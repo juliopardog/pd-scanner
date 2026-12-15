@@ -476,6 +476,9 @@ def due_alerts(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
             ladder = _thresholds(cfg)
             labels = _latest_labels(conn, pid)
             nids = [n for n, label in labels.items() if label in cfg["alert_labels"]]
+            from .debrief import active_notice_ids
+            extra = active_notice_ids(conn, pid) - set(nids)      # debrief deadlines alert whatever the label
+            nids += sorted(extra)
             if not nids:
                 continue
             done: dict[tuple, list] = {}
@@ -490,6 +493,8 @@ def due_alerts(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
                 by_row.setdefault((r.deadline_id, r.threshold), []).append(r)
             for r in conn.execute(select(notice_deadlines).where(notice_deadlines.c.notice_id.in_(nids),
                                                                  notice_deadlines.c.active.is_(True))):
+                if r.notice_id in extra and r.slot != "debrief":
+                    continue                            # only the debrief row, for those
                 left = as_utc(r.at) - now
                 if left <= timedelta(0):
                     continue
@@ -674,6 +679,8 @@ def _resolve_held(conn, profile_id: str, now: datetime,
         return [], [], [], []
     labels = _latest_labels(conn, profile_id)
     wanted = set(alert_labels if alert_labels is not None else DEFAULTS["alert_labels"])
+    from .debrief import SLOT as DEBRIEF_SLOT, active_notice_ids
+    debriefs = active_notice_ids(conn, profile_id)    # a lost bid's debrief reminder still goes out
     tighter: dict[tuple, list[timedelta]] = {}
     for r in conn.execute(select(deadline_alerts.c.notice_id, deadline_alerts.c.kind, deadline_alerts.c.slot,
                                  deadline_alerts.c.deadline_at, deadline_alerts.c.threshold)
@@ -691,7 +698,7 @@ def _resolve_held(conn, profile_id: str, now: datetime,
         if as_utc(h.deadline_at) <= now:
             expired.append(h.id)
             continue
-        if labels.get(h.notice_id) not in wanted:
+        if labels.get(h.notice_id) not in wanted and not (h.slot == DEBRIEF_SLOT and h.notice_id in debriefs):
             cancelled.append(h.id)
             continue
         if milestone_key(h.notice_id, h.kind, h.slot, h.deadline_at, "")[:4] not in current:

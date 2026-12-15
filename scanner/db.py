@@ -788,6 +788,24 @@ submitted_bids = Table(
     Column("updated_at", DateTime(timezone=True), default=utcnow),
 )
 
+# Bid tracking part 5: the debrief reminder. Julio enters the day the award (or
+# exclusion) notice reached him; the deadline goes on notice_deadlines as an
+# OTHER row with slot "debrief", which the calendar feed and alerts pick up.
+debrief_requests = Table(
+    "debrief_requests", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64)),                  # whose deadline alerts carry it
+    Column("kind", String(16)),                        # award | exclusion
+    Column("received_on", String(10)),                 # YYYY-MM-DD the notice reached him
+    Column("stated_deadline", String(10), nullable=True),   # the notice's own deadline, if it gave one
+    Column("due_on", String(10)),                      # stated, else received + 3 days
+    Column("deadline_id", Integer, nullable=True),
+    Column("requested_on", String(10), nullable=True),  # the day he sent it (ends the alerts)
+    Column("created_by", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
 # The one-page brief bots read, rebuilt when its fingerprint changes.
 bid_briefs = Table(
     "bid_briefs", metadata,
