@@ -77,14 +77,15 @@ function summarySentence(s) {
 //   white-paper calls (pursuit "capture"). No award comes from these.
 // Answers count when they are his, or a bot's (stored on his behalf; a bot's rejection
 // waits a day under Bot decided first). Once answered, the card moves:
-// Bid/Won → Pursuing, Interested → Interested, Track → Tracking, a rejection → Rejected.
+// Bid/Won → Pursuing (Submitted once he marks it sent), Interested → Interested, Track → Tracking, a rejection → Rejected.
 const PURSUING_TAB = "Pursuing";
+const SUBMITTED_TAB = "Submitted";
 const INTERESTED_TAB = "Interested";
 const RESEARCH_TAB = "Market Research - Review Later";
 const TRACKING_TAB = "Tracking";
 const REJECTED_TAB = "Rejected Notices";
 const BOT_TAB = "Bot decided";
-const TABS = ["new", "pursuing", "interested", "research", "tracking", "rejected", "bots"];
+const TABS = ["new", "pursuing", "submitted", "interested", "research", "tracking", "rejected", "bots"];
 const REVENUE_NOTE = "Real solicitations: these can be awarded and paid.";
 const RESEARCH_NOTE = "Sources sought, RFIs, presolicitations, special notices and white-paper calls. Nobody gets paid from these; answering one shapes the bid that may come later.";
 
@@ -151,6 +152,29 @@ function pursuingStrip(items) {
     <span class="small">Open →</span></a>`;
 }
 
+/** Bids marked submitted (bid tracking): sent date, his price, and what Award watch found. */
+function money(v) { return v == null ? "no price saved" : "$" + Number(v).toLocaleString(undefined, { maximumFractionDigits: 2 }); }
+
+function awardLine(w) {
+  if (!w || w.state === "watching") return html`<span class="badge">Watching for the award</span>`;
+  if (w.state === "found") return html`<span class="badge label-won">Award posted</span> ${w.winner || "winner named"}${w.suggestion ? ` · looks ${w.suggestion}` : ""} · open it to confirm`;
+  if (w.state === "confirmed") return html`<span class="badge">Settled</span>${w.suggestion ? ` ${w.suggestion}` : ""}${w.winner ? ` · ${w.winner}` : ""}`;
+  return html`<span class="badge muted">Not watching</span>`;
+}
+
+function submittedTab(items) {
+  if (!items.length) {
+    return empty("No bids marked submitted yet.",
+      "Open a bid in Pursuing and use Mark submitted, or have a bot mark it. It moves here with its award watch.");
+  }
+  return html`<div class="card flush list">${items.map((b) => html`
+    <a class="list-item" href="#/opp/${encodeURIComponent(b.notice_id)}" style="display:block">
+      <div class="t">${b.title || b.notice_id}${b.solicitation_number ? html` <span class="muted small">${b.solicitation_number}</span>` : ""}</div>
+      <div class="s">Sent ${b.submitted_on} · ${money(b.total_price)}${b.contracting_officer ? ` · to ${b.contracting_officer}` : ""}${b.proposal_file ? ` · ${b.proposal_file}` : ""}</div>
+      <div class="s" style="margin-top:4px">${awardLine(b.award_watch)}</div>
+    </a>`)}</div>`;
+}
+
 function pursuingTab(items) {
   const open = items.filter((o) => o.label === "bid" && !isPast(o.response_deadline));
   const waiting = items.filter((o) => o.label === "bid" && isPast(o.response_deadline));
@@ -193,10 +217,16 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       get("/opportunities", { mine: true, rejected: true, sort: "updated", limit: 30 }),
       // Bot recap and the "Bot decided" hold list (owner only; an older server just shows none).
       get("/bot-moves", { hours: 24 }).catch(() => ({ items: [], counts: {} })),
+      // Bids marked submitted (an older server just shows none).
+      get("/submitted-bids").catch(() => ({ items: [] })),
     ]);
   }
 
-  function draw([sys, act, picks, maybes, pursuing, interested, research, tracking, rejected, moves]) {
+  function draw([sys, act, picks, maybes, pursuing, interested, research, tracking, rejected, moves, submitted]) {
+    // A bid he marked submitted leaves Pursuing for the Submitted tab (a Won stays in Pursuing).
+    const sent = new Set(((submitted && submitted.items) || []).map((b) => b.notice_id));
+    pursuing = { ...pursuing, items: pursuing.items.filter((o) => !(o.label === "bid" && sent.has(o.notice_id))) };
+    const sentItems = (submitted && submitted.items) || [];
     const held = ((moves && moves.items) || []).filter((m) => m.held && !m.undone_at);
     sys = sys || {};
     const s = act.summary;
@@ -245,6 +275,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
           <div class="tab-group-row" role="presentation">
             ${tabBtn("new", "New", newCount)}
             ${tabBtn("pursuing", PURSUING_TAB, openBids, "tab-hot")}
+            ${tabBtn("submitted", SUBMITTED_TAB, sentItems.length)}
             ${tabBtn("interested", INTERESTED_TAB, interested.total)}
           </div>
         </div>
@@ -311,8 +342,15 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       <div data-brief-panel="pursuing" ${tab === "pursuing" ? "" : "hidden"}>
         ${sideBanner("revenue")}
         <div class="section-head"><h2>${PURSUING_TAB}</h2><a class="small" href="#/pipeline">Pipeline →</a></div>
-        <p class="small muted" style="margin-top:0">Every notice you marked Bid. It stays here after the deadline until you mark it Won, or Lost / drop it.</p>
+        <p class="small muted" style="margin-top:0">Every notice you marked Bid. Mark submitted moves it to Submitted; otherwise it stays here after the deadline until you mark it Won, or Lost / drop it.</p>
         <div data-answerable>${pursuingTab(pursuing.items)}</div>
+      </div>
+
+      <div data-brief-panel="submitted" ${tab === "submitted" ? "" : "hidden"}>
+        ${sideBanner("revenue")}
+        <div class="section-head"><h2>${SUBMITTED_TAB}</h2></div>
+        <p class="small muted" style="margin-top:0">Bids that went in, newest first: the day sent, your price, and what Award watch has found. Open one to update it, confirm Won or Lost, or set the debrief reminder.</p>
+        ${submittedTab(sentItems)}
       </div>
 
       <div data-brief-panel="interested" ${tab === "interested" ? "" : "hidden"}>

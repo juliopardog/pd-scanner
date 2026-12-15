@@ -67,3 +67,15 @@ def test_brief_splits_revenue_from_market_research():
     assert 'labels: ["bid", "won"], pursuit: "bid"' in brief
     common = (JS / "views/common.js").read_text(encoding="utf-8")
     assert "researchActions" in common and "is-research" in common and "$ Revenue" in common
+
+
+def test_brief_has_a_submitted_tab():
+    """Bids marked submitted leave Pursuing and show on their own tab, with the
+    send date, price and award watch."""
+    brief = (JS / "views/brief.js").read_text(encoding="utf-8")
+    assert 'const SUBMITTED_TAB = "Submitted"' in brief
+    assert 'data-brief-panel="submitted"' in brief
+    assert '"/submitted-bids"' in brief
+    assert "Watching for the award" in brief
+    common = (JS / "views/common.js").read_text(encoding="utf-8")
+    assert "Mark submitted" in common
