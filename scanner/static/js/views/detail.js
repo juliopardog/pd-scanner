@@ -632,6 +632,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
         </section>
 
         <section class="card" id="submitted-card" aria-labelledby="sub-h" hidden></section>
+        <section class="card" id="debrief-card" aria-labelledby="deb-h" hidden></section>
 
         ${jevCard(d.jev)}
 
@@ -749,6 +750,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
   });
 
   submittedCard(el.querySelector("#submitted-card"), o.notice_id, () => render(el, { arg, ctx, isCurrent }));
+  debriefCard(el.querySelector("#debrief-card"), o.notice_id, () => render(el, { arg, ctx, isCurrent }));
 
   let chosen = null;
   const save = el.querySelector("#save");
@@ -810,4 +812,62 @@ async function submittedCard(box, noticeId, rerender) {
       rerender();
     } catch (err) { toast(err.message, { error: true }); btn.disabled = false; }
   });
+}
+
+/** Bid tracking part 5: the debrief reminder. Julio enters the day the award or
+ *  exclusion notice reached him; the card shows the deadline and a drafted
+ *  request to copy and send himself. Owner only, like Mark submitted. */
+async function debriefCard(box, noticeId, rerender) {
+  if (!box) return;
+  let rec;
+  try { rec = (await get(`/opportunities/${encodeURIComponent(noticeId)}/debrief`)).debrief; }
+  catch { return; }
+  const today = new Date().toISOString().slice(0, 10);
+  const url = `/opportunities/${encodeURIComponent(noticeId)}/debrief`;
+  box.hidden = false;
+  mount(box, html`
+    <h2 id="deb-h">Debrief</h2>
+    ${rec ? (rec.requested_on
+      ? html`<p class="small muted" style="margin:6px 0 12px">Request sent ${rec.requested_on}.</p>`
+      : html`<p class="small" style="margin:6px 0 12px"><b>Request due ${rec.due_on}</b>. It's on your Deadlines calendar and the usual alerts fire.</p>`)
+      : html`<p class="small muted" style="margin:6px 0 12px">Lost one? Enter the day the award notice reached you. The request is usually due 3 days later.</p>`}
+    <div class="field"><label class="label" for="deb-on">Day the notice reached you</label>
+      <input class="input" type="date" id="deb-on" max="${today}" value="${rec ? rec.received_on : today}"></div>
+    <div class="field"><label class="label" for="deb-kind">Notice</label>
+      <select class="input" id="deb-kind">
+        <option value="award" ${!rec || rec.kind === "award" ? "selected" : ""}>Award to someone else</option>
+        <option value="exclusion" ${rec && rec.kind === "exclusion" ? "selected" : ""}>My offer was excluded</option>
+      </select></div>
+    <div class="field"><label class="label" for="deb-stated">Deadline the notice states (if any)</label>
+      <input class="input" type="date" id="deb-stated" value="${rec && rec.stated_deadline ? rec.stated_deadline : ""}"></div>
+    <button class="btn ${rec ? "" : "primary"}" id="deb-save" style="width:100%;margin-top:12px">${rec ? "Update" : "Set debrief deadline"}</button>
+    ${rec ? html`
+      <div class="field" style="margin-top:14px"><label class="label" for="deb-draft">Draft request${rec.draft.to ? ` to ${rec.draft.to}` : ""}</label>
+        <textarea class="input" id="deb-draft" rows="12" readonly>Subject: ${rec.draft.subject}
+
+${rec.draft.body}</textarea></div>
+      <div style="display:flex;gap:8px;margin-top:8px">
+        <button class="btn" id="deb-copy" style="flex:1">Copy draft</button>
+        ${rec.requested_on ? "" : html`<button class="btn primary" id="deb-sent" style="flex:1">I sent it</button>`}
+        <button class="btn" id="deb-del">Remove</button>
+      </div>` : ""}`);
+  const act = async (btn, fn, msg) => {
+    btn.disabled = true;
+    try { await fn(); toast(msg); rerender(); }
+    catch (err) { toast(err.message, { error: true }); btn.disabled = false; }
+  };
+  const save = box.querySelector("#deb-save");
+  save.addEventListener("click", () => act(save, () => put(url, {
+    received_on: box.querySelector("#deb-on").value, kind: box.querySelector("#deb-kind").value,
+    stated_deadline: box.querySelector("#deb-stated").value || null,
+  }), "Debrief deadline set."));
+  const copy = box.querySelector("#deb-copy");
+  if (copy) copy.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(box.querySelector("#deb-draft").value); toast("Draft copied."); }
+    catch { box.querySelector("#deb-draft").select(); toast("Select all and copy.", { error: true }); }
+  });
+  const sent = box.querySelector("#deb-sent");
+  if (sent) sent.addEventListener("click", () => act(sent, () => post(`${url}/sent`, {}), "Marked sent. The alerts stop."));
+  const rm = box.querySelector("#deb-del");
+  if (rm) rm.addEventListener("click", () => act(rm, () => api(url, { method: "DELETE" }), "Debrief reminder removed."));
 }

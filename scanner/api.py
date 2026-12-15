@@ -1650,6 +1650,53 @@ def submitted_bids_list(who: Who = Depends(owner)) -> dict:
     return {"items": submitted.list_all()}
 
 
+class DebriefIn(BaseModel):
+    received_on: date
+    kind: str = Field(default="award", pattern="^(award|exclusion)$")
+    stated_deadline: Optional[date] = None
+
+
+class DebriefSentIn(BaseModel):
+    sent_on: Optional[date] = None
+
+
+def _debrief(fn, *args):
+    from . import debrief
+    try:
+        return fn(*args)
+    except debrief.DebriefError as e:
+        raise HTTPException(e.status, e.message)
+
+
+@app.put("/opportunities/{notice_id}/debrief")
+def set_debrief(notice_id: str, body: DebriefIn, who: Who = Depends(owner)) -> dict:
+    """Julio: the award (or exclusion) notice reached him on this day. Sets the
+    "Debrief request due" deadline (the notice's own date, else 3 days later) and
+    returns a request drafted for him to send himself."""
+    from . import debrief
+    return {"debrief": _debrief(debrief.set_notice, _require_notice(notice_id), who.name,
+                                body.received_on, body.kind, body.stated_deadline)}
+
+
+@app.get("/opportunities/{notice_id}/debrief")
+def get_debrief(notice_id: str, who: Who = Depends(owner)) -> dict:
+    from . import debrief
+    return {"debrief": debrief.get(_require_notice(notice_id))}
+
+
+@app.post("/opportunities/{notice_id}/debrief/sent")
+def debrief_sent(notice_id: str, body: Optional[DebriefSentIn] = None, who: Who = Depends(owner)) -> dict:
+    """Julio sent the request himself: the deadline comes off and the alerts stop."""
+    from . import debrief
+    return {"debrief": _debrief(debrief.mark_sent, _require_notice(notice_id), body.sent_on if body else None)}
+
+
+@app.delete("/opportunities/{notice_id}/debrief")
+def delete_debrief(notice_id: str, who: Who = Depends(owner)) -> dict:
+    from . import debrief
+    return {"ok": debrief.remove(_require_notice(notice_id))}
+
+
 @app.get("/opportunities/{notice_id}/decisions")
 def notice_decisions(notice_id: str, who: Who = Depends(owner)) -> dict:
     """Every Jev call and bot status or proposal on this bid, oldest first:
