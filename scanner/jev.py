@@ -315,7 +315,8 @@ def report(profile_id: str, now: Optional[datetime] = None) -> dict:
                                   .where(j.c.assessed_at >= now - timedelta(days=30))).scalar() or 0
         labels = {}
         for f in conn.execute(select(feedback.c.notice_id, feedback.c.label, feedback.c.author)
-                              .where(feedback.c.profile_id == profile_id).order_by(feedback.c.id)):
+                              .where(feedback.c.profile_id == profile_id, feedback.c.undone_at.is_(None))
+                              .order_by(feedback.c.id)):
             if f.author == settings.dashboard_user:
                 labels[f.notice_id] = f.label
 
