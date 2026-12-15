@@ -375,7 +375,13 @@ docker compose -p sam-scanner exec api python -m scanner credentials create part
 `POST /opportunities/{id}/feedback {"label": "bid", "note": "why"}`. It is stored under
 the bot's name with `on_behalf_of = julio`, counts as Julio's answer and moves the card
 in the Brief. No code, approval or award-history check is required (PR #25 retired the
-one-time approval codes; the `status_approvals` table stays as history). Two nullable
+one-time approval codes; the `status_approvals` table stays as history).
+**A bot's rejection waits a day.** A bot's `no_bid`, `not_interested`, `lost` or `not_useful`
+is held for `SCANNER_BOT_HOLD_HOURS` (default 24) in the Brief's **Bot decided** tab before
+it counts as Julio's answer; until then the notice stays in New. The Brief's **Bots changed**
+card lists every status a bot set in the last day with a one-tap **Undo** (`GET /bot-moves`,
+`POST /bot-moves/{id}/undo`, Julio only). An undone row stays as history but never counts
+again (`feedback.undone_at`/`undone_by`, added on start). Two nullable
 `bot_subscriptions` columns, `signing_secret` and `send_bearer`, are created on start.
 
 Auth is `Authorization: Bearer <token>`, one token per bot: the per-bot credentials

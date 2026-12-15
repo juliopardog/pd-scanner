@@ -75,6 +75,9 @@ class Settings:
     # the old name of bidsculper; its notes already in the database still count.
     analyst_bots: tuple = tuple(n.strip().lower() for n in os.getenv(
         "SCANNER_ANALYST_BOTS", "bidsculper,grok-analyst").split(",") if n.strip())
+    # A bot's no-bid / not-interested / lost waits this long in the Brief's "Bot decided"
+    # list before it counts as Julio's answer. 0 turns the hold off.
+    bot_hold_hours: float = float(os.getenv("SCANNER_BOT_HOLD_HOURS", "24") or 24)
     # Jev (TypeSafe AI decision model): typed, calibrated answers about each
     # candidate notice. Optional; without a key the step is skipped.
     jev_api_key: str = os.getenv("JEV_API_KEY", "").strip()

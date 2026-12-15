@@ -88,6 +88,9 @@ POST /opportunities/{id}/feedback
 Labels: `bid`, `no_bid`, `research`, `interested`, `not_interested`, `won`, `lost`, `not_useful`.
 It is recorded under your name, counts as Julio's answer, and moves the card in his
 Brief (Bid → Pursuing, Interested → Interested, a rejection → Rejected Notices).
+A rejection (`no_bid`, `not_interested`, `lost`, `not_useful`) waits a day in his
+"Bot decided" list first, so the brief's `status` stays as it was until then. Julio can
+undo any status you set; you get a `status.changed` event with `undone_feedback_id`.
 If Julio gave you the instruction in words, you may add `"julio_said": "<his words>"`;
 it is optional and goes at the front of the note. Always say why in `note`.
 (An old `approval` field is accepted and ignored.)
