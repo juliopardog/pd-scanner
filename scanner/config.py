@@ -62,6 +62,11 @@ class Settings:
     # Receivers that want "Authorization: Bearer <key>" (e.g. a bot routine).
     webhook_token: str = os.getenv("SCANNER_WEBHOOK_TOKEN", "").strip()
     public_base_url: str = os.getenv("SCANNER_PUBLIC_URL", "http://localhost:8000")
+    # Deadlines calendar feed: GET /calendar/<token>.ics. Off (404) while blank.
+    # Make one with: python -m scanner calendar-token
+    calendar_token: str = os.getenv("SCANNER_CALENDAR_TOKEN", "").strip()
+    calendar_labels: tuple = tuple(n.strip().lower() for n in os.getenv(
+        "SCANNER_CALENDAR_LABELS", "bid,interested").split(",") if n.strip())
     # Schedule (read by the worker; the API reads it to say when the next scan is).
     interval_hours: float = float(os.getenv("SCANNER_INTERVAL_HOURS", "3") or 3)
     digest_hour: int = int(os.getenv("SCANNER_DIGEST_HOUR", "7") or 7)
