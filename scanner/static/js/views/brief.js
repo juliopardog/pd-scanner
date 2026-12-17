@@ -1,7 +1,7 @@
 import { get, post } from "../api.js";
 import {
   agency, ago, captureBadge, due, empty, errorBox, fmtWhen, greeting, html, labelBadge, mount, noteBody, noteLabel,
-  num, plural, scoreRing, skeleton, todayLong, toast, untilText,
+  num, plural, scoreRing, skeleton, staleNoteBadge, todayLong, toast, untilText,
 } from "../ui.js";
 import { bindQuickActions, pickCard, timeline, timelineEvents } from "./common.js";
 
@@ -176,8 +176,11 @@ function submittedTab(items) {
 }
 
 function pursuingTab(items) {
-  const open = items.filter((o) => o.label === "bid" && !isPast(o.response_deadline));
-  const waiting = items.filter((o) => o.label === "bid" && isPast(o.response_deadline));
+  // SAM.gov cancelled it: out of Open bids, listed first (badged) until it is marked Cancelled.
+  const cancelled = items.filter((o) => o.label === "bid" && o.sam_cancelled_at);
+  const live = items.filter((o) => !(o.label === "bid" && o.sam_cancelled_at));
+  const open = live.filter((o) => o.label === "bid" && !isPast(o.response_deadline));
+  const waiting = live.filter((o) => o.label === "bid" && isPast(o.response_deadline));
   const won = items.filter((o) => o.label === "won");
   const section = (title, list, note) => list.length ? html`
     <div class="section-head section"><h2>${title} <span class="tabular muted">${num(list.length)}</span></h2></div>
@@ -187,6 +190,7 @@ function pursuingTab(items) {
     return empty("No bids being pursued yet.", "Click Bid on a notice in New and it moves here.");
   }
   return html`
+    ${section("Cancelled on SAM.gov", cancelled, "The agency cancelled these. Press Mark cancelled to close each one; it is not counted as a no-bid.")}
     ${section("Open bids", open, "Soonest deadline first.")}
     ${section("Deadline passed · waiting on award", waiting, "Mark Won, or Lost / drop it, when you hear back.")}
     ${section("Won", won)}`;
@@ -244,7 +248,10 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     const best = sys.best_this_week;
     const firstName = (ctx.state.user || "julio").replace(/^./, (c) => c.toUpperCase());
     const nextScan = sys.next_cycle_at ? untilText(sys.next_cycle_at) : "—";
-    const openBids = pursuing.items.filter((o) => o.label === "bid" && !isPast(o.response_deadline)).length;
+    const openBids = pursuing.items.filter((o) => o.label === "bid" && !o.sam_cancelled_at && !isPast(o.response_deadline)).length;
+    // Tracked leads SAM.gov cancelled that nobody has marked Cancelled yet.
+    const samCancelled = new Set([...pursuing.items, ...interested.items, ...tracking.items]
+      .filter((o) => o.sam_cancelled_at && o.label !== "cancelled").map((o) => o.notice_id)).size;
     const newCount = picks.total + maybes.total;
     const tabBtn = (name, text, count, cls = "") => html`
       <button type="button" role="tab" class="${cls}" data-brief-tab="${name}" aria-selected="${tab === name}">
@@ -256,6 +263,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
         <p class="summary">${sinceTxt} ${summarySentence(s)}</p>
         <div class="label" style="margin-top:12px">Last scan ${ago(sys.last_cycle_at)} · next ${nextScan} · digest ${sys.digest_sent_today ? "sent today" : untilText(sys.next_digest_at)}</div>
         ${(sys.scan_warnings || []).map((w) => html`<div class="label warn" style="margin-top:6px">${w}</div>`)}
+        ${samCancelled ? html`<div class="label danger" style="margin-top:6px">${plural(samCancelled, "tracked notice")} cancelled on SAM.gov. Open Pursuing or Interested to mark ${samCancelled === 1 ? "it" : "them"} Cancelled.</div>` : ""}
       </section>
       <div class="kpis">
         ${tile("Waiting for you", newCount, { hot: true, href: "#/brief", sub: `${num(picks.total)} strong · ${num(maybes.total)} maybe` })}
@@ -328,7 +336,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
             ${notes.length ? notes.map((n) => {
               const text = noteBody(n);
               return html`
-              <div><div class="label">${noteLabel(n, { author: true })}</div>
+              <div><div class="label">${noteLabel(n, { author: true })} ${staleNoteBadge(n)}</div>
                 <a href="#/opp/${encodeURIComponent(n.notice_id)}" class="small">${n.title}</a>
                 <div class="small muted">${text.length > 200 ? text.slice(0, 200) + "…" : text}</div></div>`;
             })

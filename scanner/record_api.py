@@ -39,7 +39,7 @@ class AnswerIn(BaseModel):
 
 
 class ProposalIn(BaseModel):
-    status: Literal["bid", "no_bid", "research"]
+    status: Literal["bid", "no_bid", "research", "cancelled"]
     reason: str = Field(min_length=1, max_length=4000)
     notice_version: Optional[int] = Field(default=None, ge=1)          # optional: the version you read
 
@@ -50,7 +50,8 @@ class DecisionIn(BaseModel):
 
 
 class StatusIn(BaseModel):
-    status: Literal["bid", "no_bid", "research", "interested", "not_interested", "won", "lost", "not_useful"]
+    status: Literal["bid", "no_bid", "research", "interested", "not_interested", "won", "lost", "not_useful",
+                    "cancelled"]
     note: Optional[str] = Field(default=None, max_length=4000)
     approval: Optional[str] = Field(default=None, max_length=200)       # ignored (old approval codes are gone)
     julio_said: Optional[str] = Field(default=None, max_length=1000)   # optional: what Julio told you
@@ -160,7 +161,7 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
 
     @r.post("/opportunities/{notice_id}/status-proposals", status_code=201)
     def propose(notice_id: str, body: ProposalIn, tasks: BackgroundTasks, who=Depends(auth)) -> dict:
-        """Suggest bid / no_bid / research with a reason. Julio accepts or rejects it."""
+        """Suggest bid / no_bid / research / cancelled with a reason. Julio accepts or rejects it."""
         try:
             row = rec.propose_status(canonical(notice_id), who.name, body.status, body.reason,
                                        notice_version=body.notice_version)
