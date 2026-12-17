@@ -3,7 +3,7 @@ import {
   agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
   labelBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName, TZ,
 } from "../ui.js";
-import { intelSection, recompeteBadge } from "./awardintel.js";
+import { compsTable, intelSection, recompeteBadge } from "./awardintel.js";
 
 const WATCH_STATUS = {
   OK: "no change since the last check", CHANGED: "changed on SAM.gov: re-validate", CANCELLED: "CANCELLED on SAM.gov",
@@ -267,7 +267,7 @@ function awardRow(a) {
     ${a.description ? html`<div class="small muted award-desc">${a.description}</div>` : ""}</span></li>`;
 }
 
-function awardsCard(aw, noticeId, intel) {
+function awardsCard(aw, noticeId, intel, comps) {
   const btn = (label) => html`<button class="btn ghost sm" data-awards="${noticeId}">${label}</button>`;
   const head = (extra = "") => html`<div class="section-head"><h2>Who won this before</h2>${extra}</div>`;
   if (intel && intel.status === "not applicable") {
@@ -284,6 +284,7 @@ function awardsCard(aw, noticeId, intel) {
   const range = (st) => (st ? html`typical <strong>${money(st.median)}</strong>${st.n >= 4 ? html` <span class="muted">(middle half ${money(st.p25)}–${money(st.p75)})</span>` : ""}` : "");
   const pct = sim && sim.count ? Math.round((100 * sim.sdvosb_count) / sim.count) : 0;
   return html`<section class="card awards-card">${head(html`<span class="row" style="gap:8px">${recompeteBadge(intel && intel.recompete_watch)}${btn("Refresh")}</span>`)}
+    ${compsTable(comps)}
     ${intelSection(intel)}
     ${cur ? html`<div class="note incumbent"><div class="label primary">Possibly the current contract <span class="muted">(confidence not rated yet — press Refresh)</span></div>
       <div style="margin-top:6px"><strong>${cur.recipient}</strong> · ${money(cur.amount)} · ${awardYears(cur)}
@@ -569,7 +570,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         ${valueCard(d.value)}
 
-        ${awardsCard(d.awards, o.notice_id, d.award_intel)}
+        ${awardsCard(d.awards, o.notice_id, d.award_intel, d.comps)}
 
         ${gateCard(d.gate)}
 

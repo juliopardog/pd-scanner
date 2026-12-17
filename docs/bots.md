@@ -46,7 +46,9 @@ The brief contains:
 - `proposals`, which are pending;
 - `open_questions`;
 - `facts`, the latest one of each kind;
-- `awards`, a summary of the USAspending lookup;
+- `awards`, a summary of the USAspending lookup, with `awards.comps` (pricing comps:
+  past awards with winner, amount, date, set-aside and why each is a comp; see
+  `BOT_INSTRUCTIONS.md`);
 - `no_bid_guard`;
 - `outreach`: the Outreach & Quotes summary (the one "waiting on / kill gate" line,
   quotes in, who is blocked and why, who has the ball, the next deadline) and one
@@ -362,4 +364,4 @@ Changes send the `outreach.updated` event (section 4).
 - `GET /needs-julio` lists everything waiting on Julio (pending proposals and open questions), soonest deadline first.
 - `GET /opportunities?...` is the search (see `/docs` locally).
 - `GET /opportunities/{id}/documents` returns the attachment text. It is large: read it only when the brief is not enough.
-- `GET /opportunities/{id}/awards` returns the USAspending award history.
+- `GET /opportunities/{id}/awards` returns the USAspending award history and `comps` (pricing comps, top 5). Every `GET /opportunities` item also carries `comps` (top 3).

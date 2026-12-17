@@ -4,6 +4,7 @@ import {
   agency, bidCallTag, CHANNEL, describeCycle, due, fmtWhen, html, LABELS, labelBadge, place, plural, reasonList,
   REJECT_REASONS, scoreRing, setAsideBadge, toast, topReasons, trackName,
 } from "../ui.js";
+import { compsLine } from "./awardintel.js";
 
 /** Revenue (a real solicitation) or market research (no award comes from it). */
 export const isResearch = (o) => o.pursuit === "capture";
@@ -33,6 +34,7 @@ export function pickCard(o, { actions = true, pursuing = false } = {}) {
         ${due(o.response_deadline, { long: true })}
         <span data-label-slot>${labelBadge(o.label)}</span>
       </div>
+      ${compsLine(o.comps)}
       ${reasonList(topReasons(o.reasons, 3))}
       ${fit}
       ${actions ? (pursuing ? pursuingActions(o) : isResearch(o) ? researchActions(o) : quickActions(o)) : ""}

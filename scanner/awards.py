@@ -53,12 +53,19 @@ MAX_REQUESTS_PER_CYCLE = 400
 RETRY_STATUS = (429, 500, 502, 503, 504)
 EST_REQUESTS_PER_NOTICE = 24   # lookup (~8) + award intel (details, recipients, subawards)
 CONTRACTS = ["A", "B", "C", "D"]          # BPA call, purchase order, delivery order, definitive contract
+# "Base Obligation Date" = the date the base award was signed (USAspending's
+# date_signed). spending_by_award has no set-aside field: that comes from the
+# award's detail page (award_intel.parse_detail), when one is cached.
 FIELDS = ["Award ID", "Recipient Name", "Award Amount", "Start Date", "End Date",
           "Awarding Agency", "Awarding Sub Agency", "Description", "NAICS", "PSC",
-          "Place of Performance State Code", "recipient_id", "Recipient UEI"]
+          "Place of Performance State Code", "recipient_id", "Recipient UEI", "Base Obligation Date"]
 SDVOSB = "service_disabled_veteran_owned_business"
-SCHEMA = 3           # bump when lookup() gains pools; older stored results are re-looked up
+SCHEMA = 4           # bump when lookup() gains pools; older stored results are re-looked up
                      # (3: award intelligence - incumbents with confidence, recipients, subawards)
+                     # (4: award_date on each award row, for pricing comps)
+LOOKUP_LABELS = ("bid", "research", "interested")   # Julio's labels that get a lookup, most urgent first
+COMPS_LIST = 3      # comps on each row of GET /opportunities
+COMPS_DETAIL = 5     # comps on the lead page, GET /opportunities/{id}/awards and the bot brief
 MAX_CITED = 3        # predecessor contract numbers looked up per notice
 # A contract number the notice cites as the one it replaces / follows on.
 CITE_CONTEXT = re.compile(r"(incumbent|current contract|existing contract|previous contract|prior contract|"
@@ -125,6 +132,7 @@ def _award(r: dict) -> dict:
         "amount": r.get("Award Amount"),
         "start": r.get("Start Date"),
         "end": r.get("End Date"),
+        "award_date": r.get("Base Obligation Date"),
         "agency": r.get("Awarding Sub Agency") or r.get("Awarding Agency"),
         "description": (r.get("Description") or "")[:400],
         "naics": naics.get("code") if isinstance(naics, dict) else naics,
@@ -438,10 +446,14 @@ def refresh(notice_id: str, usa: Optional[Usa] = None, profiles: Optional[dict] 
 
 
 def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
-    """Open matches and notices Julio marked interested/bid, whose lookup is
-    missing, for an older version, stale, or failed a while ago (award intel
-    that failed or was cut short counts as failed). Federal notices only: state /
-    local leads are not applicable and never cost a request."""
+    """Open matches and notices Julio marked bid / research / interested, whose
+    lookup is missing, for an older version, stale, or failed a while ago (award
+    intel that failed or was cut short counts as failed). Federal notices only:
+    state / local leads are not applicable and never cost a request.
+
+    Order: notices never looked up come first (their comps read "pending"), then
+    refreshes; within each, bid > research > interested labels, then the
+    scorer's matches by score. run() still takes at most MAX_PER_CYCLE."""
     from . import award_intel
     _, cfg = award_intel.profile_config(profiles)
     fresh_days = float(cfg.get("cache_days") or REFRESH_DAYS)
@@ -457,30 +469,37 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
             .where(scores.c.profile_id.in_(list(profiles)), scores.c.bucket.in_(["interested", "maybe"]), open_)
             .order_by(scores.c.score.desc())).all()
         labeled = conn.execute(
-            select(feedback.c.notice_id, *cols)
+            select(feedback.c.notice_id, feedback.c.label, *cols)
             .join(opportunities, opportunities.c.notice_id == feedback.c.notice_id)
-            .where(feedback.c.label.in_(["interested", "bid"]), open_)).all()
+            .where(feedback.c.label.in_(LOOKUP_LABELS), open_)).all()
         done = {r.notice_id: r for r in conn.execute(
             select(award_lookups.c.notice_id, award_lookups.c.notice_version,
                    award_lookups.c.error, award_lookups.c.fetched_at, award_lookups.c.result))}
+    # Bids first, then research / interested, then the scorer's matches by score.
+    labeled = sorted(labeled, key=lambda r: LOOKUP_LABELS.index(r.label))
     out: list[str] = []
+    missing: list[str] = []      # never looked up: their comps say "pending", so they go first
+    seen: set[str] = set()
     for r in [*labeled, *rows]:
-        if r.notice_id in out or not award_intel.applicability(dict(r._mapping))[0]:
+        if r.notice_id in seen or not award_intel.applicability(dict(r._mapping))[0]:
             continue
+        seen.add(r.notice_id)
         prev = done.get(r.notice_id)
-        if prev:
-            age = now - as_utc(prev.fetched_at)
-            if prev.error and age < timedelta(hours=RETRY_ERROR_HOURS):
+        if not prev:
+            missing.append(r.notice_id)
+            continue
+        age = now - as_utc(prev.fetched_at)
+        if prev.error and age < timedelta(hours=RETRY_ERROR_HOURS):
+            continue
+        current = isinstance(prev.result, dict) and (prev.result.get("schema") or 1) >= SCHEMA
+        if not prev.error and current and prev.notice_version == r.version and age < timedelta(days=fresh_days):
+            if not (intel_on and award_intel.needs_retry(prev.result)):
                 continue
-            current = isinstance(prev.result, dict) and (prev.result.get("schema") or 1) >= SCHEMA
-            if not prev.error and current and prev.notice_version == r.version and age < timedelta(days=fresh_days):
-                if not (intel_on and award_intel.needs_retry(prev.result)):
-                    continue
-                # award intel failed or was cut short: retry, but not every cycle
-                if age < timedelta(hours=RETRY_ERROR_HOURS):
-                    continue
+            # award intel failed or was cut short: retry, but not every cycle
+            if age < timedelta(hours=RETRY_ERROR_HOURS):
+                continue
         out.append(r.notice_id)
-    return out
+    return missing + out
 
 
 def run(profiles: dict, usa: Optional[Usa] = None, echo: Optional[Callable[[str], None]] = None) -> dict:
@@ -530,3 +549,239 @@ def get(notice_id: str) -> Optional[dict]:
     d = dict(r._mapping)
     d["fetched_at"] = as_utc(d["fetched_at"]).isoformat() if d.get("fetched_at") else None
     return d
+
+
+# ---------------------------------------------------------------- pricing comps (read side, no network)
+#
+# A compact list of real past awards for a notice, most specific first, for the
+# notice cards, the lead page and the bots (BidSculper, Bid Writer). Built only
+# from the stored lookup above (and award detail pages already cached by
+# award_intel); never a USAspending request, never a guess: a missing field is None.
+
+COMP_BASIS = ("predecessor", "likely_current", "office", "office_psc", "similar", "agency_psc")
+COMP_BASIS_LABEL = {
+    "predecessor": "the notice cites this contract as the current / previous one",
+    "likely_current": "possibly the current contract (same work, ends soon)",
+    "office": "same buying office, same NAICS",
+    "office_psc": "same buying office, same PSC",
+    "similar": "same kind of work (NAICS)",
+    "agency_psc": "same agency, same PSC",
+}
+COMP_STATUSES = ("ok", "none", "pending", "error", "not applicable")
+_SET_ASIDES = (   # (pattern in USAspending's type_set_aside_description, short label); first match wins
+    (r"SERVICE[- ]DISABLED|SDVOSB", "SDVOSB"),
+    (r"HUBZONE", "HUBZone"),
+    (r"\b8\(?A\)?\b", "8(a)"),
+    (r"ECONOMICALLY DISADVANTAGED WOMEN|EDWOSB", "EDWOSB"),
+    (r"WOMEN[- ]OWNED|WOSB", "WOSB"),
+    (r"VETERAN", "VOSB"),
+    (r"INDIAN", "Indian Economic Enterprise"),
+    (r"NO SET[- ]?ASIDE|^NONE\b", "No set-aside"),
+    (r"SMALL BUSINESS", "Small business"),
+)
+
+
+def set_aside_label(text: Optional[str]) -> Optional[str]:
+    """USAspending's set-aside description -> a short label ("SDVOSB", "8(a)",
+    "No set-aside", ...). None when unknown; anything unrecognized is kept, shortened."""
+    t = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not t:
+        return None
+    up = t.upper()
+    for pat, short in _SET_ASIDES:
+        if re.search(pat, up):
+            return short + (" sole source" if "SOLE SOURCE" in up and short not in ("No set-aside",) else "")
+    return t[:40]
+
+
+def _comp_rows(result: dict) -> list[tuple[str, dict]]:
+    """(basis, award row) from a stored lookup, most specific pool first.
+    Tolerant of every stored schema (missing pools are skipped)."""
+    out: list[tuple[str, dict]] = []
+    pools = {
+        "predecessor": (result.get("predecessors") or {}).get("awards"),
+        "likely_current": [result["likely_current"]] if isinstance(result.get("likely_current"), dict) else [],
+        "office": (result.get("office") or {}).get("awards"),
+        "office_psc": (result.get("office_psc") or {}).get("awards"),
+        "similar": (result.get("similar") or {}).get("awards"),
+        "agency_psc": (result.get("agency_psc") or {}).get("awards"),
+    }
+    for basis in COMP_BASIS:
+        for a in pools[basis] or []:
+            if isinstance(a, dict):
+                out.append((basis, a))
+    return out
+
+
+def _known_details(result: dict) -> dict[str, dict]:
+    """Award detail pages already stored in the lookup (incumbent candidates), by normalized award id."""
+    out: dict[str, dict] = {}
+    cands = (((result.get("intel") or {}).get("incumbent") or {}).get("candidates")) or []
+    for c in cands:
+        if isinstance(c, dict) and isinstance(c.get("detail"), dict) and c.get("award_id"):
+            out[_pid(c["award_id"])] = c["detail"]
+    return out
+
+
+def _pid(v) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(v or "").upper())
+
+
+def _num(v) -> Optional[float]:
+    try:
+        return float(v) if v is not None and v != "" and not isinstance(v, bool) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _gen_id(a: dict) -> Optional[str]:
+    if a.get("generated_id"):
+        return a["generated_id"]
+    u = a.get("url") or ""
+    return u.rsplit("/award/", 1)[1] if "/award/" in u else None
+
+
+def comps(result: Optional[dict], limit: int = COMPS_DETAIL, details: Optional[dict] = None,
+          fetched_at=None) -> dict:
+    """Pricing comps from a stored lookup (awards.lookup result).
+
+    Deduplicated by contract number (the most specific basis wins), ordered by
+    basis (cited predecessor > possibly current > same office + NAICS > same
+    office + PSC > same NAICS > same agency + PSC), most recent first within a
+    basis. Each comp: award_id, recipient, amount, date (award signed date;
+    older lookups fall back to the start date, see date_kind), set_aside (short
+    label) / set_aside_text (USAspending's words) when an award detail page is
+    known, else None; basis, basis_label, url. `details` maps a generated award
+    id or a normalized contract number to a parsed award detail
+    (award_intel.parse_detail) for set-asides.
+
+    Summary: status ok | none, count (unique comps found), median_amount (over
+    all of them), as_of (when looked up), more (count not shown)."""
+    result = result if isinstance(result, dict) else {}
+    known = {**_known_details(result), **(details or {})}
+    best: dict[str, tuple[int, dict]] = {}
+    for basis, a in _comp_rows(result):
+        aid = a.get("award_id") or a.get("piid")
+        if not aid:
+            continue
+        key, rank = _pid(aid), COMP_BASIS.index(basis)
+        if key in best and best[key][0] <= rank:
+            continue
+        award_date = a.get("award_date")
+        start = a.get("start") or a.get("start_date")
+        gid = _gen_id(a)
+        det = known.get(gid or "") or known.get(key) or {}
+        sa_text = det.get("set_aside") if isinstance(det, dict) else None
+        best[key] = (rank, {
+            "award_id": aid,
+            "recipient": a.get("recipient") or a.get("recipient_name"),
+            "amount": _num(a["amount"] if a.get("amount") is not None else a.get("total")),
+            "date": str(award_date or start)[:10] if (award_date or start) else None,
+            "date_kind": "awarded" if award_date else ("start" if start else None),
+            "set_aside": set_aside_label(sa_text),
+            "set_aside_text": sa_text or None,
+            "basis": basis,
+            "basis_label": COMP_BASIS_LABEL[basis],
+            "url": a.get("url") or (f"{SITE}/award/{gid}" if gid else None),
+            "generated_id": gid,
+        })
+    # Most recent first (unknown dates last), then a stable sort by basis.
+    ranked = sorted(best.values(), key=lambda x: x[1]["date"] or "", reverse=True)
+    ranked.sort(key=lambda x: (x[0], x[1]["date"] is None))
+    rows = [c for _, c in ranked]
+    vals = [c["amount"] for c in rows if c["amount"] is not None and c["amount"] > 0]
+    n = max(0, int(limit))
+    return {"status": "ok" if rows else "none", "count": len(rows),
+            "median_amount": round(statistics.median(vals), 2) if vals else None,
+            "as_of": _iso_utc(fetched_at), "more": max(0, len(rows) - n), "items": rows[:n]}
+
+
+def _iso_utc(v) -> Optional[str]:
+    if not v:
+        return None
+    if isinstance(v, datetime):
+        return as_utc(v).isoformat()
+    return str(v)
+
+
+def comps_state(status: str, reason: Optional[str] = None, as_of=None, error: Optional[str] = None) -> dict:
+    """A comps block without comps: pending (not looked up yet), error, not applicable."""
+    out = {"status": status, "count": 0, "median_amount": None, "as_of": _iso_utc(as_of), "more": 0, "items": []}
+    if reason:
+        out["reason"] = reason
+    if error:
+        out["error"] = error
+    return out
+
+
+def _chunks(xs: list, n: int = 400):
+    for i in range(0, len(xs), n):
+        yield xs[i:i + n]
+
+
+def comps_for(conn, opps: list[dict], limit: int = COMPS_LIST) -> dict[str, dict]:
+    """notice_id -> comps block for a page of notices. Two batched queries at
+    most (award_lookups for the page, then award_details for the comps shown,
+    for set-asides); never a USAspending request. Each opp needs notice_id,
+    source, department, solicitation_number (for "not applicable")."""
+    from .award_intel import NOT_APPLICABLE, applicability
+    from .db import award_details
+    ids = [o["notice_id"] for o in opps if o.get("notice_id")]
+    stored: dict = {}
+    for part in _chunks(sorted(set(ids))):
+        for r in conn.execute(select(award_lookups.c.notice_id, award_lookups.c.result, award_lookups.c.error,
+                                     award_lookups.c.fetched_at).where(award_lookups.c.notice_id.in_(part))):
+            stored[r.notice_id] = r
+    out: dict[str, dict] = {}
+    for o in opps:
+        nid = o.get("notice_id")
+        if not nid or nid in out:
+            continue
+        fed, why = applicability(o)
+        r = stored.get(nid)
+        if not fed:
+            out[nid] = comps_state(NOT_APPLICABLE, reason=why)
+        elif r is None:
+            out[nid] = comps_state("pending", reason="not looked up yet; the next scans look up open matches")
+        elif r.error and not r.result:
+            out[nid] = comps_state("error", as_of=r.fetched_at, error=r.error)
+        else:
+            out[nid] = comps(r.result, limit, fetched_at=r.fetched_at)
+    # Set-asides from award detail pages already cached (incumbents, recompete sweep).
+    need = sorted({c["generated_id"] for b in out.values() for c in b["items"]
+                   if c.get("generated_id") and c.get("set_aside") is None})
+    found: dict[str, str] = {}
+    for part in _chunks(need):
+        for r in conn.execute(select(award_details.c.generated_id, award_details.c.detail)
+                              .where(award_details.c.generated_id.in_(part), award_details.c.error.is_(None))):
+            sa = (r.detail or {}).get("set_aside") if isinstance(r.detail, dict) else None
+            if sa:
+                found[r.generated_id] = sa
+    for b in out.values():
+        for c in b["items"]:
+            if c.get("set_aside") is None and c.get("generated_id") in found:
+                c["set_aside_text"] = found[c["generated_id"]]
+                c["set_aside"] = set_aside_label(found[c["generated_id"]])
+    return out
+
+
+def comps_one(notice_id: str, limit: int = COMPS_DETAIL, conn=None) -> dict:
+    """The comps block for one notice (lead page, awards endpoint, brief)."""
+    if conn is None:
+        with engine.connect() as c:
+            return comps_one(notice_id, limit, c)
+    o = conn.execute(select(opportunities.c.notice_id, opportunities.c.source, opportunities.c.department,
+                            opportunities.c.solicitation_number)
+                     .where(opportunities.c.notice_id == notice_id)).first()
+    if not o:
+        return comps_state("pending", reason="notice not found")
+    return comps_for(conn, [dict(o._mapping)], limit)[notice_id]
+
+
+def comp_line(c: dict) -> str:
+    """One comp as plain text (brief): RECIPIENT $AMOUNT · date · set-aside [basis] award id."""
+    amt = f"${c['amount']:,.0f}" if isinstance(c.get("amount"), (int, float)) else "amount unknown"
+    when = (f"awarded {c['date']}" if c.get("date_kind") == "awarded" else
+            f"started {c['date']}" if c.get("date") else "date unknown")
+    return (f"{c.get('recipient') or 'recipient unknown'} {amt} · {when} · "
+            f"set-aside {c.get('set_aside') or 'unknown'} [{c.get('basis')}] {c.get('award_id') or ''}").strip()
