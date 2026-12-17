@@ -24,8 +24,9 @@ from sqlalchemy import and_, func, insert, or_, select, update
 
 from .db import as_utc, decisions, engine, feedback, opportunities, utcnow
 
-STATUS_OPTIONS = ("interested", "not_interested", "bid", "no_bid", "research", "won", "lost", "not_useful")
-PROPOSAL_OPTIONS = ("bid", "no_bid", "research")
+STATUS_OPTIONS = ("interested", "not_interested", "bid", "no_bid", "research", "won", "lost", "not_useful",
+                  "cancelled")
+PROPOSAL_OPTIONS = ("bid", "no_bid", "research", "cancelled")
 JEV_MOVES = ("promote", "keep", "drop")
 OUTCOMES = ("won", "lost", "no_award")
 OPEN_STATES = ("held", "accepted", "pending", "applied", "shadow")

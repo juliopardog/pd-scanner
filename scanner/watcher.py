@@ -12,8 +12,20 @@ re-checks every tracked notice on SAM.gov's public endpoints (no key, no quota):
 
 Rules (docs/SCAN_GAPS_SPEC.md, Gap 2):
 
-* Tracked = latest label in `watch.track_labels`, or no label and the notice
-  scores "interested"; at most `grace_days` past its deadline.
+* Tracked = latest label in `watch.track_labels` (default interested, research,
+  bid), or no label and the notice scores "interested"; at most `grace_days`
+  past its deadline. A notice already cancelled on SAM.gov is not re-watched
+  (it stays flagged and listed; `notice_ids` still checks it on request).
+* Sync: between the daily runs, every scan re-checks the open notices labelled
+  in `watch.sync_labels` (default interested, research, bid) that were not
+  checked in the last `sync_interval_hours`, so a cancellation or amendment
+  shows within one scan instead of the next day.
+* Cancelled = SAM.gov says `cancelled: true`, the current version has
+  `cancelNotice`, or its status / notice type says cancelled. Archived alone
+  (SAM archives notices after their deadline) is recorded but is NOT a
+  cancellation. A cancellation sets `opportunities.sam_cancelled_at` and
+  `notice_watch.cancelled_at`, sends the alert and a `notice.cancelled` bot
+  event. Nothing is deleted or hidden; labels are never changed.
 * The current posting is the `latest="1"` version with the HIGHEST `index`
   (history can hold two chains both flagged latest, e.g. a presolicitation and
   the solicitation). SAM's `+00` timestamps are normalized before parsing.
@@ -26,7 +38,9 @@ Rules (docs/SCAN_GAPS_SPEC.md, Gap 2):
 * On changes: new attachments are read again (documents.py), and for notices
   labelled in `watch.alert_labels` a "RE-VALIDATION REQUIRED" email + webhook
   (`opportunity.updated`, alert_label "Amendment to <sol#>", diff list) is sent.
-  Other notices are only logged (`watch_events`).
+  Other notices are only logged (`watch_events`). Material changes set
+  `opportunities.amended_at` (fit notes written before it are stale) and send
+  a `notice.amended` bot event; held bot statuses are rechecked (recheck.py).
 * Manual values (deadline, amendment number in `notice_watch.manual_*`) and
   labels are never overwritten; a SAM change is reported next to them.
 * A failed or 404 history / detail / resources call sets the notice UNKNOWN
@@ -71,7 +85,9 @@ RETRIES = 3                 # retries after the first try (so up to 4 calls)
 TIME_BUDGET_SECONDS = 20 * 60
 ET = ZoneInfo("America/New_York")
 
-DEFAULTS = {"enabled": True, "track_labels": ["interested", "bid"], "alert_labels": ["interested", "bid"],
+DEFAULTS = {"enabled": True, "track_labels": ["interested", "research", "bid"],
+            "alert_labels": ["interested", "research", "bid"],
+            "sync_labels": ["interested", "research", "bid"], "sync_interval_hours": 2,
             "grace_days": 1, "max_notices": 150}
 
 UNKNOWN_TEXT = {
@@ -174,6 +190,36 @@ def amendment_number(names: list[str], title: str = "", sol: str = "") -> tuple[
     return None, None
 
 
+_CANCEL_RX = re.compile(r"\bcancel+(ed|ation)\b", re.I)   # not the bare "Cancel" in "Modification/Amendment/Cancel"
+
+
+def cancel_signal(detail: dict, cur: dict) -> Optional[str]:
+    """Why SAM.gov says this notice is cancelled (plain English, our words), or None.
+
+    Signals: `cancelled: true` on the notice, `cancelNotice` / `cancelled` on the
+    current version, or a status / notice type that says cancelled. `archived`
+    alone is not a cancellation (SAM archives notices after the deadline)."""
+    d2 = detail.get("data2") or {}
+    if _flag(detail.get("cancelled")) or _flag(d2.get("cancelled")):
+        return "SAM.gov marks the notice cancelled"
+    if _flag(cur.get("cancelNotice")) or _flag(cur.get("cancelled")):
+        return "SAM.gov posted a cancellation notice"
+    for src, keys in ((detail, ("status", "noticeType", "type")), (d2, ("status", "type", "noticeType")),
+                      (cur, ("status", "noticeType", "procurementType"))):
+        for k in keys:
+            v = src.get(k)
+            if isinstance(v, dict):
+                v = v.get("value") or v.get("code")
+            if isinstance(v, str) and _CANCEL_RX.search(v):
+                return "SAM.gov lists the notice as cancelled"
+    return None
+
+
+def archived_signal(detail: dict, cur: dict) -> bool:
+    d2 = detail.get("data2") or {}
+    return any(_flag(x.get("archived")) for x in (detail, d2, cur))
+
+
 def _desc_hash(detail: dict) -> Optional[str]:
     bodies = [d.get("body") or "" for d in detail.get("description") or [] if isinstance(d, dict)]
     if not bodies:
@@ -213,7 +259,7 @@ def snapshot(history: list[dict], detail: dict, resources: list[dict], sol: str 
                    and (chain_type is None or h.get("procurementType") == chain_type) and not _flag(h.get("deleted")))
     title = d2.get("title") or cur.get("title") or ""
     number, basis = amendment_number([f["name"] for f in files.values()], title, sol)
-    cancelled = bool(detail.get("cancelled")) or _flag(cur.get("cancelNotice"))
+    cancel_reason = cancel_signal(detail, cur)
     return {
         "latest_id": cur.get("opportunityId") or detail.get("opportunityId") or detail.get("id"),
         "latest_index": int(cur.get("index") or 0) if cur else None,
@@ -230,7 +276,9 @@ def snapshot(history: list[dict], detail: dict, resources: list[dict], sol: str 
         "description_sha256": _desc_hash(detail),
         "attachments": files,
         "links": links,
-        "cancelled": cancelled,
+        "cancelled": cancel_reason is not None,
+        "cancel_reason": cancel_reason,
+        "archived": archived_signal(detail, cur),
         "amendment_number": number if number else modifies,
         "amendment_basis": basis or "versions",
         "amendment_verify": number is None,
@@ -302,6 +350,8 @@ def diff(old: Optional[dict], new: dict, manual_deadline: Optional[datetime] = N
             add("link_added", f"New link: {link.get('name') or link.get('uri')}", None, link.get("uri"), rid)
     if new.get("cancelled") and not old.get("cancelled"):
         add("cancelled", "Notice is CANCELLED on SAM.gov", False, True)
+    elif old.get("cancelled") and not new.get("cancelled"):
+        add("reinstated", "SAM.gov no longer shows this notice as cancelled", True, False)
     return out
 
 
@@ -365,8 +415,12 @@ def _latest_labels(conn, pid: str) -> dict[str, str]:
 
 
 def tracked(profiles: dict[str, dict], now: Optional[datetime] = None,
-            notice_ids: Optional[list[str]] = None, only_unknown: bool = False) -> list[dict]:
-    """Notices to check: [{notice_id, profile_id, stage, alert}], label-tracked first."""
+            notice_ids: Optional[list[str]] = None, only_unknown: bool = False,
+            sync: bool = False) -> list[dict]:
+    """Notices to check: [{notice_id, profile_id, stage, alert}], label-tracked first.
+
+    `sync`: only notices labelled in `sync_labels` not checked in the last
+    `sync_interval_hours` (the every-scan cancellation & amendment sync)."""
     now = now or datetime.now(timezone.utc)
     out: dict[str, dict] = {}
     with engine.connect() as conn:
@@ -378,7 +432,8 @@ def tracked(profiles: dict[str, dict], now: Optional[datetime] = None,
             cutoff = now - timedelta(days=int(cfg["grace_days"]))
             q = (select(opportunities.c.notice_id, opportunities.c.response_deadline, scores.c.bucket,
                         scores.c.rejected_by, scores.c.score, notice_watch.c.manual_deadline,
-                        notice_watch.c.status)
+                        notice_watch.c.status, notice_watch.c.last_checked_at,
+                        opportunities.c.sam_cancelled_at)
                  .join(scores, and_(scores.c.notice_id == opportunities.c.notice_id, scores.c.profile_id == pid))
                  .outerjoin(notice_watch, notice_watch.c.notice_id == opportunities.c.notice_id)
                  .where(or_(opportunities.c.source.is_(None),
@@ -386,6 +441,7 @@ def tracked(profiles: dict[str, dict], now: Optional[datetime] = None,
             if notice_ids is not None:
                 q = q.where(opportunities.c.notice_id.in_(notice_ids))
             rows = []
+            interval = timedelta(hours=float(cfg["sync_interval_hours"]))
             for r in conn.execute(q):
                 label = labels.get(r.notice_id)
                 if notice_ids is None:
@@ -396,8 +452,16 @@ def tracked(profiles: dict[str, dict], now: Optional[datetime] = None,
                     due = as_utc(r.manual_deadline) or as_utc(r.response_deadline)
                     if due is not None and due < cutoff:
                         continue
+                    if r.sam_cancelled_at is not None or r.status == "CANCELLED":
+                        continue      # resolved on SAM.gov: stays flagged and listed, not re-watched
                     if only_unknown and r.status != "UNKNOWN":
                         continue
+                    if sync:
+                        if label not in cfg["sync_labels"]:
+                            continue
+                        last = as_utc(r.last_checked_at)
+                        if last is not None and now - last < interval:
+                            continue
                 rows.append((0 if label in cfg["track_labels"] else 1, -(r.score or 0), r.notice_id,
                              label, label in cfg["alert_labels"]))
             for _, _, nid, label, alert in sorted(rows)[: int(cfg["max_notices"])]:
@@ -457,18 +521,46 @@ def check_notice(sam: SamClient, notice_id: str, now: Optional[datetime] = None)
     status = "CANCELLED" if snap["cancelled"] else ("CHANGED" if changes else "OK")
     summary = "; ".join(c["text"] for c in changes) if changes else (
         "first check (baseline)" if not prev.get("snapshot") else "no change")
+    watch_values = {
+        "sam_latest_id": snap["latest_id"], "status": status, "status_detail": summary[:4000],
+        "snapshot": snap, "amendment_number": snap["amendment_number"],
+        "amendment_basis": snap["amendment_basis"], "amendment_verify": snap["amendment_verify"],
+        "deadline_confidence": snap["deadline_confidence"], "deadline_note": snap["deadline_note"],
+        "failures": 0, "last_checked_at": now, "last_ok_at": now}
+    opp_values: dict = {"amendment_status": status}
+    # Cancelled / archived flags: set once, when first seen; the lead itself is untouched.
+    if snap["cancelled"]:
+        if not prev.get("cancelled_at"):
+            watch_values["cancelled_at"] = now
+        opp_values["sam_cancel_reason"] = snap["cancel_reason"]
+    elif prev.get("cancelled_at") or any(c["kind"] == "reinstated" for c in changes):
+        watch_values["cancelled_at"] = None          # SAM took the cancellation back
+        opp_values.update(sam_cancelled_at=None, sam_cancel_reason=None)
+    if snap["archived"] and not prev.get("archived_at"):
+        watch_values["archived_at"] = now
+    if amended(changes):
+        opp_values["amended_at"] = now
     with engine.begin() as conn:
-        _save_watch(conn, notice_id, {
-            "sam_latest_id": snap["latest_id"], "status": status, "status_detail": summary[:4000],
-            "snapshot": snap, "amendment_number": snap["amendment_number"],
-            "amendment_basis": snap["amendment_basis"], "amendment_verify": snap["amendment_verify"],
-            "deadline_confidence": snap["deadline_confidence"], "deadline_note": snap["deadline_note"],
-            "failures": 0, "last_checked_at": now, "last_ok_at": now})
+        _save_watch(conn, notice_id, watch_values)
+        if snap["cancelled"]:
+            conn.execute(update(opportunities).where(opportunities.c.notice_id == notice_id,
+                                                     opportunities.c.sam_cancelled_at.is_(None))
+                         .values(sam_cancelled_at=now))
+        if snap["archived"]:
+            conn.execute(update(opportunities).where(opportunities.c.notice_id == notice_id,
+                                                     opportunities.c.sam_archived_at.is_(None))
+                         .values(sam_archived_at=now))
         conn.execute(update(opportunities).where(opportunities.c.notice_id == notice_id)
-                     .values(amendment_status=status))
+                     .values(**opp_values))
         if snap["latest_id"]:
             remember_alias(conn, snap["latest_id"], notice_id)
     return {"status": status, "diffs": changes, "snapshot": snap, "detail": summary}
+
+
+def amended(changes: list[dict]) -> bool:
+    """True when the changes mean a new amendment or SAM version (fit notes go stale)."""
+    from .research import FIT_STALE_DIFFS
+    return any(c.get("kind") in FIT_STALE_DIFFS for c in changes)
 
 
 # ---------------------------------------------------------------- alerts ---
@@ -496,6 +588,10 @@ def revalidation_payload(row: dict, pid: str, diffs: list[dict], watch: dict) ->
                       "source": "manual" if manual_n is not None else watch.get("amendment_basis"),
                       "verify": bool(watch.get("amendment_verify")) and manual_n is None,
                       "sam_number": watch.get("amendment_number")},
+        # Added (bots can ignore): SAM.gov cancelled the notice. The lead stays listed.
+        "cancelled": watch.get("status") == "CANCELLED",
+        "sam_cancelled_at": _iso(as_utc(row.get("sam_cancelled_at"))),
+        "sam_cancel_reason": row.get("sam_cancel_reason"),
     })
     return body
 
@@ -525,10 +621,16 @@ def _send(profile: dict, row: dict, pid: str, diffs: list[dict], watch: dict,
             email_status = "digest"          # listed once in the next daily digest
         elif em.get("enabled") and settings.smtp_host and to and mode == "instant":
             sol = (row.get("solicitation_number") or "").strip() or row["notice_id"]
-            intro = "RE-VALIDATION REQUIRED. SAM.gov changed this notice you are tracking:\n" + \
-                    "\n".join(f"- {d['text']}" for d in diffs)
+            if any(d["kind"] == "cancelled" for d in diffs):
+                subject = f"[{pid}] CANCELLED ON SAM.GOV: {sol}"
+                intro = ("SAM.gov cancelled this notice you are tracking. The lead stays in the scanner, "
+                         "marked cancelled.\n" + "\n".join(f"- {d['text']}" for d in diffs))
+            else:
+                subject = f"[{pid}] RE-VALIDATION REQUIRED: Amendment to {sol}"
+                intro = "RE-VALIDATION REQUIRED. SAM.gov changed this notice you are tracking:\n" + \
+                        "\n".join(f"- {d['text']}" for d in diffs)
             r = {**row, "title": row["title"], "alert_version": 1}      # plain headline in the email body
-            ok, d = notify.send_email(to, f"[{pid}] RE-VALIDATION REQUIRED: Amendment to {sol}", [r], intro=intro)
+            ok, d = notify.send_email(to, subject, [r], intro=intro)
             email_status = "sent" if ok else "failed"
             details.append(f"email {d}")
     return email_status, webhook_status, "; ".join(details)
@@ -628,19 +730,34 @@ def due(now: Optional[datetime] = None) -> bool:
     return done is None
 
 
+def sync_due(profiles: dict[str, dict], now: Optional[datetime] = None) -> int:
+    """How many labelled open notices the every-scan sync would check now."""
+    return len(tracked(profiles, now=now, sync=True))
+
+
+def _bot_event(nid: str, event: str, payload: dict) -> None:
+    from .subscriptions import emit
+    with engine.begin() as conn:
+        emit(conn, event, nid, "scanner", payload=payload)
+
+
 def run(profiles: Optional[dict[str, dict]] = None, notice_ids: Optional[list[str]] = None,
         only_unknown: bool = False, client: Optional[httpx.Client] = None,
         sleep: Callable[[float], None] = time.sleep, pace: Optional[float] = None,
-        budget_seconds: float = TIME_BUDGET_SECONDS, echo: Optional[Callable[[str], None]] = None) -> dict:
-    """Check tracked notices (or exactly `notice_ids`). `only_unknown` re-tries UNKNOWN ones only."""
+        budget_seconds: float = TIME_BUDGET_SECONDS, echo: Optional[Callable[[str], None]] = None,
+        sync: bool = False) -> dict:
+    """Check tracked notices (or exactly `notice_ids`). `only_unknown` re-tries UNKNOWN ones only;
+    `sync` checks the labelled open notices due for the every-scan sync."""
     profiles = profiles if profiles is not None else load_profiles()
     started = utcnow()
-    todo = tracked(profiles, notice_ids=notice_ids, only_unknown=only_unknown)
+    todo = tracked(profiles, notice_ids=notice_ids, only_unknown=only_unknown, sync=sync)
     counter = CallCounter(KEYLESS)
-    stats = {"mode": "notices" if notice_ids else ("unknown_retry" if only_unknown else "daily"),
+    mode = "notices" if notice_ids else ("unknown_retry" if only_unknown else ("sync" if sync else "daily"))
+    stats = {"mode": mode,
              "tracked": len(todo), "checked": 0, "ok": 0, "changed": 0, "cancelled": 0, "unknown": 0,
              "baseline": 0, "revalidation_alerts": 0, "logged_only": 0, "alerts_failed": 0,
-             "attachments_reread": 0, "stopped_early": False, "resent": 0}
+             "attachments_reread": 0, "stopped_early": False, "resent": 0,
+             "newly_cancelled": 0, "amended": 0, "rechecked": None}
     own = client is None
     client = client or httpx.Client(timeout=60, follow_redirects=True,
                                     headers={"User-Agent": documents.USER_AGENT})
@@ -668,6 +785,17 @@ def run(profiles: Optional[dict[str, dict]] = None, notice_ids: Optional[list[st
                 continue
             snap = out["snapshot"]
             kinds = {d["kind"] for d in out["diffs"]}
+            sol_payload = {"diffs": [{"kind": d["kind"], "text": d["text"]} for d in out["diffs"]],
+                           "sam_notice_id": snap["latest_id"], "stage": t["stage"]}
+            if "cancelled" in kinds:
+                stats["newly_cancelled"] += 1
+                _bot_event(nid, "notice.cancelled", {**sol_payload, "reason": snap.get("cancel_reason"),
+                                                     "note": "SAM.gov cancelled this notice. The lead stays "
+                                                             "listed; set or propose status 'cancelled'."})
+            if amended(out["diffs"]):
+                stats["amended"] += 1
+                _bot_event(nid, "notice.amended", {**sol_payload, "note": "SAM.gov posted a change. Fit notes "
+                                                   "written before it are stale; read the notice again."})
             if kinds & {"attachment_added", "attachment_size_changed", "attachment_removed", "new_version"}:
                 sized = [d["rid"] for d in out["diffs"] if d["kind"] == "attachment_size_changed"]
                 if sized:   # same resourceId, new file: drop the old text so it is read again
@@ -695,6 +823,12 @@ def run(profiles: Optional[dict[str, dict]] = None, notice_ids: Optional[list[st
                     stage=t["stage"], revalidate=revalidate, email_status=email, webhook_status=hook,
                     detail=detail[:2000], created_at=utcnow(), **{k: v for k, v in tries.items()
                                                                   if k.endswith(("_attempts", "_at"))}))
+        if stats["amended"]:
+            try:   # a held bot status / pending proposal made before the change (recheck.py)
+                from . import recheck
+                stats["rechecked"] = recheck.run()
+            except Exception as e:
+                stats["rechecked"] = f"error: {type(e).__name__}: {e}"[:300]
         if reread:
             try:
                 docs = documents.run(profiles, notice_ids=list(reread), client=client, sam_ids=reread)

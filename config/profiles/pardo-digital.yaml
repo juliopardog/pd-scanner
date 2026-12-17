@@ -486,12 +486,17 @@ discovery:
 # detail / history / attachment endpoints: new versions, deadline, set-aside,
 # title, description, attachments, links, cancellation. Tracked = your latest
 # label is in track_labels, or (no label) it scores "interested". Notices more
-# than grace_days past their deadline drop off.
+# than grace_days past their deadline drop off. Between the daily runs, every
+# scan also re-checks the notices labelled in sync_labels (cancellation &
+# amendment sync). A notice cancelled on SAM.gov stays listed, flagged
+# "Cancelled on SAM.gov", and is no longer re-checked.
 watch:
   enabled: true
-  track_labels: [interested, bid]     # labels that keep a notice watched
-  alert_labels: [interested, bid]     # changes on these send RE-VALIDATION REQUIRED (email + webhook);
-                                      # changes on unlabelled notices are only logged
+  track_labels: [interested, research, bid]   # labels that keep a notice watched
+  alert_labels: [interested, research, bid]   # changes on these send RE-VALIDATION REQUIRED (email + webhook);
+                                              # changes on unlabelled notices are only logged
+  sync_labels: [interested, research, bid]    # re-checked on every scan, not just once a day
+  sync_interval_hours: 2              # skip a notice checked less than this long ago (0 = every scan)
   grace_days: 1                       # keep watching this many days past the deadline
   max_notices: 150                    # per run (3 calls each, >= 1 s apart)
 
