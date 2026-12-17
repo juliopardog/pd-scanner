@@ -937,7 +937,7 @@ def list_opportunities(
                 "error", error="comps unavailable")
     from .untrusted import label
     return label({"profile": pid, "total": total, "limit": limit, "offset": offset,
-                  "items": _fit_stale([apply_opportunity(_row(r)) for r in rows])},
+                  "items": _fit_stale(items)},
                  ("items[].title", "items[].description", "items[].solicitation_number", "items[].department",
                   "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
                   "items[].jev_line", "items[].comps"))
