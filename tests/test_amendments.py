@@ -280,11 +280,12 @@ def test_backfill_merges_existing_duplicates_without_realerting(monkeypatch):
 def test_award_amount_change_is_material(monkeypatch):
     sent = _alert(monkeypatch)
     profiles = _profiles()
+    due = (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%d")
     first = ingest.normalize_csv_row({
         "NoticeId": ORIG, "Sol#": SOL, "Title": "Replace carpet in the NOAA building",
         "Department/Ind.Agency": "COMMERCE, DEPARTMENT OF", "PostedDate": "2026-11-01",
         "Type": "Solicitation", "BaseType": "Solicitation", "SetASideCode": "SDVOSBC",
-        "SetASide": "SDVOSB", "ResponseDeadLine": "2026-12-20", "NaicsCode": "238330",
+        "SetASide": "SDVOSB", "ResponseDeadLine": due, "NaicsCode": "238330",
         "PopCity": "Atlanta", "PopState": "GA", "Active": "Yes",
         "Description": "Remove carpet and install carpet tile.", "Award$": "",
     })
@@ -293,7 +294,7 @@ def test_award_amount_change_is_material(monkeypatch):
         "NoticeId": ORIG, "Sol#": SOL, "Title": "Replace carpet in the NOAA building",
         "Department/Ind.Agency": "COMMERCE, DEPARTMENT OF", "PostedDate": "2026-11-01",
         "Type": "Solicitation", "BaseType": "Solicitation", "SetASideCode": "SDVOSBC",
-        "SetASide": "SDVOSB", "ResponseDeadLine": "2026-12-20", "NaicsCode": "238330",
+        "SetASide": "SDVOSB", "ResponseDeadLine": due, "NaicsCode": "238330",
         "PopCity": "Atlanta", "PopState": "GA", "Active": "Yes",
         "Description": "Remove carpet and install carpet tile.", "Award$": "$250,000.00",
     })
