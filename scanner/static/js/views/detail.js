@@ -1,5 +1,6 @@
 import { api, get, patch, post, put } from "../api.js";
 import {
+  creditFitBadge, linecardBadges,
   agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
   labelBadge, fitStaleBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, samCancelledBadge, scoreRing,
   setAsideBadge, skeleton, staleNoteBadge, toast, trackName, TZ,
@@ -53,6 +54,34 @@ function gateCard(g) {
 const VALUE_CLASS = { HIGH: "", MEDIUM: "", LOW: "warn", UNKNOWN: "muted" };
 const RUNG = { stated: "stated magnitude", predecessor: "linked predecessor award", office_psc: "this office, same PSC",
   agency_psc: "agency-wide proxy, not this office", unknown: "unknown" };
+
+/** TD SYNNEX line card vendor matches, non-line-card gaps (e.g. Zebra, Bogen), and $25K credit fit. */
+function linecardCard(lc, noticeId) {
+  const head = (r) => html`<div class="section-head"><h2>TD SYNNEX line card &amp; credit fit</h2>${r}</div>`;
+  if (!lc) return html`<section class="card">${head("")}<p class="muted small" style="margin:0">Not checked yet.</p></section>`;
+  const vendors = lc.vendors || [];
+  const gaps = lc.gaps || [];
+  const fit = lc.credit_fit || {};
+  return html`<section class="card lc-card">${head(html`<button class="btn ghost small" data-linecard="${noticeId}">Re-check</button>`)}
+    <div class="stack small" style="gap:10px">
+      <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
+        ${creditFitBadge(fit, { showUnknown: true })}
+        <span>${fit.summary || "Credit fit unknown."}</span>
+      </div>
+      ${fit.basis ? html`<div class="muted"><span class="label">Value basis</span> ${fit.basis}${fit.confidence && fit.confidence !== "UNKNOWN" ? ` (${fit.confidence})` : ""}</div>` : ""}
+      ${vendors.length ? html`<div><div class="label" style="margin-bottom:6px">Matched on TD SYNNEX March 2026 line card</div>
+        <ul class="reasons">${vendors.map((v) => html`<li>
+          <span class="badge okb">${v.channel_label || v.channel}</span>
+          <span><strong>${v.display || v.name}</strong> <span class="muted">(${v.name}${(v.sources || []).length ? ` · in ${v.sources.join(", ")}` : ""})</span></span>
+        </li>`)}</ul></div>`
+        : html`<div class="muted">No TD SYNNEX line-card OEMs detected in this notice's title, description or document names.</div>`}
+      ${gaps.length ? html`<div><div class="label" style="margin-bottom:6px">Not on TD SYNNEX line card</div>
+        <ul class="reasons">${gaps.map((g) => html`<li>
+          <span class="badge fail">Gap</span>
+          <span><strong>${g.name}</strong>${g.note ? ` — ${g.note}` : ""}${(g.sources || []).length ? html` <span class="muted">(in ${g.sources.join(", ")})</span>` : ""}</span>
+        </li>`)}</ul></div>` : ""}
+    </div></section>`;
+}
 
 /** Contract value scoping ladder (Gap 5): an estimate only when a rung matches, never a made-up number. */
 function valueCard(v) {
@@ -559,6 +588,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
         </div>
         ${(s.flags || []).length ? html`<div class="row" style="margin-top:8px">${flagBadges(s.flags)}</div>` : ""}
         ${o.sam_cancelled_at ? html`<div class="row" style="margin-top:8px">${samCancelledBadge(o)}</div>` : ""}
+        ${d.linecard && ((d.linecard.vendors || []).length || (d.linecard.gaps || []).length || (d.linecard.credit_fit && d.linecard.credit_fit.status !== "unknown")) ? html`<div class="row" style="margin-top:8px">${linecardBadges(d.linecard)}</div>` : ""}
       </div>
       <div class="stack" style="align-items:flex-end">
 
@@ -579,6 +609,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
         ${summaryCard(d.summary, o.notice_id)}
 
         ${valueCard(d.value)}
+
+        ${linecardCard(d.linecard, o.notice_id)}
 
         ${awardsCard(d.awards, o.notice_id, d.award_intel)}
 
@@ -745,6 +777,18 @@ export async function render(el, { arg, ctx, isCurrent }) {
     });
     mf.querySelector("[data-manual-clear]").addEventListener("click", () => save({ clear: ["response_deadline", "amendment_number"] }));
   }
+
+  const lcb = el.querySelector("[data-linecard]");
+  if (lcb) lcb.addEventListener("click", async () => {
+    lcb.disabled = true; lcb.textContent = "Checking…";
+    try {
+      await post(`/opportunities/${encodeURIComponent(o.notice_id)}/linecard/refresh`);
+      if (isCurrent()) render(el, { arg, ctx, isCurrent });
+    } catch (err) {
+      toast(err.message, { error: true });
+      lcb.disabled = false; lcb.textContent = "Try again";
+    }
+  });
 
   const ab = el.querySelector("[data-awards]");
   if (ab) ab.addEventListener("click", async () => {
