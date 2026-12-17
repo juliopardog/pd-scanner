@@ -42,7 +42,8 @@ GATE_SECTIONS = {
 }
 GATE_KEYS = set(GATE_SECTIONS) | {"enabled", "questions", "flags", "fail", "review", "jev_second_opinion"}
 SV_ALERT_KEYS = {"enabled", "business_days", "optional"}
-WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "grace_days", "max_notices"}
+WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "sync_labels", "sync_interval_hours", "grace_days",
+              "max_notices"}
 VALUE_KEYS = {"enabled", "max_spread_ratio", "office_min_awards", "office_medium_awards", "agency_min_awards",
               "predecessor_from_likely_current", "resell_lanes", "resell_tracks", "resell_note", "needed"}
 VALUE_NEEDED = {"capture", "bid", "resell"}
@@ -54,7 +55,7 @@ SUBAWARD_KEYS = {"enabled", "per_award_limit", "search_limit", "max_primes", "ma
 DEADLINE_KEYS = {"enabled", "alert_labels", "thresholds", "date_only_time", "extract_chars", "extract"}
 DEADLINE_EXTRACT = {"ORAL", "AMENDMENT_ACK"}
 LINECARD_KEYS = {"enabled", "credit_threshold", "max_per_cycle", "include_attachment_text", "extra_gaps", "extra_aliases"}
-WATCH_LABELS = {"interested", "not_interested", "bid", "no_bid", "won", "lost"}
+WATCH_LABELS = {"interested", "not_interested", "research", "bid", "no_bid", "won", "lost", "cancelled"}
 REQUIRED = ("id", "tracks", "thresholds")
 TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
 POINT_MAPS = ("naics", "psc_prefixes", "keywords", "negative_keywords")
@@ -742,12 +743,13 @@ def _check_value_ladder(profile: dict, v: Any) -> list[str]:
 def _check_watch(w: Any) -> list[str]:
     """The SAM amendment watcher block (Gap 2)."""
     if not isinstance(w, dict):
-        return ["'watch' must be a mapping (enabled, track_labels, alert_labels, grace_days, max_notices)"]
+        return ["'watch' must be a mapping (enabled, track_labels, alert_labels, sync_labels, "
+                "sync_interval_hours, grace_days, max_notices)"]
     errors = [f"watch: unknown key '{k}' (known: {', '.join(sorted(WATCH_KEYS))})"
               for k in w if k not in WATCH_KEYS]
     if "enabled" in w and not isinstance(w["enabled"], bool):
         errors.append("watch.enabled must be true or false")
-    for key in ("track_labels", "alert_labels"):
+    for key in ("track_labels", "alert_labels", "sync_labels"):
         v = w.get(key)
         if v is None:
             continue
@@ -761,6 +763,9 @@ def _check_watch(w: Any) -> list[str]:
         v = w.get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < lo):
             errors.append(f"watch.{key} must be a whole number >= {lo}")
+    v = w.get("sync_interval_hours")
+    if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0):
+        errors.append("watch.sync_interval_hours must be a number of hours >= 0 (0 = every scan)")
     return errors
 
 

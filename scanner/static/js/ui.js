@@ -93,7 +93,7 @@ export const TRACKS = {
 export const trackName = (t) => TRACKS[t] || (t ? t.replace(/_/g, " ") : "—");
 export const LABELS = {
   interested: "Interested", research: "Research", bid: "Bid", won: "Won", lost: "Lost", no_bid: "No-bid",
-  not_interested: "Not interested", not_useful: "Not useful",
+  not_interested: "Not interested", not_useful: "Not useful", cancelled: "Cancelled",
 };
 /** Julio's own rejections. Not useful sits with the older pass labels. */
 export const REJECT_REASONS = [
@@ -152,6 +152,16 @@ export function setAsideBadge(code) {
   return html`<span class="badge">${code}</span>`;
 }
 export const labelBadge = (l) => (l ? html`<span class="badge label-${l}">${LABELS[l] || l}</span>` : "");
+/** SAM.gov cancelled the solicitation (amendment watcher). Shown even before anyone sets the Cancelled status. */
+export const samCancelledBadge = (o) => (o && o.sam_cancelled_at
+  ? html`<span class="badge sam-cancelled" title="SAM.gov cancelled this solicitation on ${fmtWhen(o.sam_cancelled_at)}. The lead is kept here for your records.">Cancelled on SAM.gov</span>`
+  : "");
+/** The latest fit note was written before SAM.gov's latest amendment. */
+export const fitStaleBadge = (why) => html`<span class="badge fit-stale" title="${why || "A new amendment was posted after this note. Ask the bot to assess it again."}">Fit note stale — amended</span>`;
+/** One bot note (annotation) written before the latest amendment. */
+export const staleNoteBadge = (n) => (n && n.stale
+  ? html`<span class="badge fit-stale" title="${n.stale_why || ""}">Stale — new amendment posted</span>`
+  : "");
 // Intake widening (Gap 1): lane, capture lead ("not a bid yet") and review flags.
 export const LANES = {
   A: "Flooring & finishes", "A*": "Construction NAICS, flooring dominant", "A+": "Construction notice, flooring title",

@@ -1,5 +1,5 @@
 import { get, post } from "../api.js";
-import { agency, due, empty, errorBox, html, LABELS, mount, skeleton, toast } from "../ui.js";
+import { agency, due, empty, errorBox, html, LABELS, mount, samCancelledBadge, skeleton, toast } from "../ui.js";
 
 const COLS = [
   ["interested", "Interested", "Worth pursuing. Decide bid / no-bid."],
@@ -7,12 +7,14 @@ const COLS = [
   ["won", "Won", ""],
   ["lost", "Lost", ""],
   ["no_bid", "No-bid", "Looked at it and passed."],
+  ["cancelled", "Cancelled", "The agency cancelled the solicitation on SAM.gov."],
 ];
 
 function card(o) {
   return html`<article class="kcard" draggable="true" data-id="${o.notice_id}" data-label="${o.label}">
     <a class="t" href="#/opp/${encodeURIComponent(o.notice_id)}">${o.title}</a>
     <div class="small muted" style="margin-top:3px">${agency(o)}</div>
+    ${o.sam_cancelled_at && o.label !== "cancelled" ? html`<div style="margin-top:6px">${samCancelledBadge(o)}</div>` : ""}
     <div class="row" style="margin-top:8px;justify-content:space-between">${due(o.response_deadline)}<span class="label tabular">score ${Math.round(o.score)}</span></div>
     <label class="sr-only" for="mv-${o.notice_id}">Move to</label>
     <select class="input" id="mv-${o.notice_id}" data-move="${o.notice_id}">

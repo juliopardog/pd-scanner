@@ -245,6 +245,12 @@ textarea.input { min-height: 72px; resize: vertical; }
 .badge.label-bid { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
 .badge.label-won { background: var(--chart-4); color: var(--primary-foreground); border-color: var(--chart-4); }
 .badge.label-lost, .badge.label-no_bid, .badge.label-not_interested { color: var(--muted-foreground); }
+/* Cancelled: the agency cancelled the solicitation (not Pardo's no-bid). Struck-through, muted red. */
+.badge.label-cancelled { color: oklch(80% .14 25); border-color: oklch(62% .24 25 / .45); text-decoration: line-through; text-decoration-thickness: 1px; }
+/* SAM.gov says cancelled, whatever the label: loud, so it is seen on a phone. */
+.badge.sam-cancelled { background: var(--destructive); color: var(--foreground); border-color: var(--destructive); font-weight: 600; letter-spacing: .02em; }
+/* A bot's fit note written before the latest amendment. */
+.badge.fit-stale { color: var(--amber); border-color: oklch(82.8% .189 84.429 / .5); background: var(--amber-soft); border-style: dashed; }
 .badge.bucket-interested { color: var(--primary); border-color: oklch(86% .24 152 / .4); }
 .badge.bucket-maybe { color: var(--amber); border-color: oklch(82.8% .189 84.429 / .4); }
 .badge.bucket-not_useful { color: var(--muted-foreground); }
@@ -312,6 +318,11 @@ textarea.input { min-height: 72px; resize: vertical; }
 .reasons .pts.neg { color: oklch(76% .17 25); }
 .fit { margin-top: 10px; padding: 10px 12px; border-left: 2px solid var(--accent); background: var(--muted); border-radius: 0 var(--radius) var(--radius) 0; font-size: 13px; }
 .fit .label { margin-bottom: 3px; }
+.fit.is-stale { border-left-color: var(--amber); opacity: .85; }
+.card.pick.is-sam-cancelled { border-color: oklch(62% .24 25 / .55); }
+.sam-cancel-banner { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 12px 14px; border-radius: var(--radius);
+  border: 1px solid oklch(62% .24 25 / .6); background: var(--destructive-soft); font-size: 14px; }
+.sam-cancel-banner strong { color: oklch(80% .14 25); text-transform: uppercase; letter-spacing: .04em; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
 
 /* compact list rows */
@@ -530,6 +541,7 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
 .needs-status { font: 400 22px/1 var(--font-display); letter-spacing: .04em; color: var(--primary); }
 .needs-status.s-no_bid { color: var(--danger, oklch(70% .19 25)); }
 .needs-status.s-research { color: var(--accent); }
+.needs-status.s-cancelled { color: oklch(80% .14 25); }
 .needs-actions { display: flex; gap: 10px; }
 .needs-actions .btn { flex: 1; min-height: 44px; justify-content: center; }
 

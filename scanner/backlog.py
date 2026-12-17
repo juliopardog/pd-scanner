@@ -26,7 +26,7 @@ ANALYSTS_DEFAULT = ("bidsculper", "grok-analyst")
 DEBOUNCE = timedelta(hours=2)
 DUE_WITHIN = timedelta(days=10)
 # A pass or a win is not an open lead. The first four match api.MANUAL_REJECTIONS.
-CLOSED_LABELS = ("not_interested", "no_bid", "lost", "not_useful", "won")
+CLOSED_LABELS = ("not_interested", "no_bid", "lost", "not_useful", "won", "cancelled")
 OPEN_BUCKETS = ("interested", "maybe")
 OPEN_LABELS = ("interested", "bid")
 

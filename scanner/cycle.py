@@ -77,6 +77,14 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                         step("rescore_watch", scoring.score_all(profiles))
             except Exception as e:  # never block alerts
                 step("watch", f"error: {type(e).__name__}: {e}"[:500])
+            try:   # cancellation & amendment sync: labelled open bid / research / interested, every scan
+                if watcher.sync_due(profiles):
+                    ws = watcher.run(profiles, sync=True)
+                    step("watch_sync", ws)
+                    if ws.get("rescore"):
+                        step("rescore_watch_sync", scoring.score_all(profiles))
+            except Exception as e:  # never block alerts
+                step("watch_sync", f"error: {type(e).__name__}: {e}"[:500])
         try:   # document gate (Gap 4): PASS/REVIEW/FAIL from description + attachment text
             step("gate", gate.run(profiles))
         except Exception as e:  # never block alerts

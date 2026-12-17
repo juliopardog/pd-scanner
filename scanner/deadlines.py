@@ -475,7 +475,9 @@ def due_alerts(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
                 continue
             ladder = _thresholds(cfg)
             labels = _latest_labels(conn, pid)
-            nids = [n for n, label in labels.items() if label in cfg["alert_labels"]]
+            from .db import sam_cancelled_ids
+            cancelled = sam_cancelled_ids(conn)     # cancelled on SAM.gov: no deadline left to meet
+            nids = [n for n, label in labels.items() if label in cfg["alert_labels"] and n not in cancelled]
             from .debrief import active_notice_ids
             extra = active_notice_ids(conn, pid) - set(nids)      # debrief deadlines alert whatever the label
             nids += sorted(extra)

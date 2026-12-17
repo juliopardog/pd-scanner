@@ -1,9 +1,9 @@
 // Needs Julio: every bot proposal and question waiting on him, soonest deadline
 // first. Built for the phone: one card per bid, big buttons, nothing to scroll sideways.
 import { get, patch, post } from "../api.js";
-import { due, empty, errorBox, fmtWhen, html, LABELS, mount, skeleton, toast } from "../ui.js";
+import { due, empty, errorBox, fmtWhen, html, LABELS, mount, samCancelledBadge, skeleton, toast } from "../ui.js";
 
-const STATUS = { bid: "BID", no_bid: "NO-BID", research: "RESEARCH" };
+const STATUS = { bid: "BID", no_bid: "NO-BID", research: "RESEARCH", cancelled: "CANCELLED" };
 
 function proposalBlock(p) {
   return html`<div class="needs-item" data-proposal="${p.id}">
@@ -49,7 +49,8 @@ export async function render(el, { ctx, isCurrent }) {
             <a class="title" href="#/opp/${encodeURIComponent(i.notice_id)}">${i.title}</a>
             <div class="meta">${i.solicitation_number ? html`<span class="badge">${i.solicitation_number}</span>` : ""}
               ${due(i.due)}
-              ${i.status ? html`<span class="badge">Now: ${LABELS[i.status.status] || i.status.status}</span>` : html`<span class="badge">Not decided</span>`}</div>
+              ${i.status ? html`<span class="badge">Now: ${LABELS[i.status.status] || i.status.status}</span>` : html`<span class="badge">Not decided</span>`}
+              ${samCancelledBadge(i)}</div>
             ${i.proposals.map(proposalBlock)}
             ${i.questions.map(questionBlock)}
           </article>`) : empty("Nothing waiting on you.", "When a bot proposes a status or asks you something, it shows up here.")}

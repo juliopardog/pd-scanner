@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
-    Text, UniqueConstraint, create_engine, event,
+    Text, UniqueConstraint, create_engine, event, select,
 )
 
 from .config import settings
@@ -64,9 +64,18 @@ opportunities = Table(
     Column("awardee", String(255)),
     Column("awardee_uei", String(32)),
     Column("award_number", String(64)),
-    # Keyless amendment watcher (Gap 2): OK | CHANGED | UNKNOWN (SAM history
-    # could not be read: never report "no change"). Null = not watched yet.
+    # Keyless amendment watcher (Gap 2): OK | CHANGED | CANCELLED | UNKNOWN (SAM
+    # history could not be read: never report "no change"). Null = not watched yet.
     Column("amendment_status", String(16), index=True),
+    # SAM.gov cancellation sync (watcher.py). Added later; ensure_schema adds them.
+    # The lead is never deleted or hidden: these only flag it. `sam_cancel_reason`
+    # is our own plain-English note on which SAM signal said so, never agency text.
+    Column("sam_cancelled_at", DateTime(timezone=True), nullable=True),
+    Column("sam_archived_at", DateTime(timezone=True), nullable=True),   # archived alone is not cancelled
+    Column("sam_cancel_reason", String(255), nullable=True),
+    # Last time SAM posted an amendment or a new version (ingest version bump or a
+    # material watcher change). Fit notes written before it are stale.
+    Column("amended_at", DateTime(timezone=True), nullable=True),
     Column("version", Integer, default=1),
     Column("alert_version", Integer, default=1),
     Column("first_seen_at", DateTime(timezone=True), default=utcnow),
@@ -143,7 +152,7 @@ feedback = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
     Column("profile_id", String(64), index=True),
-    Column("label", String(32)),        # interested|not_interested|bid|no_bid|won|lost
+    Column("label", String(32)),        # interested|not_interested|research|bid|no_bid|won|lost|not_useful|cancelled
     Column("note", Text),
     Column("author", String(64)),       # token name, e.g. "bidsculper" or "julio"
     # A bot that set this on Julio's say-so: author is the bot, this is "julio",
@@ -170,6 +179,9 @@ annotations = Table(
     Column("body", Text),
     Column("data", JSON, nullable=True),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+    # The notice version the note was written on (stale after an amendment).
+    # Added later; ensure_schema adds it. Older notes have NULL and use created_at.
+    Column("notice_version", Integer, nullable=True),
 )
 
 # Profile changes suggested by bots; a human reviews and edits the YAML.
@@ -537,6 +549,10 @@ notice_watch = Table(
     Column("first_checked_at", DateTime(timezone=True)),
     Column("last_checked_at", DateTime(timezone=True), index=True),
     Column("last_ok_at", DateTime(timezone=True)),
+    # When the watcher first saw SAM.gov report the notice cancelled / archived.
+    # Added later; ensure_schema adds them.
+    Column("cancelled_at", DateTime(timezone=True), nullable=True),
+    Column("archived_at", DateTime(timezone=True), nullable=True),
 )
 
 # Every check that found changes (and what was sent about it).
@@ -703,6 +719,12 @@ def as_utc(dt: datetime | None) -> datetime | None:
     if dt is None:
         return None
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def sam_cancelled_ids(conn) -> set[str]:
+    """Notices SAM.gov cancelled (watcher.py). Still listed; reminders stop."""
+    return {nid for (nid,) in conn.execute(
+        select(opportunities.c.notice_id).where(opportunities.c.sam_cancelled_at.isnot(None)))}
 
 
 # ------------------------------------------------ shared bid record (bots) ---
@@ -1172,6 +1194,21 @@ def ensure_schema() -> None:
                 c["name"] for c in inspect(conn).get_columns("submitted_bids")}:
             conn.execute(text("ALTER TABLE submitted_bids ADD COLUMN before_bot " +
                               ("JSONB" if conn.dialect.name == "postgresql" else "JSON")))
+        # SAM.gov cancellation & amendment sync, fit-note staleness (additive, nullable).
+        sync_cols = {
+            "opportunities": (("sam_cancelled_at", ts), ("sam_archived_at", ts),
+                              ("sam_cancel_reason", "VARCHAR(255)"), ("amended_at", ts)),
+            "notice_watch": (("cancelled_at", ts), ("archived_at", ts)),
+            "annotations": (("notice_version", "INTEGER"),),
+        }
+        tables = set(inspect(conn).get_table_names())
+        for table, extra in sync_cols.items():
+            if table not in tables:
+                continue
+            have = {c["name"] for c in inspect(conn).get_columns(table)}
+            for name, ddl in extra:
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
         if "notification_failures" in inspect(conn).get_table_names() and "alert_version" not in {
                 c["name"] for c in inspect(conn).get_columns("notification_failures")}:
             conn.execute(text("ALTER TABLE notification_failures ADD COLUMN alert_version INTEGER"))
