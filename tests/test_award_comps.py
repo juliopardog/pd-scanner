@@ -159,7 +159,8 @@ def test_list_has_comps_with_one_batched_query_and_states():
     batched = [q for q in seen if "notice_id IN" in q]
     per_notice = [q for q in seen if "notice_id IN" not in q]
     assert len(batched) == 1, seen
-    assert all("award_lookups.result" in q and "notice_id = ?" in q for q in per_notice), per_notice
+    # (Postgres writes the placeholder as %(notice_id_1)s, SQLite as ?.)
+    assert all("award_lookups.result" in q and " IN " not in q for q in per_notice), per_notice
     body = r.json()
     by = {i["notice_id"]: i["comps"] for i in body["items"]}
     assert set(by) == {"a1", "a2", "a3"}
