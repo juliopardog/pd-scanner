@@ -613,7 +613,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         ${linecardCard(d.linecard, o.notice_id)}
 
-        ${awardsCard(d.awards, o.notice_id, d.award_intel)}
+        ${awardsCard(d.awards, o.notice_id, d.award_intel, d.comps)}
 
         ${gateCard(d.gate)}
 

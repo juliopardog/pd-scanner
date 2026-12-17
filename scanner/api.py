@@ -944,6 +944,15 @@ def list_opportunities(
         rows = conn.execute(select(*cols).select_from(joined).where(and_(*conds))
                             .order_by(*order).limit(limit).offset(offset)).all()
     items = [apply_opportunity(_row(r)) for r in rows]
+    # Pricing comps (USAspending, stored): batched for the whole page, read-only.
+    from . import awards
+    def _comps_page():
+        with engine.connect() as c:
+            return awards.comps_for(c, items, awards.COMPS_LIST)
+    comps = _safe_comps(_comps_page)
+    for i in items:
+        i["comps"] = comps.get(i["notice_id"]) if comps is not None else awards.comps_state(
+            "error", error="comps unavailable")
     lc_map = linecard.for_notices([it["notice_id"] for it in items])
     for it in items:
         it["linecard"] = lc_map.get(it["notice_id"])
