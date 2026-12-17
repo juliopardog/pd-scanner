@@ -928,16 +928,9 @@ def list_opportunities(
         total = conn.execute(select(func.count()).select_from(joined).where(and_(*conds))).scalar()
         rows = conn.execute(select(*cols).select_from(joined).where(and_(*conds))
                             .order_by(*order).limit(limit).offset(offset)).all()
-        items = [apply_opportunity(_row(r)) for r in rows]
-        # Pricing comps (USAspending, stored): batched for the whole page, read-only.
-        from . import awards
-        comps = _safe_comps(lambda: awards.comps_for(conn, items, awards.COMPS_LIST))
-        for i in items:
-            i["comps"] = comps.get(i["notice_id"]) if comps is not None else awards.comps_state(
-                "error", error="comps unavailable")
     from .untrusted import label
     return label({"profile": pid, "total": total, "limit": limit, "offset": offset,
-                  "items": _fit_stale(items)},
+                  "items": _fit_stale([apply_opportunity(_row(r)) for r in rows])},
                  ("items[].title", "items[].description", "items[].solicitation_number", "items[].department",
                   "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
                   "items[].jev_line", "items[].comps"))

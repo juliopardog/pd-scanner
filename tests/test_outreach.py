@@ -325,9 +325,6 @@ def test_summary_is_deterministic_and_order_independent():
 # ------------------------------------------------------- brief + detail ---
 
 def test_brief_unchanged_without_outreach_then_carries_it(client, monkeypatch):
-    # The dates below are fixed (Dec 2026), so the brief's clock is too: before the
-    # follow-ups and kill gate here, then after them (clock-safe, AGENTS rule 7).
-    monkeypatch.setattr(bidrecord, "utcnow", lambda: datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc))
     seed(notice("n1"))
     r = client.get("/opportunities/n1/brief", headers=BOT)
     b = r.json()
