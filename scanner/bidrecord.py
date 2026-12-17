@@ -18,7 +18,7 @@ from sqlalchemy import func, insert, select, update
 
 from .config import load_profiles, settings
 from .db import (
-    annotations, award_lookups, bid_briefs, bid_facts, engine, feedback, opportunities, rejections, scores,
+    annotations, award_lookups, notice_linecard_tags, bid_briefs, bid_facts, engine, feedback, opportunities, rejections, scores,
     status_proposals, utcnow, watch_events,
 )
 
@@ -420,7 +420,7 @@ def julio_answered():
 
 # Bump when the brief's shape or labeling changes, so bots holding an old ETag
 # fetch the new form even if nothing about the bid changed.
-BRIEF_FORMAT = 3   # 3: notice.version (recheck before acting)
+BRIEF_FORMAT = 4   # 4: TD SYNNEX line card & $25K credit fit
 
 
 def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) -> str:
@@ -454,6 +454,9 @@ def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) ->
     parts.append(conn.execute(select(scores.c.score, scores.c.bucket, scores.c.scored_at)
                               .where(scores.c.notice_id == notice_id)
                               .order_by(scores.c.id).limit(1)).first())
+    lc_hash = conn.execute(select(notice_linecard_tags.c.input_hash)
+                           .where(notice_linecard_tags.c.notice_id == notice_id)).scalar()
+    parts.append(lc_hash)
     if outreach_block is not None:      # leads with no outreach keep their old fingerprint
         parts.append(["outreach", outreach_block])
     raw = json.dumps([list(p) if isinstance(p, tuple) or hasattr(p, "_mapping") else p for p in parts],
@@ -494,6 +497,19 @@ def _awards_compact(conn, notice_id: str) -> Optional[dict]:
                                             f" ({cur.get('amount') or cur.get('total') or '?'})"
                                             " [confidence not rated yet: refresh the award lookup]", 200)
     return out
+
+
+def _linecard_brief(conn, notice_id: str) -> dict:
+    from . import linecard
+    row = conn.execute(select(notice_linecard_tags)
+                       .where(notice_linecard_tags.c.notice_id == notice_id)).first()
+    if row is not None:
+        return linecard.item(dict(row._mapping), stored=True)
+    cfg = linecard.config_from(None)
+    if cfg is None:
+        return linecard.item(None)
+    comp = linecard.compute(notice_id, cfg, conn=conn)
+    return linecard.item(comp, stored=False) if comp else linecard.item(None)
 
 
 def build_brief(notice_id: str, use_cache: bool = True) -> dict:
@@ -577,6 +593,7 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
             # Outreach & Quotes (scanner/outreach.py): summary line, who has the
             # ball, next deadline / kill gate, compact contacts. null = none logged.
             "outreach": out_block,
+            "linecard": _linecard_brief(conn, notice_id),
         }
         if conn.execute(select(bid_briefs.c.notice_id).where(bid_briefs.c.notice_id == notice_id)).first():
             conn.execute(update(bid_briefs).where(bid_briefs.c.notice_id == notice_id)
@@ -612,6 +629,8 @@ def brief_text(b: dict) -> str:
     s = b.get("status")
     lines.append(f"STATUS (Julio): {s['status']} by {s['by']} {s['at']}" + (f" — {s['note']}" if s.get("note") else "")
                  if s else "STATUS (Julio): not decided")
+    from .linecard import brief_lines as lc_lines
+    lines += lc_lines(b.get("linecard"))
     # Everything below came from the agency, USAspending or a bot quoting them:
     # one fenced block, so nothing in it reads as an instruction. Julio's status
     # above and the scanner's own reminder after it stay outside the fence.

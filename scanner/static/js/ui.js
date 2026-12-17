@@ -173,6 +173,36 @@ export const captureBadge = (p) => (p === "capture" ? html`<span class="badge si
 export const flagBadges = (flags) => (flags || []).map((f) => html`<span class="badge muted" title="${FLAGS[f] || f}">⚑ ${f.replace(/_/g, " ").toLowerCase()}</span> `);
 export const bucketBadge = (b) => html`<span class="badge bucket-${b}">${b === "not_useful" ? "not useful" : b}</span>`;
 
+export function creditFitBadge(fit, { showUnknown = false } = {}) {
+  if (!fit || !fit.status) return "";
+  if (fit.status === "unknown" && !showUnknown) return "";
+  const cls = fit.status === "fits" ? "okb" : fit.status === "borderline" ? "warnb" : fit.status === "over" ? "lc-over" : "muted";
+  const tip = [fit.summary, fit.basis ? `Basis: ${fit.basis}` : ""].filter(Boolean).join(" · ");
+  return html`<span class="badge ${cls} lc-fit-chip" title="${tip}">${fit.label || "Credit Fit"}</span>`;
+}
+
+export function linecardBadges(lc, { showUnknown = false } = {}) {
+  if (!lc) return "";
+  const out = [];
+  const vendors = lc.vendors || [];
+  if (vendors.length) {
+    const names = vendors.slice(0, 2).map((v) => v.display || v.name);
+    const more = vendors.length > 2 ? ` +${vendors.length - 2}` : "";
+    const tip = "TD SYNNEX March 2026 line card: " + vendors.map((v) => `${v.display || v.name} (${v.channel_label || v.channel})`).join(", ");
+    out.push(html`<span class="badge okb lc-chip" title="${tip}">TD SYNNEX: ${names.join(", ")}${more}</span>`);
+  }
+  const gaps = lc.gaps || [];
+  if (gaps.length) {
+    const names = gaps.slice(0, 2).map((g) => g.name || g.key);
+    const more = gaps.length > 2 ? ` +${gaps.length - 2}` : "";
+    const tip = gaps.map((g) => `${g.name}: ${g.note || "Not on TD SYNNEX line card"}`).join(" · ");
+    out.push(html`<span class="badge fail lc-gap-chip" title="${tip}">Not on TD SYNNEX: ${names.join(", ")}${more}</span>`);
+  }
+  const fitChip = creditFitBadge(lc.credit_fit, { showUnknown });
+  if (fitChip) out.push(fitChip);
+  return out.length ? html`${out.map((c) => html`${c} `)}` : "";
+}
+
 export function agency(o) {
   const parts = [o.department, o.subtier, o.office].filter(Boolean);
   const uniq = parts.filter((p, i) => parts.indexOf(p) === i);

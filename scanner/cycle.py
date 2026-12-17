@@ -14,7 +14,7 @@ from typing import Callable
 
 from sqlalchemy import insert
 
-from . import awards, deadlines, documents, gate, heartbeat, ingest, jev, notify, scoring, summaries, value, watcher
+from . import awards, deadlines, documents, gate, heartbeat, ingest, jev, notify, scoring, summaries, value, watcher, linecard
 from .config import load_profiles
 from .db import engine, runs, utcnow
 
@@ -89,6 +89,10 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
             step("value", value.run(profiles))
         except Exception as e:
             step("value", f"error: {type(e).__name__}: {e}"[:500])
+        try:   # TD SYNNEX line card & $25K credit fit (local only, never alters leads)
+            step("linecard", linecard.run(profiles))
+        except Exception as e:
+            step("linecard", f"error: {type(e).__name__}: {e}"[:500])
         try:   # deadline ladder (Gap 7): sync from SAM / watcher / gate, alert bid notices at 7d/72h/24h/4h
             step("deadlines", deadlines.run(profiles, dry_run=dry_run))
         except Exception as e:
@@ -111,6 +115,7 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                 step("awards", aw)
                 if aw.get("looked_up"):   # new award history can move the value ladder
                     step("value_after_awards", value.run(profiles))
+                    step("linecard_after_awards", linecard.run(profiles))
             except Exception as e:
                 step("awards", f"error: {type(e).__name__}: {e}"[:500])
             try:   # bid tracking part 2: did a submitted bid get awarded? (daily; SAM via the CSV, then USAspending)

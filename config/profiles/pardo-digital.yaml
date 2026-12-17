@@ -806,3 +806,14 @@ gpr:
     max_files: 3
     max_mb: 8
   keep_html_days: 45         # raw event pages kept for audit (data/gpr/html/<date>/)
+
+# ---- TD SYNNEX line card & $25K credit fit -----------------------------------
+# Derived sourcing tags only (config/td_synnex_linecard.json): never hides,
+# rejects or alters a lead. Flags OEMs on the TD SYNNEX March 2026 line card,
+# known non-line-card gaps (Zebra, Bogen), and whether the known value fits
+# the $25,000 TD SYNNEX credit line.
+linecard:
+  enabled: true
+  credit_threshold: 25000
+  max_per_cycle: 500
+  include_attachment_text: false
