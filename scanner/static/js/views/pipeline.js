@@ -1,6 +1,5 @@
 import { get, post } from "../api.js";
 import { agency, due, empty, errorBox, html, LABELS, mount, skeleton, toast } from "../ui.js";
-import { compsLine } from "./awardintel.js";
 
 const COLS = [
   ["interested", "Interested", "Worth pursuing. Decide bid / no-bid."],
@@ -14,7 +13,6 @@ function card(o) {
   return html`<article class="kcard" draggable="true" data-id="${o.notice_id}" data-label="${o.label}">
     <a class="t" href="#/opp/${encodeURIComponent(o.notice_id)}">${o.title}</a>
     <div class="small muted" style="margin-top:3px">${agency(o)}</div>
-    ${compsLine(o.comps)}
     <div class="row" style="margin-top:8px;justify-content:space-between">${due(o.response_deadline)}<span class="label tabular">score ${Math.round(o.score)}</span></div>
     <label class="sr-only" for="mv-${o.notice_id}">Move to</label>
     <select class="input" id="mv-${o.notice_id}" data-move="${o.notice_id}">

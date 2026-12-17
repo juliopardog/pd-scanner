@@ -284,7 +284,7 @@ def test_award_amount_change_is_material(monkeypatch):
         "NoticeId": ORIG, "Sol#": SOL, "Title": "Replace carpet in the NOAA building",
         "Department/Ind.Agency": "COMMERCE, DEPARTMENT OF", "PostedDate": (NOW - timedelta(days=16)).date().isoformat(),
         "Type": "Solicitation", "BaseType": "Solicitation", "SetASideCode": "SDVOSBC",
-        "SetASide": "SDVOSB", "ResponseDeadLine": (NOW + timedelta(days=30)).date().isoformat(), "NaicsCode": "238330",
+        "SetASide": "SDVOSB", "ResponseDeadLine": "2026-12-20", "NaicsCode": "238330",
         "PopCity": "Atlanta", "PopState": "GA", "Active": "Yes",
         "Description": "Remove carpet and install carpet tile.", "Award$": "",
     })
@@ -293,7 +293,7 @@ def test_award_amount_change_is_material(monkeypatch):
         "NoticeId": ORIG, "Sol#": SOL, "Title": "Replace carpet in the NOAA building",
         "Department/Ind.Agency": "COMMERCE, DEPARTMENT OF", "PostedDate": (NOW - timedelta(days=16)).date().isoformat(),
         "Type": "Solicitation", "BaseType": "Solicitation", "SetASideCode": "SDVOSBC",
-        "SetASide": "SDVOSB", "ResponseDeadLine": (NOW + timedelta(days=30)).date().isoformat(), "NaicsCode": "238330",
+        "SetASide": "SDVOSB", "ResponseDeadLine": "2026-12-20", "NaicsCode": "238330",
         "PopCity": "Atlanta", "PopState": "GA", "Active": "Yes",
         "Description": "Remove carpet and install carpet tile.", "Award$": "$250,000.00",
     })

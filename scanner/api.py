@@ -890,7 +890,8 @@ def list_opportunities(
             i["comps"] = comps.get(i["notice_id"]) if comps is not None else awards.comps_state(
                 "error", error="comps unavailable")
     from .untrusted import label
-    return label({"profile": pid, "total": total, "limit": limit, "offset": offset, "items": items},
+    return label({"profile": pid, "total": total, "limit": limit, "offset": offset,
+                  "items": [apply_opportunity(_row(r)) for r in rows]},
                  ("items[].title", "items[].description", "items[].solicitation_number", "items[].department",
                   "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
                   "items[].jev_line", "items[].comps"))
