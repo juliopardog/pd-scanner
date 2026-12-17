@@ -1,7 +1,7 @@
 import { get } from "../api.js";
 import {
-  agency, bucketBadge, captureBadge, due, empty, errorBox, html, LABELS, labelBadge, laneBadge, LANES, mount, num,
-  place, REJECT, samCancelledBadge, scoreRing, setAsideBadge, skeleton, trackName,
+  agency, bucketBadge, captureBadge, due, empty, errorBox, html, LABELS, labelBadge, laneBadge, LANES, linecardBadges,
+  mount, num, place, REJECT, samCancelledBadge, scoreRing, setAsideBadge, skeleton, trackName,
 } from "../ui.js";
 import { compsLine } from "./awardintel.js";
 
@@ -16,7 +16,7 @@ function readFilters(params) {
     q: params.q || "", bucket: (params.bucket || "interested,maybe").split(",").filter(Boolean),
     nu: params.nu === "1", passed: params.passed === "1", track: params.track || "", state: params.state || "", sa: params.sa || "",
     due: params.due || "", label: params.label || "", sort: params.sort || "score",
-    lane: params.lane || "", samc: params.samc || "",
+    lane: params.lane || "", samc: params.samc || "", lc: params.lc || "", cfit: params.cfit || "",
     view: params.tab === "rejected" ? "rejected" : (params.pursuit === "capture" ? "capture" : "bid"),
   };
 }
@@ -26,7 +26,7 @@ function toHash(f) {
   if (f.q) p.set("q", f.q);
   const b = f.bucket.join(",");
   if (b && b !== "interested,maybe") p.set("bucket", b);
-  for (const k of ["track", "state", "sa", "due", "label", "lane", "samc"]) if (f[k]) p.set(k, f[k]);
+  for (const k of ["track", "state", "sa", "due", "label", "lane", "samc", "lc", "cfit"]) if (f[k]) p.set(k, f[k]);
   if (f.view === "rejected") p.set("tab", "rejected");
   else if (f.view === "capture") p.set("pursuit", "capture");
   if (f.nu) p.set("nu", "1");
@@ -50,6 +50,9 @@ function apiParams(f, offset) {
     bucket: buckets.length ? buckets : ["interested", "maybe"], q: f.q, track: f.track, state: f.state,
     set_aside: f.sa ? SET_ASIDES[f.sa] : undefined, due_within_days: f.due, labels: f.label ? [f.label] : undefined,
     lane: f.lane ? [f.lane] : undefined, pursuit: f.view === "capture" ? "capture" : "bid",
+    linecard_match: f.lc === "match" ? true : f.lc === "none" ? false : undefined,
+    has_gap: f.lc === "gap" ? true : undefined,
+    credit_fit: f.cfit || undefined,
     sort: f.sort, limit: PAGE, offset, open_only: true,
     // hide ones you decided against, unless asked (or you filter by that label)
     exclude_labels: f.passed || f.label ? undefined : PASSED,
@@ -75,7 +78,7 @@ function row(o) {
   return html`
   <a class="orow" href="#/opp/${encodeURIComponent(o.notice_id)}">
     <div class="c-score">${scoreRing(o.score, { size: "sm", bucket: o.bucket })}</div>
-    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)} ${o.rejection_reason ? labelBadge(o.rejection_reason) : ""} ${samCancelledBadge(o)}</div>
+    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)} ${linecardBadges(o.linecard)} ${o.rejection_reason ? labelBadge(o.rejection_reason) : ""} ${samCancelledBadge(o)}</div>
       ${o.rejection_note ? html`<div class="s">${o.rejection_note}</div>` : ""}
       ${compsLine(o.comps, "s")}
       ${o.bucket === "not_useful" ? html`<div class="reject">rejected: ${REJECT[o.rejected_by] || o.rejected_by || "score below 35"}</div>` : ""}</div>
@@ -116,6 +119,8 @@ export async function render(el, { params, ctx, isCurrent }) {
         ${sel("due", "Due within", f.due, [["", "Any time"], ["7", "7 days"], ["14", "14 days"], ["30", "30 days"]])}
         ${sel("label", "Your label", f.label, [["", "Any"], ...Object.entries(LABELS)])}
         ${sel("samc", "SAM.gov status", f.samc, [["", "Any"], ["1", "Cancelled on SAM.gov"], ["0", "Not cancelled"]])}
+        ${sel("lc", "TD SYNNEX", f.lc, [["", "Any"], ["match", "On TD SYNNEX line card"], ["gap", "Not on TD SYNNEX (gap)"], ["none", "No line-card match"]])}
+        ${sel("cfit", "$25K credit fit", f.cfit, [["", "Any"], ["fits", "$25K Credit Fit"], ["borderline", "Near $25K Credit Limit"], ["over", "Over $25K Credit"], ["unknown", "Credit Fit Unknown"]])}
         ${sel("sort", "Sort by", f.sort, [["score", "Best score"], ["deadline", "Deadline"], ["posted", "Newest posted"], ["updated", "Recently changed"], ["jev", "Jev fit"]])}
       </div>
       <div class="filters-2">

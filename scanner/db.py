@@ -697,6 +697,23 @@ deadline_alerts = Table(
 )
 
 
+# TD SYNNEX line card tags and the $25K credit fit (scanner/linecard.py): one row
+# per notice, recomputed when the notice text, its attachments' names, its value
+# estimate or its award amount change (input_hash). A derived label only: it
+# never changes a lead's status, score, bucket or labels.
+notice_linecard_tags = Table(
+    "notice_linecard_tags", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("linecard_match", Boolean, nullable=False, default=False, index=True),
+    Column("has_gap", Boolean, nullable=False, default=False, index=True),
+    Column("matched_vendors", JSON),                # [{name, display, channel, matched_as, sources}, ...]
+    Column("non_linecard_gaps", JSON),              # [{key, name, note, matched_as, sources}, ...]
+    Column("credit_fit_status", String(16), index=True),   # fits | borderline | over | unknown
+    Column("credit_fit", JSON),                     # threshold, label, value_low/high, basis, confidence, display
+    Column("input_hash", String(64)),
+    Column("computed_at", DateTime(timezone=True)),
+)
+
 def as_utc(dt: datetime | None) -> datetime | None:
     """SQLite hands datetimes back without tzinfo; everything stored is UTC."""
     if dt is None:
@@ -1144,8 +1161,8 @@ def ensure_schema() -> None:
         for t in (outreach_contacts, outreach_messages, outreach_gates):
             if t.name not in have:
                 t.create(conn)
-        # Award intelligence caches (USAspending): new tables only.
-        for t in (award_details, usaspending_cache):
+        # Award intelligence caches (USAspending) and line card tags: new tables only.
+        for t in (award_details, usaspending_cache, notice_linecard_tags):
             if t.name not in have:
                 t.create(conn)
         # Alert dedupe / per-channel retries (additive, nullable; nothing is rewritten).

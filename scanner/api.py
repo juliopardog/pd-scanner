@@ -37,7 +37,7 @@ from .bidcall import apply_annotation, apply_opportunity
 from . import samcalls
 from .config import load_profiles, settings
 from .db import (
-    annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_aliases,
+    annotations, as_utc, document_checks, engine, feedback, init_db, jev_assessments, notice_linecard_tags, notice_aliases,
     notice_documents, notification_failures, notifications,
     opportunities, opportunity_versions, proposal_reviews, proposals, runs, score_history,
     rejections, scores, user_visits, utcnow, notice_watch, watch_events,
@@ -835,6 +835,9 @@ def list_opportunities(
     rejected: bool = Query(default=False, description="Julio's manual rejections only (every one, including closed)"),
     mine: bool = Query(default=False, description="labels mean the signed-in person's own answers; bot labels are ignored"),
     unanswered: bool = Query(default=False, description="only notices with no label yet (with mine: none of his own)"),
+    linecard_match: Optional[bool] = Query(default=None, description="only notices matching (or not matching) the TD SYNNEX line card"),
+    has_gap: Optional[bool] = Query(default=None, description="only notices flagging a known non-line-card OEM gap (e.g. Zebra, Bogen)"),
+    credit_fit: Optional[Literal["fits", "borderline", "over", "unknown"]] = Query(default=None, description="$25K TD SYNNEX credit fit status"),
     limit: int = Query(default=50, le=500),
     offset: int = 0,
     sam_cancelled: Optional[bool] = Query(
@@ -924,13 +927,29 @@ def list_opportunities(
         "updated": [opportunities.c.updated_at.desc(), scores.c.score.desc()],
         "jev": [jev_assessments.c.fit.is_(None), jev_assessments.c.fit.desc(), scores.c.score.desc()],
     }[sort]
+    from . import linecard
+    if linecard_match is not None or has_gap is not None or credit_fit is not None:
+        with engine.connect() as conn:
+            cand_ids = list(conn.execute(select(scores.c.notice_id).select_from(joined).where(and_(*conds))).scalars())
+        linecard.ensure_tagged(cand_ids)
+        joined = joined.outerjoin(notice_linecard_tags, notice_linecard_tags.c.notice_id == scores.c.notice_id)
+        if linecard_match is not None:
+            conds.append(notice_linecard_tags.c.linecard_match.is_(linecard_match))
+        if has_gap is not None:
+            conds.append(notice_linecard_tags.c.has_gap.is_(has_gap))
+        if credit_fit is not None:
+            conds.append(notice_linecard_tags.c.credit_fit_status == credit_fit)
     with engine.connect() as conn:
         total = conn.execute(select(func.count()).select_from(joined).where(and_(*conds))).scalar()
         rows = conn.execute(select(*cols).select_from(joined).where(and_(*conds))
                             .order_by(*order).limit(limit).offset(offset)).all()
+    items = [apply_opportunity(_row(r)) for r in rows]
+    lc_map = linecard.for_notices([it["notice_id"] for it in items])
+    for it in items:
+        it["linecard"] = lc_map.get(it["notice_id"])
     from .untrusted import label
     return label({"profile": pid, "total": total, "limit": limit, "offset": offset,
-                  "items": _fit_stale([apply_opportunity(_row(r)) for r in rows])},
+                  "items": _fit_stale(items)},
                  ("items[].title", "items[].description", "items[].solicitation_number", "items[].department",
                   "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
                   "items[].jev_line", "items[].comps"))
@@ -973,7 +992,7 @@ def command_center(profile: Optional[str] = None,
         who=who.name, profile=pid, bucket=ALL_BUCKETS, track=None, lane=None, pursuit=None, state=None,
         min_score=0, q=None, updated_since=None, open_only=True, include_description=False, set_aside=None,
         due_within_days=None, sort="deadline", labels=["bid"], exclude_labels=None, also_labels=None,
-        rejected=False, mine=True, unanswered=False, limit=bids_limit, offset=0, sam_cancelled=None)
+        rejected=False, mine=True, unanswered=False, linecard_match=None, has_gap=None, credit_fit=None, limit=bids_limit, offset=0, sam_cancelled=None)
     return {
         "profile": pid,
         "generated_at": utcnow().isoformat(),
@@ -1043,6 +1062,7 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "watch": _watch_item(notice_id),
             "gate": _gate_item(notice_id),
             "value": _value_item(notice_id),
+            "linecard": _linecard_item(notice_id),
             "deadlines": _deadlines_item(notice_id),
             **_outreach_items(notice_id)}, OPPORTUNITY_UNTRUSTED_FIELDS)
 
@@ -1082,6 +1102,15 @@ def _value_item(notice_id: str) -> Optional[dict]:
     try:
         from . import value
         return value.current(notice_id)
+    except Exception:
+        return None
+
+
+def _linecard_item(notice_id: str) -> Optional[dict]:
+    """TD SYNNEX line card tags and $25K credit fit, computed on first view if missing."""
+    try:
+        from . import linecard
+        return linecard.for_notice(notice_id, fresh=True)
     except Exception:
         return None
 
@@ -1351,6 +1380,39 @@ def get_value(notice_id: str, who: str = Depends(caller)) -> dict:
     `history` shown as "history, not an estimate". Never a made-up number."""
     notice_id = _require_notice(notice_id)
     return {"notice_id": notice_id, "item": _value_item(notice_id)}
+
+
+@app.get("/linecard")
+def get_linecard_info(who: str = Depends(caller)) -> dict:
+    """TD SYNNEX line card metadata, known non-line-card gaps, and tagging counts."""
+    from . import linecard
+    return {**linecard.info(), "stats": linecard.stats()}
+
+
+@app.get("/opportunities/{notice_id}/linecard")
+def get_opportunity_linecard(notice_id: str, who: str = Depends(caller)) -> dict:
+    """TD SYNNEX line card vendor matches, non-line-card gaps, and $25K credit fit."""
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": _linecard_item(notice_id)}
+
+
+@app.post("/opportunities/{notice_id}/linecard/refresh")
+def refresh_opportunity_linecard(notice_id: str, who: str = Depends(caller)) -> dict:
+    """Recompute TD SYNNEX line card tags and $25K credit fit for one notice."""
+    from . import linecard
+    notice_id = _require_notice(notice_id)
+    return {"notice_id": notice_id, "item": linecard.refresh(notice_id, force=True)}
+
+
+@app.post("/linecard/backfill")
+def backfill_linecard(
+    force: bool = False,
+    limit: int = Query(default=0, ge=0, le=5000),
+    who: str = Depends(caller),
+) -> dict:
+    """Backfill or recompute TD SYNNEX line card tags and $25K credit fit (local only)."""
+    from . import linecard
+    return linecard.run(load_profiles(), force=force, limit=limit)
 
 
 def _summary(notice_id: str) -> dict:
