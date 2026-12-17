@@ -129,6 +129,54 @@ def amended_at(conn, notice_ids: Iterable[str]) -> dict[str, datetime]:
     return out
 
 
+# ------------------------------------------------------- bot notes (fit) ---
+# A bot's note (annotations: fit assessment, summary, risk...) is stale once SAM
+# posts a new amendment or version after it was written, or the watcher sees the
+# files, deadline, set-aside, title or text change. A newer note is fresh again;
+# the older ones stay stale (nothing is deleted).
+FIT_STALE_DIFFS = AMENDMENT_DIFFS + ("deadline_changed", "set_aside_changed", "title_changed",
+                                     "description_changed")
+NOTE_STALE_WHY = "Stale: new amendment posted after this note"
+
+
+def notes_amended_at(conn, notice_ids: Iterable[str]) -> dict[str, datetime]:
+    """{notice_id: last amendment time} from `opportunities.amended_at`, and from the
+    watcher's change log for changes logged before that column existed."""
+    ids = list(set(notice_ids))
+    if not ids:
+        return {}
+    out: dict[str, datetime] = {}
+    for nid, at in conn.execute(select(opportunities.c.notice_id, opportunities.c.amended_at)
+                                .where(opportunities.c.notice_id.in_(ids),
+                                       opportunities.c.amended_at.isnot(None))).all():
+        out[nid] = _aware(at)
+    for nid, diffs, at in conn.execute(select(watch_events.c.notice_id, watch_events.c.diffs,
+                                              watch_events.c.created_at)
+                                       .where(watch_events.c.notice_id.in_(ids))).all():
+        if at is None or not any(isinstance(d, dict) and d.get("kind") in FIT_STALE_DIFFS for d in (diffs or [])):
+            continue
+        at = _aware(at)
+        if nid not in out or at > out[nid]:
+            out[nid] = at
+    return out
+
+
+def note_freshness(notice_version: Optional[int], created_at, current_version: Optional[int],
+                   amended_at=None) -> dict:
+    """{"stale", "stale_why", "stale_since"} for one bot note. Notes from before
+    `annotations.notice_version` existed (NULL) are judged by their time alone."""
+    since = _aware(amended_at)
+    if notice_version is not None and current_version is not None and int(notice_version) < int(current_version):
+        return {"stale": True,
+                "stale_why": f"{NOTE_STALE_WHY} (written on notice version {notice_version}, "
+                             f"now version {current_version})",
+                "stale_since": since.isoformat() if since else None}
+    at = _aware(created_at)
+    if at is not None and since is not None and at < since:
+        return {"stale": True, "stale_why": NOTE_STALE_WHY, "stale_since": since.isoformat()}
+    return {"stale": False, "stale_why": None, "stale_since": None}
+
+
 def annotate(facts: list[dict], versions: dict[str, Optional[int]], now: Optional[datetime] = None,
              amended: Optional[dict] = None) -> list[dict]:
     """Add `stale` and `stale_why` to fact dicts (as from bidrecord.fact_row)."""

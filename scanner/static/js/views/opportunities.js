@@ -1,7 +1,7 @@
 import { get } from "../api.js";
 import {
   agency, bucketBadge, captureBadge, due, empty, errorBox, html, LABELS, labelBadge, laneBadge, LANES, mount, num,
-  place, REJECT, scoreRing, setAsideBadge, skeleton, trackName,
+  place, REJECT, samCancelledBadge, scoreRing, setAsideBadge, skeleton, trackName,
 } from "../ui.js";
 import { compsLine } from "./awardintel.js";
 
@@ -9,14 +9,14 @@ const SET_ASIDES = { sdvosb: ["SDVOSBC", "SDVOSBS"], va: ["VSA", "VSS"], sb: ["S
 const PAGE = 50;
 const RESEARCH_TAB = "Market Research - Review Later";
 const REJECTED_TAB = "Rejected Notices";
-const PASSED = ["no_bid", "not_interested", "lost", "not_useful"];
+const PASSED = ["no_bid", "not_interested", "lost", "not_useful", "cancelled"];
 
 function readFilters(params) {
   return {
     q: params.q || "", bucket: (params.bucket || "interested,maybe").split(",").filter(Boolean),
     nu: params.nu === "1", passed: params.passed === "1", track: params.track || "", state: params.state || "", sa: params.sa || "",
     due: params.due || "", label: params.label || "", sort: params.sort || "score",
-    lane: params.lane || "",
+    lane: params.lane || "", samc: params.samc || "",
     view: params.tab === "rejected" ? "rejected" : (params.pursuit === "capture" ? "capture" : "bid"),
   };
 }
@@ -26,7 +26,7 @@ function toHash(f) {
   if (f.q) p.set("q", f.q);
   const b = f.bucket.join(",");
   if (b && b !== "interested,maybe") p.set("bucket", b);
-  for (const k of ["track", "state", "sa", "due", "label", "lane"]) if (f[k]) p.set(k, f[k]);
+  for (const k of ["track", "state", "sa", "due", "label", "lane", "samc"]) if (f[k]) p.set(k, f[k]);
   if (f.view === "rejected") p.set("tab", "rejected");
   else if (f.view === "capture") p.set("pursuit", "capture");
   if (f.nu) p.set("nu", "1");
@@ -43,6 +43,7 @@ function apiParams(f, offset) {
     return {
       rejected: true, q: f.q, track: f.track, state: f.state,
       set_aside: f.sa ? SET_ASIDES[f.sa] : undefined, sort: f.sort, limit: PAGE, offset,
+      sam_cancelled: f.samc ? f.samc === "1" : undefined,
     };
   }
   return {
@@ -52,6 +53,7 @@ function apiParams(f, offset) {
     sort: f.sort, limit: PAGE, offset, open_only: true,
     // hide ones you decided against, unless asked (or you filter by that label)
     exclude_labels: f.passed || f.label ? undefined : PASSED,
+    sam_cancelled: f.samc ? f.samc === "1" : undefined,
   };
 }
 
@@ -73,7 +75,7 @@ function row(o) {
   return html`
   <a class="orow" href="#/opp/${encodeURIComponent(o.notice_id)}">
     <div class="c-score">${scoreRing(o.score, { size: "sm", bucket: o.bucket })}</div>
-    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)} ${o.rejection_reason ? labelBadge(o.rejection_reason) : ""}</div>
+    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)} ${o.rejection_reason ? labelBadge(o.rejection_reason) : ""} ${samCancelledBadge(o)}</div>
       ${o.rejection_note ? html`<div class="s">${o.rejection_note}</div>` : ""}
       ${compsLine(o.comps, "s")}
       ${o.bucket === "not_useful" ? html`<div class="reject">rejected: ${REJECT[o.rejected_by] || o.rejected_by || "score below 35"}</div>` : ""}</div>
@@ -113,6 +115,7 @@ export async function render(el, { params, ctx, isCurrent }) {
         ${sel("sa", "Set-aside", f.sa, [["", "Any set-aside"], ["sdvosb", "SDVOSB"], ["va", "VA veteran"], ["sb", "Small business"]])}
         ${sel("due", "Due within", f.due, [["", "Any time"], ["7", "7 days"], ["14", "14 days"], ["30", "30 days"]])}
         ${sel("label", "Your label", f.label, [["", "Any"], ...Object.entries(LABELS)])}
+        ${sel("samc", "SAM.gov status", f.samc, [["", "Any"], ["1", "Cancelled on SAM.gov"], ["0", "Not cancelled"]])}
         ${sel("sort", "Sort by", f.sort, [["score", "Best score"], ["deadline", "Deadline"], ["posted", "Newest posted"], ["updated", "Recently changed"], ["jev", "Jev fit"]])}
       </div>
       <div class="filters-2">
@@ -121,7 +124,7 @@ export async function render(el, { params, ctx, isCurrent }) {
           <button type="button" class="chip" data-bucket="maybe" aria-pressed="${f.bucket.includes("maybe")}">Maybe · 35–49</button>
         </div>
         <label class="switch"><input type="checkbox" name="nu" ${f.nu ? "checked" : ""}> Include not useful (shows why each was rejected)</label>
-        <label class="switch"><input type="checkbox" name="passed" ${f.passed ? "checked" : ""}> Show ones I passed on (No-bid, Not interested, Lost, Not useful)</label>
+        <label class="switch"><input type="checkbox" name="passed" ${f.passed ? "checked" : ""}> Show ones I passed on (No-bid, Not interested, Lost, Not useful, Cancelled)</label>
       </div>
     </form>
     <div class="card flush otable" id="table">

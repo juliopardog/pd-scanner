@@ -385,7 +385,7 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
             alert = (prev.get("alert_version") or prev.get("version") or 1) + (1 if material else 0)
             values = _assignable(row)
             values.update(version=version, alert_version=alert, updated_at=now,
-                          sam_notice_id=row["sam_notice_id"])
+                          sam_notice_id=row["sam_notice_id"], amended_at=now)   # fit notes before this are stale
             conn.execute(update(opportunities).where(opportunities.c.notice_id == canonical_id).values(**values))
             if not same_notice:
                 remember_alias(conn, row["notice_id"], canonical_id)

@@ -7,7 +7,9 @@ Two rules live here so every reader of "the latest label" agrees:
   SCANNER_BOT_HOLD_HOURS (default 24). While held it does not count as Julio's
   answer, so the notice stays where it was and shows under "Bot decided" on
   the Brief. After the hold it counts, unless he undid it. Julio's own labels
-  and a bot's other labels (bid, interested, research, won) count at once.
+  and a bot's other labels (bid, interested, research, won, cancelled) count at
+  once. "cancelled" (the agency cancelled the solicitation) is a fact, not
+  Pardo's choice: it is never held and never recorded as a rejection.
 """
 from __future__ import annotations
 

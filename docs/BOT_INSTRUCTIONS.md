@@ -95,12 +95,19 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
 - Note on a notice: `POST /opportunities/{notice_id}/annotations`
   `{"kind": "fit_assessment", "fit_score": 0-100, "body": "...", "data": {...}}`
   kinds: `summary`, `fit_assessment`, `risk`, `action_items`, `other`.
+  The reply has the note's `id` and the `notice_version` it was written on. Each note read
+  back carries `stale` / `stale_why` / `stale_since`: a note written before SAM's latest
+  amendment is stale; post a new one and it is fresh (older ones stay stale). Lists,
+  the detail and the brief also carry `fit_stale` / `fit_stale_why` for the latest fit
+  assessment.
 - **Move a bid (set its status):** `POST /opportunities/{notice_id}/feedback`
   `{"label": "bid", "note": "why"}`. Only bots whose lane needs it may (see the four bots
   below); the rest get `403` and propose. No code or approval needed; it counts
   as Julio's answer and moves the card in his Brief. Optional `"julio_said": "<his words>"`
   when he told you to. Unsure? Propose instead: `POST /opportunities/{notice_id}/status-proposals`
-  `{"status": "bid|no_bid|research", "reason": "..."}`.
+  `{"status": "bid|no_bid|research|cancelled", "reason": "..."}`.
+  A notice the agency cancelled is `cancelled`, never `no_bid`. The brief's
+  `sam_cancelled: true` (and the `notice.cancelled` event) says SAM.gov cancelled it.
   Before a no-bid on resell/supply or IT work, check award history (not enforced).
 - **Outreach & Quotes** (one row per company or person we contacted about a bid, with
   every email under it): `POST /opportunities/{notice_id}/outreach`

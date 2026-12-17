@@ -343,6 +343,7 @@ def test_brief_unchanged_without_outreach_then_carries_it(client, monkeypatch):
     client.post(f"/opportunities/n1/outreach/{d['id']}/messages", headers=BOT,
                 json={"direction": "outbound", "summary": "Asked Dell for 3 seats.", "outlook_thread_id": "T-1",
                       "sent_at": "2026-12-09T15:00:00Z"})
+    monkeypatch.setattr(bidrecord, "utcnow", lambda: datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc))
     client.put("/opportunities/n1/outreach/gate", headers=OWNER,
                json={"kill_gate_at": "2026-12-15T15:00:00-05:00", "note": "No-bid unless Dell onboards"})
     r2 = client.get("/opportunities/n1/brief", headers={**BOT, "If-None-Match": etag})

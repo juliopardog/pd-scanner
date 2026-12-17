@@ -30,7 +30,7 @@ jobs:
   test-postgres:
     name: Tests (Postgres 16, as in production)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     services:
       postgres:
         image: postgres:16-alpine

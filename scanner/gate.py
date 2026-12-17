@@ -675,14 +675,18 @@ def upcoming_site_visits(profiles: dict[str, dict], today: Optional[date] = None
                                    document_gates.c.site_visit, document_gates.c.site_visit_status)
                             .where(document_gates.c.site_visit_status.in_(
                                 ["mandatory", "optional", "CONFLICT", "multiple", "mentioned"]))).all()
+        from .db import sam_cancelled_ids
+        cancelled = sam_cancelled_ids(conn)
         for r in rows:
             profile = profiles.get(r.profile_id)
             acfg = _alert_cfg(profile) if profile else None
             if acfg is None:
                 continue
             labels = _latest_labels(conn, r.profile_id)
-            if labels.get(r.notice_id) in ("not_interested", "no_bid", "won", "lost"):
+            if labels.get(r.notice_id) in ("not_interested", "no_bid", "won", "lost", "cancelled"):
                 continue
+            if r.notice_id in cancelled:
+                continue          # cancelled on SAM.gov: no site visit to go to
             sv = r.site_visit or {}
             end = business_days.window_end(today, acfg["business_days"])
             in_win = [d for d in sv.get("dates") or [] if today <= date.fromisoformat(d) <= end]

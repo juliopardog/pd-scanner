@@ -37,8 +37,9 @@ FACT_KINDS = (
     "other",
 )
 SUMMARY_MAX = 600
-STATUSES = ("bid", "no_bid", "research")
-# Julio's labels. "research" = keep looking before deciding.
+STATUSES = ("bid", "no_bid", "research", "cancelled")
+# Julio's labels. "research" = keep looking before deciding. "cancelled" = the
+# agency cancelled the solicitation: not a no-bid, never held, not a rejection.
 from .botmoves import REJECTION_LABELS  # noqa: E402  (one list: holds and rejections agree)
 AWARD_EVIDENCE_KINDS = ("award_history", "awards_check")
 # Resell/supply and IT work: small companies often win these, so a no-bid on a
@@ -420,7 +421,7 @@ def julio_answered():
 
 # Bump when the brief's shape or labeling changes, so bots holding an old ETag
 # fetch the new form even if nothing about the bid changed.
-BRIEF_FORMAT = 3   # 3: notice.version (recheck before acting)
+BRIEF_FORMAT = 4   # 3: notice.version (recheck before acting); 4: sam_cancelled, bot_assessment.stale
 
 
 def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) -> str:
@@ -428,7 +429,8 @@ def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) ->
     # The watcher logging an attachment change can turn notice facts stale.
     parts.append(conn.execute(select(func.max(watch_events.c.id))
                               .where(watch_events.c.notice_id == notice_id)).scalar())
-    o = conn.execute(select(opportunities.c.version, opportunities.c.updated_at, opportunities.c.response_deadline)
+    o = conn.execute(select(opportunities.c.version, opportunities.c.updated_at, opportunities.c.response_deadline,
+                            opportunities.c.sam_cancelled_at, opportunities.c.amended_at)
                      .where(opportunities.c.notice_id == notice_id)).first()
     parts += list(o) if o else [None]
     parts.append(conn.execute(select(func.max(bid_facts.c.id), func.count(bid_facts.c.superseded_by_id),
@@ -544,12 +546,17 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
                                                     status_proposals.c.state == "pending")
                      .order_by(status_proposals.c.id)))]
         note = conn.execute(select(annotations.c.author, annotations.c.fit_score, annotations.c.body,
-                                   annotations.c.created_at)
+                                   annotations.c.created_at, annotations.c.notice_version)
                             .where(annotations.c.notice_id == notice_id, annotations.c.kind == "fit_assessment")
                             .order_by(annotations.c.id.desc()).limit(1)).first()
         place = ", ".join(x for x in (o.get("pop_city"), o.get("pop_state")) if x) or None
         agency = " / ".join(x for x in (o.get("department"), o.get("subtier"), o.get("office")) if x) or None
         guard = needs_award_history(conn, notice_id)
+        note_fresh = None
+        if note:
+            from .research import note_freshness, notes_amended_at
+            note_fresh = note_freshness(note.notice_version, note.created_at, o_version,
+                                        notes_amended_at(conn, [notice_id]).get(notice_id))
         body = {
             "notice_id": notice_id, "brief_version": fp, "built_at": utcnow().isoformat(),
             "notice": {k: v for k, v in {
@@ -558,7 +565,11 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
                 "naics": o.get("naics"), "psc": o.get("psc"), "place": place,
                 "due": _iso(o.get("response_deadline")), "link": o.get("link"), "source": o.get("source"),
                 "version": o.get("version"),
+                # SAM.gov cancelled the solicitation (watcher.py). The lead stays; set or propose "cancelled".
+                "sam_cancelled_at": _iso(o.get("sam_cancelled_at")),
+                "sam_cancel_reason": o.get("sam_cancel_reason"),
             }.items() if v},
+            "sam_cancelled": o.get("sam_cancelled_at") is not None,
             "fit": ({"score": round(sc.score) if sc.score is not None else None, "bucket": sc.bucket,
                      "track": sc.track, "lane": sc.lane, "pursuit": sc.pursuit,
                      **({"flags": list(sc.flags)} if sc.flags else {})} if sc else None),
@@ -572,8 +583,9 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
             "stale_facts": [{"id": f["id"], "kind": k, "why": f["stale_why"]}
                             for k, f in latest.items() if f.get("stale")],
             "awards": _awards_compact(conn, notice_id),
-            "bot_assessment": ({"by": note.author, "fit": note.fit_score, "text": _clip(note.body, 300)}
-                               if note else None),
+            "bot_assessment": ({"by": note.author, "fit": note.fit_score, "text": _clip(note.body, 300),
+                                "at": _iso(note.created_at), **note_fresh} if note else None),
+            "fit_stale": bool(note_fresh and note_fresh["stale"]),
             "no_bid_guard": ({"applies": True, "why": guard,
                               "award_evidence": award_evidence(conn, notice_id)} if guard else {"applies": False}),
             "counts": {"facts": len(facts), "superseded": conn.execute(
@@ -611,6 +623,9 @@ def brief_text(b: dict) -> str:
                              n.get("due") and f"due {n['due']}") if x))]
     if n.get("link"):
         lines.append(n["link"])
+    if b.get("sam_cancelled"):
+        lines.append(f"CANCELLED ON SAM.GOV since {n.get('sam_cancelled_at')}: the agency cancelled this "
+                     "solicitation. The lead stays listed; set or propose status 'cancelled' (not no_bid).")
     if b.get("fit"):
         f = b["fit"]
         lines.append(f"Fit: {f.get('score')} {f.get('bucket')} · {f.get('track')} lane {f.get('lane')} · {f.get('pursuit')}")
@@ -655,6 +670,9 @@ def brief_text(b: dict) -> str:
     outside += brief_lines(b.get("outreach"))
     if outside:
         lines.append(fence("\n".join(outside)))
+    if (b.get("bot_assessment") or {}).get("stale"):
+        lines.append(f"NOTE: the latest fit assessment is stale ({b['bot_assessment']['stale_why']}); "
+                     "read the notice again and post a new one.")
     g = b.get("no_bid_guard") or {}
     if g.get("applies") and not g.get("award_evidence"):
         lines.append(f"NOTE: nobody has checked award history yet ({g['why']}); small companies often win these.")
@@ -712,7 +730,8 @@ def needs_julio(limit: int = 200) -> dict:
         ids = sorted({p["notice_id"] for p in props} | {q["notice_id"] for q in qs})
         opps = {r.notice_id: r for r in conn.execute(
             select(opportunities.c.notice_id, opportunities.c.title, opportunities.c.response_deadline,
-                   opportunities.c.solicitation_number).where(opportunities.c.notice_id.in_(ids)))} if ids else {}
+                   opportunities.c.solicitation_number, opportunities.c.sam_cancelled_at)
+            .where(opportunities.c.notice_id.in_(ids)))} if ids else {}
         items = []
         for nid in ids:
             o = opps.get(nid)
@@ -720,6 +739,7 @@ def needs_julio(limit: int = 200) -> dict:
                 "notice_id": nid, "title": o.title if o else nid,
                 "solicitation_number": o.solicitation_number if o else None,
                 "due": _iso(o.response_deadline) if o else None,
+                "sam_cancelled_at": _iso(o.sam_cancelled_at) if o else None,
                 "status": julio_status(conn, nid),
                 "proposals": [p for p in props if p["notice_id"] == nid],
                 "questions": [{"id": q["id"], "q": q["summary"], "by": q["author"], "at": q["created_at"],

@@ -194,16 +194,26 @@ Commands: `init`, `ingest [--force] [--file PATH] [--api] [--retry-key]`, `score
 
 **SAM amendment watcher.** Once a day (first scan after midnight ET) every tracked notice is
 re-checked on SAM.gov's public, keyless detail / history / attachment endpoints. Tracked means
-labelled Interested or Bid, or unlabelled and scoring Interested, and no more than a day past
-its deadline (`watch:` in the profile). It looks for:
+labelled Interested, Research or Bid, or unlabelled and scoring Interested, and no more than a day past
+its deadline (`watch:` in the profile). Between the daily runs, every scan also re-checks the
+notices labelled in `watch.sync_labels` (Interested, Research, Bid) that were not checked in the
+last `sync_interval_hours` (2), so a cancellation shows within one scan. It looks for:
 - new versions;
 - deadline changes, compared as instants;
 - set-aside, title or description changes;
 - attachments added, resized or removed (keyed by resourceId);
 - new links;
-- cancellation.
+- cancellation (`cancelled: true`, a cancellation notice, or a cancelled status/type; archived
+  alone is recorded but is not a cancellation).
 
-Changed attachments are read again. On notices you labelled Interested/Bid it emails and
+A notice SAM.gov cancels is never deleted or hidden: it gets `sam_cancelled_at`, a
+**Cancelled on SAM.gov** badge and banner in the dashboard, a `notice.cancelled` bot event, and
+no more deadline or site-visit reminders. It stops being re-checked. Julio (or a bot) then sets
+the status **Cancelled**, which is not a no-bid and is never held. When SAM posts an amendment,
+bot fit notes written before it show as stale ("Fit note stale — amended") until a bot posts a
+new one, and bots get a `notice.amended` event.
+
+Changed attachments are read again. On notices you labelled Interested/Research/Bid it emails and
 webhooks **RE-VALIDATION REQUIRED** (`opportunity.updated`, `alert_label: "Amendment to <sol#>"`,
 plus the change list). Other changes are only logged. The amendment number comes from attachment
 names or the title. If neither has one, SAM's `modify` versions are counted and marked *verify*.
@@ -211,7 +221,8 @@ Your own due date and amendment number (the notice page, "Your own values") are 
 
 If SAM's history or attachment list fails or 404s, the notice becomes **UNKNOWN** ("not 'no
 change'"), keeps its last good snapshot, and is retried every scan. /system, the Brief and the
-digest show the count. Run it now with `python -m scanner watch [--notice ID] [--unknown]`.
+digest show the count. Run it now with `python -m scanner watch [--notice ID] [--unknown] [--sync]`, or press
+**Check SAM.gov now** on a notice (`POST /opportunities/{id}/watch/check`, signed-in person only).
 
 **SAM API key and scan health.** The daily CSV is the backbone; the keyed search only adds
 same-day postings. A personal key gets 10 calls a day (resets 00:00 UTC). The scanner counts

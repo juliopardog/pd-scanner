@@ -50,6 +50,12 @@ The brief contains:
   past awards with winner, amount, date, set-aside and why each is a comp; see
   `BOT_INSTRUCTIONS.md`);
 - `no_bid_guard`;
+- `sam_cancelled` (and `notice.sam_cancelled_at`): SAM.gov cancelled the solicitation.
+  The text form starts with a `CANCELLED ON SAM.GOV` line;
+- `bot_assessment` with `stale` / `stale_why` / `stale_since`, and `fit_stale`. **Fit
+  notes go stale:** a note written before SAM's latest amendment (a new version, new or
+  changed files, or a changed deadline, set-aside, title or text) is stale. Post a new
+  fit assessment and it is fresh; the older notes stay marked stale;
 - `outreach`: the Outreach & Quotes summary (the one "waiting on / kill gate" line,
   quotes in, who is blocked and why, who has the ball, the next deadline) and one
   compact row per contact with its last email. `null` when nothing was logged
@@ -123,7 +129,14 @@ POST /opportunities/{id}/feedback
 ```
 
 (`POST /opportunities/{id}/status {"status": ..., "note": ...}` does the same.)
-Labels: `bid`, `no_bid`, `research`, `interested`, `not_interested`, `won`, `lost`, `not_useful`.
+Labels: `bid`, `no_bid`, `research`, `interested`, `not_interested`, `won`, `lost`, `not_useful`,
+`cancelled`.
+`cancelled` means the agency cancelled the solicitation. Use it instead of `no_bid` for a
+cancelled notice: it counts at once (no one-day hold) and is not a rejection. When the
+scanner sees SAM.gov cancel a notice it never changes the label itself; the brief shows
+`sam_cancelled: true` and `notice.sam_cancelled_at`, the opportunity lists carry
+`sam_cancelled` / `sam_cancelled_at`, and you get a `notice.cancelled` event. The lead is
+never deleted or hidden. `GET /opportunities?sam_cancelled=true` lists them.
 It is recorded under your name, counts as Julio's answer, and moves the card in his
 Brief (Bid → Pursuing, Interested → Interested, a rejection → Rejected Notices).
 Once a bid is marked submitted it leaves Pursuing for the Submitted tab, which shows
@@ -177,7 +190,7 @@ When you are not sure, you can still propose instead and let Julio decide:
 
 ```
 POST /opportunities/{id}/status-proposals
-{"status": "bid" | "no_bid" | "research", "reason": "why, in one or two sentences"}
+{"status": "bid" | "no_bid" | "research" | "cancelled", "reason": "why, in one or two sentences"}
 ```
 
 Julio accepts or rejects it on his phone. If he accepts, it becomes the bid's status.
@@ -243,6 +256,12 @@ Events:
 - `decision.stale`: the notice changed after you set a held rejection or a pending
   proposal, so it no longer counts. `payload.bot` names whose it was; `feedback_id` or
   `proposal_id`, `was_version` and `now_version` say which. Read the brief and decide again.
+- `notice.cancelled`: SAM.gov cancelled a tracked notice (bid, research, interested, or
+  scoring interested). `payload.diffs`, `payload.reason` (the scanner's own words) and
+  `payload.stage` (its label then). Set or propose `cancelled`, not `no_bid`.
+- `notice.amended`: SAM.gov posted an amendment, a new version, new or changed files, or
+  a changed deadline, set-aside, title or text. Fit notes written before it are now
+  stale (see "Fit notes go stale" in section 1); read the notice and post a fresh one.
 - `outreach.updated`: a contact was added or changed, an email was logged, or the kill
   gate was set. `payload.action` is `contact.created`, `contact.updated` (with
   `changed` and, when it moved, `status_from`), `message.logged` or `gate.set`;

@@ -283,7 +283,10 @@ SUMMARY_COLS = [
     scores.c.location_basis, scores.c.reasons, scores.c.rejected_by,
     scores.c.lane, scores.c.pursuit, scores.c.flags, scores.c.location_confidence, scores.c.location_note,
 ]
-EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportunities.c.set_aside]
+EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportunities.c.set_aside,
+              # SAM.gov cancellation & amendment sync (watcher.py); added, bots can ignore
+              opportunities.c.amendment_status, opportunities.c.sam_cancelled_at, opportunities.c.sam_archived_at,
+              opportunities.c.sam_cancel_reason, opportunities.c.amended_at]
 
 
 def _latest_label(pid: str, authors: Optional[set[str]] = None):
@@ -318,7 +321,45 @@ def _annotation_cols():
             # Full text is only used to read the bid call (often past the 400-char
             # preview). apply_opportunity drops these before the response.
             latest_fit(annotations.c.body).label("_fit_body_full"),
-            latest_fit(annotations.c.data).label("_fit_data")]
+            latest_fit(annotations.c.data).label("_fit_data"),
+            # For fit_stale (an amendment after the latest fit note); dropped by _fit_stale.
+            latest_fit(annotations.c.created_at).label("_fit_at"),
+            latest_fit(annotations.c.notice_version).label("_fit_version")]
+
+
+def _fit_stale(items: list[dict]) -> list[dict]:
+    """Add fit_stale / fit_stale_why / fit_stale_since (the latest fit note was written
+    before SAM's latest amendment) and sam_cancelled to opportunity list rows."""
+    from .research import note_freshness, notes_amended_at
+    with_note = [i["notice_id"] for i in items if i.get("_fit_at") is not None]
+    amended: dict = {}
+    if with_note:
+        with engine.connect() as conn:
+            amended = notes_amended_at(conn, with_note)
+    for i in items:
+        at, ver = i.pop("_fit_at", None), i.pop("_fit_version", None)
+        fr = (note_freshness(ver, at, i.get("version"), amended.get(i["notice_id"])) if at is not None
+              else {"stale": False, "stale_why": None, "stale_since": None})
+        i.update(fit_stale=fr["stale"], fit_stale_why=fr["stale_why"], fit_stale_since=fr["stale_since"])
+        if "sam_cancelled_at" in i:
+            i["sam_cancelled"] = i["sam_cancelled_at"] is not None
+    return items
+
+
+def _notes_stale(rows: list[dict]) -> list[dict]:
+    """Add stale / stale_why / stale_since to bot notes (annotations): a note written
+    before SAM's latest amendment is stale; a newer note is fresh."""
+    from .research import current_versions, note_freshness, notes_amended_at
+    if not rows:
+        return rows
+    ids = {r["notice_id"] for r in rows}
+    with engine.connect() as conn:
+        versions, amended = current_versions(conn, ids), notes_amended_at(conn, ids)
+    for r in rows:
+        fr = note_freshness(r.get("notice_version"), r.get("created_at"), versions.get(r["notice_id"]),
+                            amended.get(r["notice_id"]))
+        r.update(stale=fr["stale"], stale_why=fr["stale_why"], stale_since=fr["stale_since"])
+    return rows
 
 
 # --------------------------------------------------------------- health ---
@@ -706,7 +747,7 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
         "dropped_matches": dropped,
         "notifications": {"sent": [_row(r) for r in sent], "failed": [_row(r) for r in failed]},
         "feedback": [_row(r) for r in fb],
-        "annotations": [apply_annotation(_row(r)) for r in an],
+        "annotations": _notes_stale([apply_annotation(_row(r)) for r in an]),
         "proposals": [_row(r) for r in props],
         "proposal_reviews": [_row(r) for r in reviews],
     }
@@ -796,6 +837,8 @@ def list_opportunities(
     unanswered: bool = Query(default=False, description="only notices with no label yet (with mine: none of his own)"),
     limit: int = Query(default=50, le=500),
     offset: int = 0,
+    sam_cancelled: Optional[bool] = Query(
+        default=None, description="true: only notices cancelled on SAM.gov; false: leave them out"),
 ) -> dict:
     pid = _profile_id(profile)
     # A manual rejection stays listed after the score drops and after the deadline.
@@ -864,6 +907,9 @@ def list_opportunities(
         conds.append(or_(fbl.c.label.is_(None), fbl.c.label.notin_(exclude_labels)))
     if unanswered:
         conds.append(fbl.c.label.is_(None))
+    if sam_cancelled is not None:
+        conds.append(opportunities.c.sam_cancelled_at.isnot(None) if sam_cancelled
+                     else opportunities.c.sam_cancelled_at.is_(None))
     joined = (scores.join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
               .outerjoin(latest, latest.c.notice_id == scores.c.notice_id)
               .outerjoin(fbl, fbl.c.id == latest.c.fid)
@@ -891,7 +937,7 @@ def list_opportunities(
                 "error", error="comps unavailable")
     from .untrusted import label
     return label({"profile": pid, "total": total, "limit": limit, "offset": offset,
-                  "items": [apply_opportunity(_row(r)) for r in rows]},
+                  "items": _fit_stale([apply_opportunity(_row(r)) for r in rows])},
                  ("items[].title", "items[].description", "items[].solicitation_number", "items[].department",
                   "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
                   "items[].jev_line", "items[].comps"))
@@ -909,7 +955,8 @@ def _safe_comps(build):
 ALL_BUCKETS = ["interested", "maybe", "not_useful"]
 BID_FIELDS = ("notice_id", "title", "solicitation_number", "source", "type", "set_aside_code", "naics",
               "response_deadline", "link", "score", "bucket", "track", "lane", "resolved_state",
-              "label", "label_at", "label_author", "fit_score", "fit_author", "fit_bid_call")
+              "label", "label_at", "label_author", "fit_score", "fit_author", "fit_bid_call",
+              "sam_cancelled", "sam_cancelled_at", "fit_stale")
 
 
 @app.get("/command-center")
@@ -933,7 +980,7 @@ def command_center(profile: Optional[str] = None,
         who=who.name, profile=pid, bucket=ALL_BUCKETS, track=None, lane=None, pursuit=None, state=None,
         min_score=0, q=None, updated_since=None, open_only=True, include_description=False, set_aside=None,
         due_within_days=None, sort="deadline", labels=["bid"], exclude_labels=None, also_labels=None,
-        rejected=False, mine=True, unanswered=False, limit=bids_limit, offset=0)
+        rejected=False, mine=True, unanswered=False, limit=bids_limit, offset=0, sam_cancelled=None)
     return {
         "profile": pid,
         "generated_at": utcnow().isoformat(),
@@ -980,11 +1027,17 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
     with engine.connect() as conn:
         jv = conn.execute(select(jev_assessments).where(jev_assessments.c.notice_id == notice_id)).first()
     from .untrusted import label
+    notes = _notes_stale([apply_annotation(_row(r)) for r in an])
+    fit = next((n for n in reversed(notes) if n.get("kind") == "fit_assessment"), None)
     return label({"opportunity": _row(opp), "score": _row(sc) if sc else None,
             "feedback": [{**_row(r), "held": is_held(r)} for r in fb],
             # What counts now: undone rows and a bot's rejection on hold are left out.
             "status_now": status_now,
-            "annotations": [apply_annotation(_row(r)) for r in an],
+            "annotations": notes,
+            # Added: the latest fit note predates SAM's latest amendment; SAM.gov cancelled it.
+            "fit_stale": bool(fit and fit["stale"]), "fit_stale_why": fit["stale_why"] if fit else None,
+            "fit_stale_since": fit["stale_since"] if fit else None,
+            "sam_cancelled": opp.sam_cancelled_at is not None,
             # added for the dashboard (bots can ignore these)
             "versions": versions, "score_history": [_row(r) for r in hist], "alerts": alerts,
             "documents": docs["documents"], "document_check": docs["check"],
@@ -1082,6 +1135,8 @@ def _watch_item(notice_id: str) -> Optional[dict]:
     d["sam_deadline"] = snap.get("response_deadline")
     d["sam_deadline_tz"] = snap.get("response_tz")
     d["cancelled"] = bool(snap.get("cancelled"))
+    d["cancel_reason"] = snap.get("cancel_reason")
+    d["archived"] = bool(snap.get("archived"))
     d["attachments"] = len(snap.get("attachments") or {})
     d["versions"] = len(snap.get("version_ids") or [])
     d["events"] = [_row(e) for e in events]
@@ -1104,6 +1159,22 @@ def get_watch(notice_id: str, who: str = Depends(caller)) -> dict:
     SAM's deadline, and the change log."""
     notice_id = _require_notice(notice_id)
     return {"notice_id": notice_id, "item": _watch_item(notice_id)}
+
+
+@app.post("/opportunities/{notice_id}/watch/check")
+def check_watch(notice_id: str, who: Who = Depends(human)) -> dict:
+    """Check this notice on SAM.gov now (cancellation, amendments, attachments) instead of
+    waiting for the next scan. About 3 keyless SAM calls. Only a signed-in person can ask."""
+    from . import scoring, watcher
+    notice_id = _require_notice(notice_id)
+    profiles = load_profiles()
+    stats = watcher.run(profiles, notice_ids=[notice_id])
+    if stats.get("rescore"):
+        scoring.score_all(profiles)
+    return {"ok": True, "notice_id": notice_id,
+            "result": {k: stats.get(k) for k in ("checked", "ok", "changed", "cancelled", "unknown",
+                                                  "newly_cancelled", "amended", "revalidation_alerts")},
+            "item": _watch_item(notice_id)}
 
 
 class ManualIn(BaseModel):
@@ -1421,7 +1492,8 @@ def create_lead(body: ManualLead, who: str = Depends(caller)) -> dict:
 
 class FeedbackIn(BaseModel):
     profile_id: Optional[str] = None
-    label: Literal["interested", "not_interested", "bid", "no_bid", "won", "lost", "not_useful", "research"]
+    label: Literal["interested", "not_interested", "bid", "no_bid", "won", "lost", "not_useful", "research",
+                   "cancelled"]
     note: Optional[str] = Field(default=None, max_length=4000)
     approval: Optional[str] = Field(default=None, max_length=200)   # ignored (old approval codes are gone)
     julio_said: Optional[str] = Field(default=None, max_length=1000)
@@ -1485,11 +1557,14 @@ class AnnotationIn(BaseModel):
 def add_annotation(notice_id: str, body: AnnotationIn, who: str = Depends(caller)) -> dict:
     pid = _profile_id(body.profile_id)
     notice_id = _require_notice(notice_id)
+    from .recheck import current_version
     with engine.begin() as conn:
-        conn.execute(insert(annotations).values(notice_id=notice_id, profile_id=pid, author=who,
-                                                kind=body.kind, fit_score=body.fit_score,
-                                                body=body.body, data=body.data))
-    return {"ok": True}
+        version = current_version(conn, notice_id)    # a later amendment makes this note stale
+        aid = conn.execute(insert(annotations).values(notice_id=notice_id, profile_id=pid, author=who,
+                                                      kind=body.kind, fit_score=body.fit_score,
+                                                      body=body.body, data=body.data,
+                                                      notice_version=version)).inserted_primary_key[0]
+    return {"ok": True, "id": aid, "notice_version": version}
 
 
 # ------------------------------------------------------------- profiles ---
@@ -1645,6 +1720,8 @@ def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
     with engine.connect() as conn:
         for r in conn.execute(q):
             d = _row(r)
+            if d["label"] == "cancelled":   # the agency cancelled it: says nothing about the scorer
+                continue
             positive = d["label"] in ("interested", "bid", "won", "lost")
             if positive and d["bucket"] == "not_useful":
                 misses.append(d)
