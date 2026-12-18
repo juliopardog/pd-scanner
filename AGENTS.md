@@ -15,7 +15,9 @@ per bid that the bots and the dashboard read and write.
 - **Code:** Python 3.12, FastAPI (`scanner/api.py`, `scanner/record_api.py`), SQLAlchemy Core
   (`scanner/db.py`). Postgres 16 in production, SQLite for local dev and tests.
 - **Worker:** `scanner/scheduler.py` (a scan cycle every 3 h, the 7 AM Eastern digest,
-  deadline alerts every 15 min, GPR on weekday mornings). IT hardware, AV, and
+  deadline alerts every 15 min, GPR on weekday mornings, the public NC / FL / PA / VA
+  listings at `SCANNER_SLED_HOUR` (default 8 AM Eastern) on weekdays,
+  `SCANNER_SLED_ENABLED=0` turns that off). IT hardware, AV, and
   flooring GPR bids are also placed on the main board.
 - **Dashboard:** plain HTML, CSS and ES modules in `scanner/static/` (a PWA). **No build
   step and no npm.** Brand tokens live at the top of `scanner/static/css/app.css`.
