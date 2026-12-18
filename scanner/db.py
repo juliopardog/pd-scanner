@@ -100,6 +100,14 @@ opportunities = Table(
     Column("updated_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
+# Email identities and commodity codes, including alerts matched to older leads.
+portal_email_receipts = Table(
+    "portal_email_receipts", metadata,
+    Column("fingerprint", String(64), primary_key=True),
+    Column("notice_id", String(64), index=True),
+    Column("details", JSON),
+)
+
 # Other SAM notice ids that are the same solicitation (amendments, reposts).
 notice_aliases = Table(
     "notice_aliases", metadata,
@@ -1496,6 +1504,8 @@ def ensure_schema() -> None:
             gpr_sync_runs.create(conn)
         # Bid readiness checklist and hygiene archive (scanner.readiness). New tables only.
         have = set(inspect(conn).get_table_names())
+        if portal_email_receipts.name not in have:
+            portal_email_receipts.create(conn)
         for t in (opportunity_readiness, opportunity_hygiene_audit):
             if t.name not in have:
                 t.create(conn)
