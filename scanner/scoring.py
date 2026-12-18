@@ -594,7 +594,8 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     best, cands = None, {}
     # Georgia SLED bids have no FAR set-aside. The flooring track's
     # no_set_aside: false rule is for federal notices; it must not drop a GPR lead.
-    sled = (opp.get("source") or "") in ("gpr", "portal_email")
+    from .sled import PORTALS
+    sled = (opp.get("source") or "") in ("gpr", "portal_email", *PORTALS)
     sam = (opp.get("source") or "") in ("", "api", "bulk_csv", "sam")
     reseller = sam and naics == "541519" and intake.get("hardware_only_541519")
     if reseller and not nmr.reseller_product(title, body):

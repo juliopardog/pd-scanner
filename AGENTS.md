@@ -97,4 +97,5 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Login and sessions | `scanner/auth.py`, `_authenticate` in `scanner/api.py` |
 | Backups | `ops/backup.sh`, `ops/restore.sh`, README "Monitoring & backups" |
 | Georgia GPR on the main board | `scanner/gpr_scraper.py` (`python -m scanner scan-gpr`, `POST /api/gpr/sync`) |
+| Public NC, FL, PA and VA listings | `scanner/sled/` (`python -m scanner scan-sled`, optional `--state nc`, `fl`, `pa`, or `va`) |
 | Attachment PDF trap badges, TD SYNNEX tier | `scanner/attachments.py`, `scanner/pdf_traps.py` (`python -m scanner fetch-attachments`, `/api/attachments/*`) |
