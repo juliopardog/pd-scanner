@@ -228,6 +228,8 @@ def test_quote_lifecycle_updates_headroom_and_filters(client):
     assert quote["terms"] == "Net-30" and quote["notice_title"] == "Switches for building 4"
     assert quote["solicitation_number"] == "W912HQ-26-Q-0001"
     assert quote["distributor_name"] == "TD SYNNEX" and quote["quote_amount"] == 20000
+    assert quote["untrusted_fields"] == ["notice_title", "solicitation_number"]
+    assert "untrusted_notice" in quote
     expires = datetime.fromisoformat(quote["expires_at"]).astimezone(ET)
     assert expires.date().isoformat() == "2026-12-20"
     assert (expires.hour, expires.minute, expires.second) == (23, 59, 59)

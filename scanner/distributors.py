@@ -634,7 +634,7 @@ def _one_quote(conn, quote_id: int) -> dict[str, Any]:
         raise DistributorError(
             404, f"No quote with id {quote_id}. GET /api/distributor-quotes lists them."
         )
-    return _quote_dict(row)
+    return label(_quote_dict(row), ("notice_title", "solicitation_number"))
 
 
 def list_quotes(

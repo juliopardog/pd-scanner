@@ -998,6 +998,7 @@ const DIST_QUOTE_LABEL = {
 };
 
 function exactUsd(v) {
+  if (v == null || v === "") return "—";
   const n = Number(v);
   if (!Number.isFinite(n)) return "—";
   const cents = Math.round(Math.abs(n) * 100) % 100 !== 0;

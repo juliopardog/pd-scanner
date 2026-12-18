@@ -15,6 +15,7 @@ const QUOTE_LABEL = {
 const filters = { distributor: "", status: "", q: "" };
 
 function usd(v) {
+  if (v == null || v === "") return "—";
   const n = Number(v);
   if (!Number.isFinite(n)) return "—";
   const cents = Math.round(Math.abs(n) * 100) % 100 !== 0;
