@@ -8,9 +8,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from . import ingest, linecard, manual_ingest, traps
-from .db import engine, opportunities as opp, portal_email_receipts as receipts, scores, utcnow
+from .db import engine, notice_aliases, opportunities as opp, portal_email_receipts as receipts, scores, utcnow
 from .gpr_scraper import notice_id_for
-from .identity import solicitation_number_key
+from .identity import agency_key, solicitation_number_key
 from .portal_email import parse_email
 from .scoring import score_notice, store_score
 from .untrusted import label
@@ -20,22 +20,41 @@ def _digest(*values):
     return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _match(conn, candidate, keys, sol, link):
+def _match(conn, candidate, keys, sol, link, agency, portal):
+    rows = select(opp.c.notice_id, opp.c.solicitation_number, opp.c.department,
+                  opp.c.ingest_portal, opp.c.source)
+
+    def compatible(row):
+        department = agency_key(row.department)
+        if agency and department and agency != department:
+            return False
+        return (not row.ingest_portal or row.ingest_portal in (portal, "gpr")
+                or row.source in ("gpr", "sam", "manual", "api", "bulk_csv"))
+
     for key in keys:
         hit = conn.scalar(select(receipts.c.notice_id).where(receipts.c.fingerprint == key))
         if hit:
-            return hit
-    hit = conn.scalar(select(opp.c.notice_id).where(opp.c.notice_id == candidate))
-    if hit:
-        return hit
-    if sol:
-        match = manual_ingest.find_existing(conn, [], [sol])
-        if match:
-            return match[0]
+            resolved = conn.scalar(select(notice_aliases.c.notice_id).where(
+                notice_aliases.c.sam_notice_id == hit)) or hit
+            row = conn.execute(rows.where(opp.c.notice_id == resolved)).first()
+            if row and compatible(row):
+                return resolved
+    if conn.scalar(select(opp.c.notice_id).where(opp.c.notice_id == candidate)):
+        return candidate
+
+    sol_key = solicitation_number_key(sol)
+    if sol_key:
+        matches = [row for row in conn.execute(rows)
+                   if sol_key in (solicitation_number_key(row.solicitation_number),
+                                  solicitation_number_key(row.notice_id)) and compatible(row)]
+        # Prefer an exact issuer. A number alone cannot distinguish multiple issuers.
+        issuers = {agency_key(row.department) for row in matches} - {""}
+        if matches and (agency or len(issuers) <= 1):
+            return min(matches, key=lambda r: (agency_key(r.department) != agency, r.notice_id)).notice_id
     if link:
         # Shared portal landing pages can appear in alerts for different bids.
-        for row in conn.execute(select(opp.c.notice_id, opp.c.solicitation_number).where(opp.c.link == link)):
-            if not sol or not row.solicitation_number:
+        for row in conn.execute(rows.where(opp.c.link == link)):
+            if (not sol or not row.solicitation_number) and compatible(row):
                 return row.notice_id
     return None
 
@@ -51,12 +70,14 @@ def _save(conn, parsed, actor):
     keys = [_digest(portal, data)]
     if message:
         keys.append(_digest("message", message))
+    agency = agency_key(data["agency"])
     if portal == "gpr" and sol:
         candidate = notice_id_for(sol)
     else:
         identity = solicitation_number_key(sol) or sol or link or message or keys[0]
-        candidate = "email-" + _digest(portal, identity)[:58]
-    hit = _match(conn, candidate, keys, sol, link)
+        scope = (portal, identity, agency) if agency and portal != "gpr" else (portal, identity)
+        candidate = "email-" + _digest(*scope)[:58]
+    hit = _match(conn, candidate, keys, sol, link, agency, portal[:64])
     nid = hit or candidate
     fields = ingest._fit(dict(title=data["title"], solicitation_number=sol, department=data["agency"],
                               link=link, description=data["description"], pop_state=data["state"],

@@ -155,3 +155,87 @@ def test_normalized_match_and_code_update(client):
         assert result["status"] == status and result["notice_id"] == "manual"
     with engine.connect() as conn:
         assert conn.scalar(select(opportunities.c.description)) == "Keep"
+
+
+def test_shared_solicitation(client):
+    def send(agency, extra="", portal="bonfire"):
+        body = f"Reference #: RFP-2027-001\nIssuing Agency: {agency}\n{extra}"
+        return client.post(PATH, headers=BOT, json=dict(
+            subject=agency, portal_hint=portal, text_body=body)).json()
+
+    a = send("Agency A")
+    b = send("Agency B", "NAICS: 423430")
+    assert a["status"] == b["status"] == "created"
+    assert a["notice_id"] != b["notice_id"]
+    assert send("Agency A")["notice_id"] == a["notice_id"]
+    assert send("Agency B", "State: GA")["notice_id"] == b["notice_id"]
+    with engine.connect() as conn:
+        rows = {r.department: r for r in conn.execute(select(opportunities))}
+        assert len(rows) == 2
+        assert not rows["Agency A"].naics and not rows["Agency A"].pop_state
+        assert rows["Agency B"].naics == "423430" and rows["Agency B"].pop_state == "GA"
+    assert send("Agency A", portal="opengov")["status"] == "created"
+
+
+def test_gpr_refresh_after_email(client):
+    from scanner import gpr_scraper
+    from scanner.db import as_utc
+
+    email = dict(subject="Laptops", portal_hint="gpr", text_body="eSource: ABC-123")
+    result = client.post(PATH, headers=BOT, json=email).json()
+    now = utcnow()
+    event = dict(esource_number="ABC-123", title="Dell laptops", description="New laptop specs",
+                 agency_name="Fulton County Schools", closing_at=now + timedelta(days=20))
+    assert gpr_scraper.apply([event], now=now)["updated"] == 1
+    with engine.connect() as conn:
+        row = conn.execute(select(opportunities)).one()
+        assert row.notice_id == result["notice_id"]
+        assert as_utc(row.response_deadline) == event["closing_at"]
+        assert event["description"] in row.description
+
+
+def test_receipt_after_merge(client):
+    from scanner.db import portal_email_receipts as receipts
+    from scanner.merge import merge_duplicate_solicitations
+
+    now = utcnow()
+
+    def seed(nid, seen):
+        with engine.begin() as conn:
+            conn.execute(opportunities.insert().values(
+                notice_id=nid, source="sam", department="Agency A", title="Equipment",
+                solicitation_number="IT-4321", first_seen_at=seen, posted_at=seen))
+
+    def send():
+        return client.post(PATH, headers=BOT, json={"text_body": "Solicitation ID: IT-4321"}).json()
+
+    seed("later", now)
+    assert send()["notice_id"] == "later"
+    seed("older", now - timedelta(days=1))
+    merge_duplicate_solicitations()
+    with engine.begin() as conn:
+        assert conn.scalars(select(receipts.c.notice_id)).one() == "older"
+    for target in ("older", "later", "missing"):
+        with engine.begin() as conn:
+            conn.execute(receipts.update().values(notice_id=target))
+            # Force the alias lookup to succeed independently of number matching.
+            sol = None if target == "later" else "IT-4321"
+            conn.execute(opportunities.update().values(solicitation_number=sol))
+        result = send()
+        assert result["notice_id"] == "older" and result["status"] in ("duplicate", "updated")
+
+
+def test_selects_compatible_existing_issuer(client):
+    with engine.begin() as conn:
+        for agency in ("North", "South"):
+            conn.execute(opportunities.insert().values(
+                notice_id=agency, department=agency, title="Equipment",
+                source="manual", solicitation_number="IT_4321"))
+
+    def send(agency):
+        body = f"Solicitation ID: IT-4321\nAgency: {agency}"
+        return client.post(PATH, headers=BOT, json={"text_body": body}).json()["notice_id"]
+
+    assert send("SOUTH") == "South"
+    assert send("North") == "North"
+    assert send("") not in ("North", "South")
