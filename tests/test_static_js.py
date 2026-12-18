@@ -105,11 +105,31 @@ def test_recompetes_views():
     ):
         assert f'{route}: "./views/{route}.js"' in app
         assert re.search(fr'href="#/{route}"[^>]*>{label}</a>', hub)
-        assert f'render as {renderer} }} from "./{route}.js"' in hub
+        assert f'"./{route}.js"' in hub
         assert f'get("{endpoint}"' in (JS / f"views/{route}.js").read_text()
     assert 'r.name === "expiring" || r.name === "recompetes" ? "./views/recompetes_hub.js"' in app
     assert 'const watch = route.name === "recompetes"' in hub
-    assert "watch ? renderWatch : renderRadar" in hub
+    assert 'import(watch ? "./recompetes.js" : "./expiring.js")' in hub
+
+
+def test_recompetes_hub_loads_only_the_selected_subtab():
+    """Codex P2 on PR #62: the hub must not eagerly import the watch (and its
+    awardintel.js dependency), or opening #/expiring offline fails when
+    awardintel.js was never cached."""
+    hub = (JS / "views/recompetes_hub.js").read_text()
+    static_imports = re.findall(r'^\s*import\b[^;]*?from\s+"([^"]+)"', hub, re.M)
+    assert static_imports == ["../ui.js"], static_imports
+    assert 'import "./recompetes.js"' not in hub and 'import "./expiring.js"' not in hub
+    sw = (JS.parent / "sw.js").read_text()
+    files = sw.split("const FILES = [")[1].split("];")[0]
+    for name in ("recompetes_hub.js", "recompetes.js", "awardintel.js", "expiring.js"):
+        assert f'"/app/js/views/{name}"' in files, name
+    # Every static import of a precached Re-Competes module is precached too.
+    for name in ("recompetes.js", "awardintel.js", "expiring.js", "recompetes_hub.js"):
+        src = (JS / "views" / name).read_text()
+        for dep in re.findall(r'^\s*import\b[^;]*?from\s+"(\./[^"]+)"', src, re.M):
+            dep_path = "/app/js/views/" + dep[2:]
+            assert f'"{dep_path}"' in files, f"{name} imports {dep}, which is not precached"
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node unavailable")

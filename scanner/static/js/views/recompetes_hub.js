@@ -1,8 +1,8 @@
 import { html, mount } from "../ui.js";
-import { render as renderRadar } from "./expiring.js";
-import { render as renderWatch } from "./recompetes.js";
 
-export function render(el, route) {
+// Only the selected sub-tab's module is loaded, so the radar (#/expiring) keeps
+// its old offline dependencies and does not need recompetes.js or awardintel.js.
+export async function render(el, route) {
   const watch = route.name === "recompetes";
   const current = html`aria-current="page"`;
   mount(el, html`
@@ -11,6 +11,7 @@ export function render(el, route) {
       <a href="#/recompetes" ${watch && current}>Recompete watch</a>
     </nav>
     <div data-panel></div>`);
-  const renderPanel = watch ? renderWatch : renderRadar;
-  return renderPanel(el.querySelector("[data-panel]"), route);
+  const mod = await import(watch ? "./recompetes.js" : "./expiring.js");
+  if (route.isCurrent && !route.isCurrent()) return;
+  return mod.render(el.querySelector("[data-panel]"), route);
 }
