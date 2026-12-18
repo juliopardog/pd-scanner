@@ -158,7 +158,10 @@ def test_a_bot_can_add_a_bid_from_outside_sam_and_mark_it(client):
 def test_undoing_a_bot_update_puts_julios_record_back(client):
     seed(notice("n1"))
     mine = client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY).json()
-    later = date.today().isoformat()
+    # The app judges "future" by Julio's Eastern day (today_et); between 7 PM and midnight ET
+    # the UTC runner's date.today() is already tomorrow there, so use the Eastern day.
+    from scanner.deadlines import today_et
+    later = today_et().isoformat()
     r = client.put("/opportunities/n1/submitted", headers=BOT, json={"submitted_on": later,
                                                                      "contracting_officer": "Sam Ortiz"})
     assert r.status_code == 200 and "before_bot" not in r.json()
