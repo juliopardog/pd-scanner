@@ -22,13 +22,13 @@ from starlette.concurrency import run_in_threadpool
 
 from .config import settings
 from .db import audit_log, engine, utcnow
+from .sensitive import FORBIDDEN, contains_secret
 
 log = logging.getLogger(__name__)
 
 READS = {"GET", "HEAD", "OPTIONS"}
 CAP = 16_384          # bytes kept of each request and response body
-_SECRET_KEY = re.compile(r"pass(word|wd|phrase)?|token|secret|api_?key|authori[sz]ation|cookie|credential|"
-                         r"private_?key|session", re.I)
+_SECRET_KEY = re.compile(rf"{FORBIDDEN.pattern}|pass|authori[sz]ation|cookie|session", re.I)
 REDACTED = "[redacted]"
 
 
@@ -45,6 +45,8 @@ def redact(v: Any) -> Any:
         return {k: (REDACTED if isinstance(k, str) and _SECRET_KEY.search(k) else redact(x)) for k, x in v.items()}
     if isinstance(v, list):
         return [redact(x) for x in v]
+    if isinstance(v, str) and contains_secret(v):
+        return REDACTED
     return v
 
 
@@ -55,12 +57,14 @@ def _body(raw: bytes, content_type: str, truncated: bool) -> Optional[Any]:
         try:
             return redact(json.loads(raw))
         except ValueError:
-            pass
+            if truncated:
+                # The cut may hide the end of a credential or its URL delimiter.
+                return {"_note": "Truncated JSON (not stored)"}
     if "multipart" in content_type:
         return {"_note": f"file upload, {len(raw)} bytes{' or more' if truncated else ''} (not stored)"}
     if "text" in content_type or "json" in content_type or "urlencoded" in content_type:
         text = raw.decode("utf-8", "replace")
-        if _SECRET_KEY.search(text):
+        if _SECRET_KEY.search(text) or contains_secret(text):
             return {"_note": f"{len(raw)} bytes of text that may hold a secret (not stored)"}
         return {"_text": text + (" [cut]" if truncated else "")}
     return {"_note": f"{len(raw)} bytes{' or more' if truncated else ''} of {content_type or 'data'} (not stored)"}

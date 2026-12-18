@@ -1109,6 +1109,24 @@ outreach_gates = Table(
 )
 
 
+# Portal registrations are independent of credit lines and opportunities.
+portals = Table(
+    "portals", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("name", Text, nullable=False),
+    Column("category", Text, nullable=False, index=True),
+    Column("state_region", Text),
+    Column("status", Text, nullable=False, index=True),
+    Column("supplier_account_id", Text),
+    Column("naics_nigp_loaded", Text),
+    Column("email_alert_status", Text),
+    Column("portal_url", Text),
+    Column("notes", Text),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    sqlite_autoincrement=True,
+)
+
 # --------------------------------------- distributor credit lines (Net-30) ---
 # Pardo's distributor accounts and the quote requests logged against them.
 # New tables only (scanner/distributors.py). A quote never changes a lead's
@@ -1496,6 +1514,8 @@ def ensure_schema() -> None:
             gpr_sync_runs.create(conn)
         # Bid readiness checklist and hygiene archive (scanner.readiness). New tables only.
         have = set(inspect(conn).get_table_names())
+        if "portals" not in have:
+            portals.create(conn)
         for t in (opportunity_readiness, opportunity_hygiene_audit):
             if t.name not in have:
                 t.create(conn)

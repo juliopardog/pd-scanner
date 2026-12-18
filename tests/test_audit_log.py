@@ -92,3 +92,17 @@ def test_sign_in_and_out_are_julios(client, monkeypatch):
     assert [(r["event"], r["actor"], r["status"]) for r in rows] == [
         ("POST /auth/logout", "julio", 200), ("POST /auth/login", "julio", 200),
         ("POST /auth/login", "anonymous", 401)]
+
+
+def test_audit_redacts_nested_values_and_plain_text():
+    from scanner.audit import _body, redact
+
+    safe = {"shipping": 1234, "notes": "Order 123456", "url": "https://example.gov/bids?page=2#updates"}
+    assert redact(safe) == safe
+    for key in ("pwd", "ssn", "cvv", "pin", "access_key", "auth_key", "api-key", "private-key"):
+        assert redact({key: "hidden"}) == {key: "[redacted]"}
+    for value in ("Bearer hidden", "https://user:hidden@example.gov",
+                  "https://example.gov/#X-Amz-Signature=hidden", "https://example.gov/?%73ig=hidden",
+                  "https://example.gov/?signature=hidden", "password%3Ahidden"):
+        assert redact({"detail": [value]}) == {"detail": ["[redacted]"]}
+        assert "hidden" not in str(_body(value.encode(), "text/plain", False))
