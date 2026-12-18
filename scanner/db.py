@@ -743,6 +743,9 @@ notice_linecard_tags = Table(
     Column("credit_fit", JSON),                     # threshold, label, value_low/high, basis, confidence, display
     Column("input_hash", String(64)),
     Column("computed_at", DateTime(timezone=True)),
+    # direct | shared | none. Nullable: rows tagged before Sprint 6 stay null
+    # until the next recompute. Nothing on the lead is rewritten.
+    Column("line_card_tier", String(16), nullable=True, index=True),
 )
 
 def as_utc(dt: datetime | None) -> datetime | None:
@@ -1253,6 +1256,16 @@ def ensure_schema() -> None:
         for t in (award_details, usaspending_cache, notice_linecard_tags):
             if t.name not in have:
                 t.create(conn)
+        # Line-card tier (direct / shared / none). Nullable column on the tag
+        # table only; opportunity rows are not altered.
+        if "notice_linecard_tags" in inspect(conn).get_table_names():
+            lc_cols = {c["name"] for c in inspect(conn).get_columns("notice_linecard_tags")}
+            if "line_card_tier" not in lc_cols:
+                conn.execute(text(
+                    "ALTER TABLE notice_linecard_tags ADD COLUMN line_card_tier VARCHAR(16)"))
+            conn.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_notice_linecard_tags_line_card_tier "
+                "ON notice_linecard_tags (line_card_tier)"))
         # Alert dedupe / per-channel retries (additive, nullable; nothing is rewritten).
         retry = (("email_attempts", "INTEGER"), ("webhook_attempts", "INTEGER"), ("email_at", ts), ("webhook_at", ts))
         for table, extra in (("deadline_alerts", (("slot", "VARCHAR(64)"),) + retry),

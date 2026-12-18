@@ -59,7 +59,7 @@ from .db import (
 )
 
 LINECARD_PATH = ROOT / "config" / "td_synnex_linecard.json"
-MATCHER_VERSION = 1          # bump when the matching rules change, so every notice is re-tagged
+MATCHER_VERSION = 2          # bump when the matching rules change, so every notice is re-tagged
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
@@ -71,6 +71,19 @@ DEFAULTS: dict[str, Any] = {
 }
 
 CHANNEL_SHORT = {"td_synnex": "TD SYNNEX", "dlt": "DLT Solutions", "shared": "TD SYNNEX and DLT"}
+# March 2026 PDF text colours (ops/parse_td_synnex_linecard.py):
+#   #005758 td_synnex -> direct   (TD SYNNEX Direct)
+#   #08bed5 shared    -> shared   (Shared TD SYNNEX and DLT)
+#   #923a7f dlt       -> shared   (DLT Solutions column: on the card, not "none")
+# A notice's line_card_tier is direct if any Direct brand matched, else shared
+# if any Shared or DLT brand matched, else none.
+CHANNEL_TIER = {"td_synnex": "direct", "shared": "shared", "dlt": "shared"}
+TIER_LABEL = {
+    "direct": "TD SYNNEX Direct",
+    "shared": "TD SYNNEX Shared (DLT)",
+    "none": "Not on card",
+}
+TIERS = ("direct", "shared", "none")
 CREDIT_STATUSES = ("fits", "borderline", "over", "unknown")
 
 # ------------------------------------------------------------------ policy
@@ -192,8 +205,9 @@ EXTRA_ALIASES: dict[str, list[str]] = {
     "CISCO": ["Cisco Systems", "Meraki"],
     "DELL": ["Dell Technologies", "Dell EMC", "PowerEdge", "OptiPlex"],
     "HP INC": ["HP", "Hewlett-Packard", "Hewlett Packard", "LaserJet", "EliteBook", "ProBook"],
-    "HP ENTERPRISE": ["HPE", "Hewlett Packard Enterprise", "Hewlett-Packard Enterprise", "ProLiant",
-                      "Aruba Networks"],
+    # Aruba is not listed separately from HPE. Do not treat "Aruba" / "Aruba Networks"
+    # as a shared-tier hit; it is a non-line-card gap (see the JSON gaps).
+    "HP ENTERPRISE": ["HPE", "Hewlett Packard Enterprise", "Hewlett-Packard Enterprise", "ProLiant"],
     "PALO ALTO": ["Palo Alto Networks"],
     "LENOVO": ["ThinkPad", "ThinkCentre", "ThinkStation"],
     "FORTINET": ["FortiGate"],
@@ -233,6 +247,8 @@ EXTRA_ALIASES: dict[str, list[str]] = {
     "SCALE": ["Scale Computing"],
     "ZOOM": ["Zoom Video Communications"],
     "SCHNEIDER": ["Schneider Electric"],
+    "RING CENTRAL": ["RingCentral"],
+    "PEERLESS INDUSTRIES": ["Peerless-AV"],
     "LG": ["LG Electronics"],
     "F5": ["F5 Networks"],
     "INCASE DESIGNED BY MICROSOFT": ["Incase"],
@@ -599,7 +615,15 @@ def _after_number(low: list[str], a: int) -> bool:
     return a > 0 and (low[a - 1].isdigit() or low[a - 1] in ("one", "two", "three", "half"))
 
 
+def _hp_followed_by_enterprise(al: Alias, low: list[str], b: int) -> bool:
+    """'HP Enterprise' / 'HP E' is HPE (shared), never the HP Inc alias 'HP'."""
+    return (al.kind == "vendor" and al.tokens == ("hp",) and b < len(low)
+            and low[b] in {"enterprise", "e"})
+
+
 def _accept(al: Alias, toks: list, low: list[str], model: list[bool], a: int, b: int) -> bool:
+    if _hp_followed_by_enterprise(al, low, b):
+        return False
     m = al.mode
     if m == "any_case":
         return True
@@ -695,6 +719,29 @@ def matcher(cfg: Optional[dict] = None) -> Matcher:
 
 # ------------------------------------------------------------------ tagging (pure)
 
+def vendor_tier(v: dict) -> str:
+    """direct / shared / none for one matched vendor. Channel stays as parsed."""
+    t = v.get("tier")
+    if t in TIERS:
+        return t
+    return CHANNEL_TIER.get(v.get("channel") or "", "none")
+
+
+def split_tiers(vendors: list[dict]) -> tuple[str, list[dict], list[dict]]:
+    """Overall tier, Direct brands, Shared/DLT brands. Direct wins when both match."""
+    direct: list[dict] = []
+    shared: list[dict] = []
+    for v in vendors:
+        t = vendor_tier(v)
+        v["tier"] = t
+        if t == "direct":
+            direct.append(v)
+        elif t == "shared":
+            shared.append(v)
+    overall = "direct" if direct else "shared" if shared else "none"
+    return overall, direct, shared
+
+
 def tag_text(fields: dict[str, str], m: Matcher) -> dict:
     """Line-card vendors and gaps named in these pieces of text ({source: text})."""
     vendors: dict[str, dict] = {}
@@ -705,8 +752,10 @@ def tag_text(fields: dict[str, str], m: Matcher) -> dict:
         for al, said in m.match(text):
             if al.kind == "vendor":
                 b = m.brands[al.target]
+                tier = CHANNEL_TIER.get(b["channel"], "none")
                 v = vendors.setdefault(al.target, {
                     "name": b["name"], "display": b["display"], "channel": b["channel"],
+                    "tier": tier,
                     "channel_label": CHANNEL_SHORT.get(b["channel"], b["channel"]), "channels": list(b["channels"]),
                     "listed_as": list(b["listed_as"]), "matched_as": [], "sources": []})
             else:
@@ -720,7 +769,10 @@ def tag_text(fields: dict[str, str], m: Matcher) -> dict:
                 v["sources"].append(source)
     order = {"title": 0, "description": 1, "documents": 2}
     rank = lambda v: (min(order.get(s, 9) for s in v["sources"]), v.get("display") or v["name"])  # noqa: E731
-    return {"vendors": sorted(vendors.values(), key=rank), "gaps": sorted(gaps.values(), key=rank)}
+    ranked = sorted(vendors.values(), key=rank)
+    tier, direct, shared = split_tiers(ranked)
+    return {"vendors": ranked, "gaps": sorted(gaps.values(), key=rank),
+            "line_card_tier": tier, "matched_direct": direct, "matched_shared": shared}
 
 
 def parse_amount(v: Any) -> Optional[float]:
@@ -831,6 +883,7 @@ def _row(notice_id: str, i: dict, cfg: dict, vcfg: Optional[dict]) -> dict:
     tags = tag_text(i["fields"], matcher(cfg))
     fit = credit_fit(i["est"], i["award_amount"], i["awards"], cfg.get("credit_threshold", 25_000), vcfg)
     return {"notice_id": notice_id, "linecard_match": bool(tags["vendors"]), "has_gap": bool(tags["gaps"]),
+            "line_card_tier": tags["line_card_tier"],
             "matched_vendors": tags["vendors"], "non_linecard_gaps": tags["gaps"],
             "credit_fit_status": fit["status"], "credit_fit": fit, "input_hash": _hash(i, cfg, vcfg),
             "computed_at": utcnow()}
@@ -883,7 +936,7 @@ def run(profiles: Optional[dict] = None, notice_ids: Optional[list[str]] = None,
     notices; the rest are picked up next cycle. Never touches the lead itself."""
     cfg = config_from(profiles)
     stats = {"notices": 0, "updated": 0, "unchanged": 0, "linecard_match": 0, "has_gap": 0,
-             **{s: 0 for s in CREDIT_STATUSES}}
+             **{s: 0 for s in CREDIT_STATUSES}, **{f"tier_{s}": 0 for s in TIERS}}
     if cfg is None:
         return {**stats, "disabled": True}
     cap = limit if limit is not None else int(cfg.get("max_per_cycle") or 0)
@@ -914,6 +967,7 @@ def run(profiles: Optional[dict] = None, notice_ids: Optional[list[str]] = None,
             stats["linecard_match"] += int(row["linecard_match"])
             stats["has_gap"] += int(row["has_gap"])
             stats[row["credit_fit_status"]] += 1
+            stats[f"tier_{row['line_card_tier']}"] += 1
             if echo:
                 echo(f"{nid}: {summary_line(item(row))}")
     return stats
@@ -921,18 +975,34 @@ def run(profiles: Optional[dict] = None, notice_ids: Optional[list[str]] = None,
 
 # ------------------------------------------------------------------ reading
 
+def _with_tiers(base: dict, vendors: list[dict]) -> dict:
+    tier, direct, shared = split_tiers(vendors)
+    base["vendors"] = vendors
+    base["line_card_tier"] = tier
+    base["matched_direct"] = direct
+    base["matched_shared"] = shared
+    return base
+
+
 def item(row: Optional[dict], stored: bool = True) -> dict:
-    """The `linecard` block in API responses (clean defaults when row is None)."""
+    """The `linecard` block in API responses (clean defaults when row is None).
+
+    `linecard_match`, `vendors`, `gaps`, `channel` and `credit_fit` stay as they
+    were. `line_card_tier`, `matched_direct` and `matched_shared` are added.
+    """
     if row is None:
         fit = credit_fit(None, None, None, DEFAULTS["credit_threshold"])
-        return {"linecard_match": False, "has_gap": False, "vendors": [], "gaps": [],
-                "credit_fit": fit, "computed": False, "computed_at": None}
+        return _with_tiers(
+            {"linecard_match": False, "has_gap": False, "gaps": [],
+             "credit_fit": fit, "computed": False, "computed_at": None}, [])
     at = row.get("computed_at")
-    return {"linecard_match": bool(row.get("linecard_match")), "has_gap": bool(row.get("has_gap")),
-            "vendors": list(row.get("matched_vendors") or []), "gaps": list(row.get("non_linecard_gaps") or []),
-            "credit_fit": row.get("credit_fit") or credit_fit(None, None, None, DEFAULTS["credit_threshold"]),
-            "computed": bool(stored),
-            "computed_at": as_utc(at).isoformat() if isinstance(at, datetime) else at}
+    return _with_tiers(
+        {"linecard_match": bool(row.get("linecard_match")), "has_gap": bool(row.get("has_gap")),
+         "gaps": list(row.get("non_linecard_gaps") or []),
+         "credit_fit": row.get("credit_fit") or credit_fit(None, None, None, DEFAULTS["credit_threshold"]),
+         "computed": bool(stored),
+         "computed_at": as_utc(at).isoformat() if isinstance(at, datetime) else at},
+        list(row.get("matched_vendors") or []))
 
 
 def _rows(conn, ids: list[str]) -> dict[str, dict]:
@@ -943,21 +1013,27 @@ def _rows(conn, ids: list[str]) -> dict[str, dict]:
 
 
 def for_notices(ids: list[str]) -> dict[str, dict]:
-    """Stored blocks for a page of notices; a notice not tagged yet is computed on
-    the fly (read-only: not stored) so an older database shows badges at once."""
+    """Stored blocks for a page of notices.
+
+    A notice with no row, or a row from before `line_card_tier` was stored, is
+    computed for the response and not saved. Saving stays on the scan, on
+    refresh, and on a filtered list (`ensure_tagged`), so a read-only call such
+    as the command center does not write.
+    """
     cfg = config_from(None)
     vcfg = value_config() if cfg is not None else None
     with engine.connect() as conn:
         rows = _rows(conn, list(ids))
         out = {}
         for nid in ids:
-            if nid in rows:
-                out[nid] = item(rows[nid])
+            row = rows.get(nid)
+            if row is not None and row.get("line_card_tier") in TIERS:
+                out[nid] = item(row)
             elif cfg is None:
                 out[nid] = item(None)
             else:
-                row = compute(nid, cfg, conn=conn, vcfg=vcfg)
-                out[nid] = item(row, stored=False) if row else item(None)
+                fresh = compute(nid, cfg, conn=conn, vcfg=vcfg)
+                out[nid] = item(fresh, stored=False) if fresh else item(None)
     return out
 
 
@@ -975,17 +1051,24 @@ def for_notice(notice_id: str, fresh: bool = True) -> dict:
 
 
 def ensure_tagged(ids: list[str], limit: int = 2000) -> int:
-    """Store tags for notices that have none yet (used before a filtered list)."""
+    """Store tags for notices that have none yet, or no tier yet (filtered lists).
+
+    Recomputes a row whose `line_card_tier` is still null so a database tagged
+    before the March 2026 tiers can be filtered. Never rewrites the lead.
+    """
     cfg = config_from(None)
     if cfg is None or not ids:
         return 0
     with engine.connect() as conn:
-        have = set(conn.execute(select(notice_linecard_tags.c.notice_id)
-                                .where(notice_linecard_tags.c.notice_id.in_(list(ids)))).scalars())
-    todo = [i for i in ids if i not in have][:limit]
+        have = dict(conn.execute(
+            select(notice_linecard_tags.c.notice_id, notice_linecard_tags.c.line_card_tier)
+            .where(notice_linecard_tags.c.notice_id.in_(list(ids)))).all())
+    todo = [i for i in ids if have.get(i) not in TIERS][:limit]
     vcfg = value_config()
     for nid in todo:
-        refresh(nid, cfg, vcfg=vcfg)
+        # force: a row tagged before this column existed can share a hash once
+        # the matcher is current and still have a null tier. Leads are not touched.
+        refresh(nid, cfg, force=True, vcfg=vcfg)
     return len(todo)
 
 
@@ -1011,7 +1094,10 @@ def brief_lines(b: Optional[dict]) -> list[str]:
     lines = []
     if b.get("vendors"):
         lines.append(f"LINE CARD (TD SYNNEX {when}): " + ", ".join(
-            f"{v['display']} [{v['channel_label']}]" for v in b["vendors"]))
+            f"{v['display']} [{TIER_LABEL.get(v.get('tier') or vendor_tier(v), v.get('channel_label'))}]"
+            for v in b["vendors"]))
+        if b.get("line_card_tier"):
+            lines.append(f"LINE CARD TIER: {TIER_LABEL.get(b['line_card_tier'], b['line_card_tier'])}.")
     if b.get("gaps"):
         for g in b["gaps"]:
             lines.append(f"NOT ON LINE CARD: {g['name']}. {g.get('note') or ''}".rstrip())
@@ -1038,8 +1124,13 @@ def info() -> dict:
 
 
 def stats() -> dict:
+    tiers = {t: 0 for t in TIERS}
     with engine.connect() as conn:
         n = conn.execute(select(func.count()).select_from(notice_linecard_tags)).scalar() or 0
         m = conn.execute(select(func.count()).select_from(notice_linecard_tags)
                          .where(notice_linecard_tags.c.linecard_match.is_(True))).scalar() or 0
-    return {"tagged": n, "linecard_match": m}
+        for t, c in conn.execute(select(notice_linecard_tags.c.line_card_tier, func.count())
+                                 .group_by(notice_linecard_tags.c.line_card_tier)):
+            if t in tiers:
+                tiers[t] = c
+    return {"tagged": n, "linecard_match": m, "by_tier": tiers}

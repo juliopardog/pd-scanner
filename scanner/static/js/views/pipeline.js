@@ -1,5 +1,5 @@
 import { get, post } from "../api.js";
-import { agency, due, empty, errorBox, html, LABELS, linecardBadges, mount, originBadge, samCancelledBadge, skeleton, toast } from "../ui.js";
+import { agency, due, empty, errorBox, html, LABELS, linecardBadges, mount, nmrBadge, originBadge, samCancelledBadge, skeleton, toast, trapBadges } from "../ui.js";
 import { compsLine } from "./awardintel.js";
 
 const COLS = [
@@ -14,7 +14,7 @@ const COLS = [
 function card(o) {
   return html`<article class="kcard" draggable="true" data-id="${o.notice_id}" data-label="${o.label}">
     <a class="t" href="#/opp/${encodeURIComponent(o.notice_id)}">${o.title}</a>
-    <div class="small muted" style="margin-top:3px">${agency(o)} ${originBadge(o)} ${linecardBadges(o.linecard)}</div>
+    <div class="small muted" style="margin-top:3px">${agency(o)} ${originBadge(o)} ${nmrBadge(o)} ${trapBadges(o.traps)} ${linecardBadges(o.linecard)}</div>
     ${o.sam_cancelled_at && o.label !== "cancelled" ? html`<div style="margin-top:6px">${samCancelledBadge(o)}</div>` : ""}
     ${compsLine(o.comps)}
     <div class="row" style="margin-top:8px;justify-content:space-between">${due(o.response_deadline)}<span class="label tabular">score ${Math.round(o.score)}</span></div>

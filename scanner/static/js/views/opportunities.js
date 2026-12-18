@@ -1,7 +1,8 @@
 import { get } from "../api.js";
 import {
   agency, bucketBadge, captureBadge, due, empty, errorBox, html, LABELS, labelBadge, laneBadge, LANES, linecardBadges,
-  mount, num, originBadge, place, REJECT, samCancelledBadge, scoreRing, setAsideBadge, skeleton, sourceBadge, trackName,
+  mount, nmrBadge, num, originBadge, place, REJECT, samCancelledBadge, scoreRing, setAsideBadge, skeleton, sourceBadge,
+  trackName, trapBadges,
 } from "../ui.js";
 import { compsLine } from "./awardintel.js";
 
@@ -17,6 +18,7 @@ function readFilters(params) {
     nu: params.nu === "1", passed: params.passed === "1", track: params.track || "", state: params.state || "", sa: params.sa || "",
     due: params.due || "", label: params.label || "", sort: params.sort || "score",
     lane: params.lane || "", samc: params.samc || "", lc: params.lc || "", cfit: params.cfit || "",
+    tier: params.tier || "", nmr: params.nmr === "1", traps: params.traps || "",
     view: params.tab === "rejected" ? "rejected" : (params.pursuit === "capture" ? "capture" : "bid"),
   };
 }
@@ -26,7 +28,8 @@ function toHash(f) {
   if (f.q) p.set("q", f.q);
   const b = f.bucket.join(",");
   if (b && b !== "interested,maybe") p.set("bucket", b);
-  for (const k of ["track", "state", "sa", "due", "label", "lane", "samc", "lc", "cfit"]) if (f[k]) p.set(k, f[k]);
+  for (const k of ["track", "state", "sa", "due", "label", "lane", "samc", "lc", "cfit", "tier", "traps"]) if (f[k]) p.set(k, f[k]);
+  if (f.nmr) p.set("nmr", "1");
   if (f.view === "rejected") p.set("tab", "rejected");
   else if (f.view === "capture") p.set("pursuit", "capture");
   if (f.nu) p.set("nu", "1");
@@ -34,6 +37,15 @@ function toHash(f) {
   if (f.sort !== "score") p.set("sort", f.sort);
   const s = p.toString();
   return `#/opportunities${s ? "?" + s : ""}`;
+}
+
+function signalParams(f) {
+  return {
+    line_card_tier: f.tier || undefined,
+    nmr_sweet_spot: f.nmr ? 1 : undefined,
+    has_traps: f.traps === "has" ? 1 : undefined,
+    exclude_traps: f.traps === "hide" ? 1 : undefined,
+  };
 }
 
 function apiParams(f, offset) {
@@ -44,6 +56,7 @@ function apiParams(f, offset) {
       rejected: true, q: f.q, track: f.track, state: f.state,
       set_aside: f.sa ? SET_ASIDES[f.sa] : undefined, sort: f.sort, limit: PAGE, offset,
       sam_cancelled: f.samc ? f.samc === "1" : undefined,
+      ...signalParams(f),
     };
   }
   return {
@@ -53,6 +66,7 @@ function apiParams(f, offset) {
     linecard_match: f.lc === "match" ? true : f.lc === "none" ? false : undefined,
     has_gap: f.lc === "gap" ? true : undefined,
     credit_fit: f.cfit || undefined,
+    ...signalParams(f),
     sort: f.sort, limit: PAGE, offset, open_only: true,
     // hide ones you decided against, unless asked (or you filter by that label)
     exclude_labels: f.passed || f.label ? undefined : PASSED,
@@ -74,12 +88,18 @@ function jevChip(o) {
   return html`<span class="badge ${cls} jev-chip" title="Jev fit for Pardo (0–100), second opinion">Jev ${f}${it}</span>`;
 }
 
+function tagLine(o) {
+  const who = o.source === "gpr" ? sourceBadge(o) : originBadge(o);
+  const bits = [who, nmrBadge(o), trapBadges(o.traps), linecardBadges(o.linecard)].filter((b) => b && (!Array.isArray(b) || b.length));
+  return bits.length ? html`<div class="s tags">${bits}</div>` : "";
+}
+
 function row(o) {
   return html`
   <a class="orow" href="#/opp/${encodeURIComponent(o.notice_id)}">
     <div class="c-score">${scoreRing(o.score, { size: "sm", bucket: o.bucket })}</div>
     <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)} ${o.rejection_reason ? labelBadge(o.rejection_reason) : ""} ${samCancelledBadge(o)}</div>
-      ${(o.source === "gpr" || o.manual_ingest || (o.linecard && ((o.linecard.vendors || []).length || (o.linecard.gaps || []).length))) ? html`<div class="s tags">${o.source === "gpr" ? sourceBadge(o) : originBadge(o)} ${linecardBadges(o.linecard)}</div>` : ""}
+      ${tagLine(o)}
       ${o.rejection_note ? html`<div class="s">${o.rejection_note}</div>` : ""}
       ${compsLine(o.comps, "s")}
       ${o.bucket === "not_useful" ? html`<div class="reject">rejected: ${REJECT[o.rejected_by] || o.rejected_by || "score below 35"}</div>` : ""}</div>
@@ -121,13 +141,16 @@ export async function render(el, { params, ctx, isCurrent }) {
         ${sel("label", "Your label", f.label, [["", "Any"], ...Object.entries(LABELS)])}
         ${sel("samc", "SAM.gov status", f.samc, [["", "Any"], ["1", "Cancelled on SAM.gov"], ["0", "Not cancelled"]])}
         ${sel("lc", "TD SYNNEX", f.lc, [["", "Any"], ["match", "On TD SYNNEX line card"], ["gap", "Not on TD SYNNEX (gap)"], ["none", "No line-card match"]])}
+        ${sel("tier", "Line-card tier", f.tier, [["", "Any tier"], ["direct", "TD SYNNEX Direct"], ["shared", "TD SYNNEX Shared (DLT)"], ["none", "Not on card"]])}
         ${sel("cfit", "$25K credit fit", f.cfit, [["", "Any"], ["fits", "$25K Credit Fit"], ["borderline", "Near $25K Credit Limit"], ["over", "Over $25K Credit"], ["unknown", "Credit Fit Unknown"]])}
+        ${sel("traps", "Traps", f.traps, [["", "Any"], ["has", "Has a trap"], ["hide", "Hide traps"]])}
         ${sel("sort", "Sort by", f.sort, [["score", "Best score"], ["deadline", "Deadline"], ["posted", "Newest posted"], ["updated", "Recently changed"], ["jev", "Jev fit"]])}
       </div>
       <div class="filters-2">
         <div class="chips" role="group" aria-label="Buckets">
           <button type="button" class="chip" data-bucket="interested" aria-pressed="${f.bucket.includes("interested")}">Interested · 50+</button>
           <button type="button" class="chip" data-bucket="maybe" aria-pressed="${f.bucket.includes("maybe")}">Maybe · 35–49</button>
+          <button type="button" class="chip" data-nmr="1" aria-pressed="${f.nmr}" title="13 CFR 121.406(d): Total Small Business set-asides under the $350,000 SAT are exempt from the Nonmanufacturer Rule.">SBA NMR-Exempt</button>
         </div>
         <label class="switch"><input type="checkbox" name="nu" ${f.nu ? "checked" : ""}> Include not useful (shows why each was rejected)</label>
         <label class="switch"><input type="checkbox" name="passed" ${f.passed ? "checked" : ""}> Show ones I passed on (No-bid, Not interested, Lost, Not useful, Cancelled)</label>
@@ -198,6 +221,13 @@ export async function render(el, { params, ctx, isCurrent }) {
     apply();
   });
   form.addEventListener("click", (e) => {
+    const nmr = e.target.closest("[data-nmr]");
+    if (nmr) {
+      f.nmr = nmr.getAttribute("aria-pressed") !== "true";
+      nmr.setAttribute("aria-pressed", String(f.nmr));
+      apply();
+      return;
+    }
     const c = e.target.closest("[data-bucket]");
     if (!c) return;
     const b = c.dataset.bucket, on = c.getAttribute("aria-pressed") !== "true";

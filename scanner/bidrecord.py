@@ -421,7 +421,7 @@ def julio_answered():
 
 # Bump when the brief's shape or labeling changes, so bots holding an old ETag
 # fetch the new form even if nothing about the bid changed.
-BRIEF_FORMAT = 5   # 3: notice.version; 4: sam_cancelled, bot_assessment.stale; 5: TD SYNNEX line card & $25K credit fit
+BRIEF_FORMAT = 6   # 5: line card; 6: line-card tier (direct / shared / none)
 
 
 def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) -> str:

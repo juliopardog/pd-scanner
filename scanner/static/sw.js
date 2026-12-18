@@ -1,6 +1,6 @@
 // Service worker: caches the app shell only. Data always comes from the network;
 // when offline the page itself shows the last data it loaded (see js/api.js).
-const SHELL = "pd-shell-v2";
+const SHELL = "pd-shell-v3";
 const FILES = [
   "/app/", "/app/index.html", "/app/css/app.css", "/app/manifest.webmanifest",
   "/app/js/app.js", "/app/js/api.js", "/app/js/ui.js",

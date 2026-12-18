@@ -1,6 +1,6 @@
 import { api, get, patch, post, put } from "../api.js";
 import {
-  creditFitBadge, linecardBadges, originBadge,
+  creditFitBadge, linecardBadges, nmrBadge, originBadge, trapBadges,
   agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS, sourceBadge,
   labelBadge, fitStaleBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, samCancelledBadge, scoreRing,
   setAsideBadge, skeleton, staleNoteBadge, toast, trackName, TZ,
@@ -71,7 +71,7 @@ function linecardCard(lc, noticeId) {
       ${fit.basis ? html`<div class="muted"><span class="label">Value basis</span> ${fit.basis}${fit.confidence && fit.confidence !== "UNKNOWN" ? ` (${fit.confidence})` : ""}</div>` : ""}
       ${vendors.length ? html`<div><div class="label" style="margin-bottom:6px">Matched on TD SYNNEX March 2026 line card</div>
         <ul class="reasons">${vendors.map((v) => html`<li>
-          <span class="badge okb">${v.channel_label || v.channel}</span>
+          <span class="badge ${v.tier === "shared" ? "lc-shared" : "okb"}">${v.tier === "direct" ? "TD SYNNEX Direct" : v.tier === "shared" ? "TD SYNNEX Shared (DLT)" : (v.channel_label || v.channel)}</span>
           <span><strong>${v.display || v.name}</strong> <span class="muted">(${v.name}${(v.sources || []).length ? ` · in ${v.sources.join(", ")}` : ""})</span></span>
         </li>`)}</ul></div>`
         : html`<div class="muted">No TD SYNNEX line-card OEMs detected in this notice's title, description or document names.</div>`}
@@ -600,6 +600,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
         ${(s.flags || []).length ? html`<div class="row" style="margin-top:8px">${flagBadges(s.flags)}</div>` : ""}
         ${o.sam_cancelled_at ? html`<div class="row" style="margin-top:8px">${samCancelledBadge(o)}</div>` : ""}
         ${d.linecard && ((d.linecard.vendors || []).length || (d.linecard.gaps || []).length || (d.linecard.credit_fit && d.linecard.credit_fit.status !== "unknown")) ? html`<div class="row" style="margin-top:8px">${linecardBadges(d.linecard)}</div>` : ""}
+        ${d.nmr_exempt_sweet_spot || (d.traps || []).length ? html`<div class="row" style="margin-top:8px">${nmrBadge(d)} ${trapBadges(d.traps)}</div>` : ""}
+        ${(d.traps || []).length ? html`<div class="stack small" style="margin-top:6px">${d.traps.map((t) => html`<div><span class="badge warnb">${t.label}</span> <span class="muted">${t.evidence}</span></div>`)}</div>` : ""}
       </div>
       <div class="stack" style="align-items:flex-end">
 
