@@ -93,7 +93,7 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Bot webhooks and subscriptions | `scanner/subscriptions.py` |
 | Distributor credit lines and quotes | `scanner/distributors.py`, `scanner/distributors_api.py` |
 | Expiring-contract radar (USAspending) | `scanner/recompetes.py`, `GET /api/recompetes`, `python -m scanner scan-recompetes` |
+| Bid readiness countdown, checklist, hygiene archive | `scanner/readiness.py`, `scanner/readiness_api.py`, `static/js/views/readiness.js` |
 | Login and sessions | `scanner/auth.py`, `_authenticate` in `scanner/api.py` |
 | Backups | `ops/backup.sh`, `ops/restore.sh`, README "Monitoring & backups" |
 | Georgia GPR on the main board | `scanner/gpr_scraper.py` (`python -m scanner scan-gpr`, `POST /api/gpr/sync`) |
-| Attachment PDF trap badges, TD SYNNEX tier | `scanner/attachments.py`, `scanner/pdf_traps.py` (`python -m scanner fetch-attachments`, `/api/attachments/*`) |
