@@ -17,9 +17,11 @@ from .config import load_profiles
 from .db import engine, gpr_events, opportunities, scores, utcnow
 from .scoring import profile_hash
 
-LEAD_SOURCES = ("gpr", "manual", "pardo")   # pardo = imported from pardo.db
-# bulk_csv and api are SAM. A blank source is an older SAM row from before the
-# column existed, so it stays in the SAM checks.
+# pardo = imported from pardo.db. fedconnect, dibbs and portal are leads a bot
+# pushed from somewhere other than SAM.gov (POST /opportunities/ingest).
+# bulk_csv, api, and an unenriched "sam" row are SAM: a later scan may adopt
+# them. A blank source is an older SAM row from before the column existed.
+LEAD_SOURCES = ("gpr", "manual", "pardo", "fedconnect", "dibbs", "portal")
 
 
 def is_lead_source(source: Optional[str]) -> bool:

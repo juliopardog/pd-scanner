@@ -1,6 +1,6 @@
 import { api, get, patch, post, put } from "../api.js";
 import {
-  creditFitBadge, linecardBadges,
+  creditFitBadge, linecardBadges, originBadge,
   agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
   labelBadge, fitStaleBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, samCancelledBadge, scoreRing,
   setAsideBadge, skeleton, staleNoteBadge, toast, trackName, TZ,
@@ -584,7 +584,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
         <div class="muted" style="margin-top:6px">${agency(o)}</div>
         <div class="row" style="margin-top:12px">
           ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
-          ${laneBadge(s.lane)} ${captureBadge(s.pursuit)}
+          ${laneBadge(s.lane)} ${captureBadge(s.pursuit)} ${originBadge(o)}
           ${bucketBadge(s.bucket)} ${due(o.response_deadline, { long: true })}
         </div>
         ${(s.flags || []).length ? html`<div class="row" style="margin-top:8px">${flagBadges(s.flags)}</div>` : ""}

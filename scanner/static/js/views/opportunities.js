@@ -1,7 +1,7 @@
 import { get } from "../api.js";
 import {
   agency, bucketBadge, captureBadge, due, empty, errorBox, html, LABELS, labelBadge, laneBadge, LANES, linecardBadges,
-  mount, num, place, REJECT, samCancelledBadge, scoreRing, setAsideBadge, skeleton, trackName,
+  mount, num, originBadge, place, REJECT, samCancelledBadge, scoreRing, setAsideBadge, skeleton, trackName,
 } from "../ui.js";
 import { compsLine } from "./awardintel.js";
 
@@ -78,7 +78,8 @@ function row(o) {
   return html`
   <a class="orow" href="#/opp/${encodeURIComponent(o.notice_id)}">
     <div class="c-score">${scoreRing(o.score, { size: "sm", bucket: o.bucket })}</div>
-    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)} ${linecardBadges(o.linecard)} ${o.rejection_reason ? labelBadge(o.rejection_reason) : ""} ${samCancelledBadge(o)}</div>
+    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)} ${o.rejection_reason ? labelBadge(o.rejection_reason) : ""} ${samCancelledBadge(o)}</div>
+      ${(o.manual_ingest || (o.linecard && ((o.linecard.vendors || []).length || (o.linecard.gaps || []).length))) ? html`<div class="s tags">${originBadge(o)} ${linecardBadges(o.linecard)}</div>` : ""}
       ${o.rejection_note ? html`<div class="s">${o.rejection_note}</div>` : ""}
       ${compsLine(o.comps, "s")}
       ${o.bucket === "not_useful" ? html`<div class="reject">rejected: ${REJECT[o.rejected_by] || o.rejected_by || "score below 35"}</div>` : ""}</div>
