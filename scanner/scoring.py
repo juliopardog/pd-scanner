@@ -29,8 +29,8 @@ from functools import lru_cache
 
 from sqlalchemy import insert, select, update
 
-from . import geo
-from .db import document_checks, engine, jev_assessments, opportunities, score_history, scores, utcnow
+from . import geo, nmr
+from .db import document_checks, engine, jev_assessments, opportunities, score_history, scores, utcnow, value_estimates
 
 MAX_KEYWORD_POINTS = 40
 MAX_NEGATIVE_POINTS = 60
@@ -135,15 +135,28 @@ NONE_SET_ASIDE = "NONE"
 STRONG_BASES = ("pop", "zip", "text")
 
 
-def normalize_set_aside(code) -> str | None:
+def normalize_set_aside(code, description=None) -> str | None:
     """SAM writes 'no set-aside' as blank, NONE, null or '[""]', and sometimes
     wraps a code as '["SBA"]'. Returns the bare code, or None for no set-aside."""
-    if code is None:
+    c = str(code or "").strip().strip("[]").strip().strip('"').strip()
+    if not c or c.upper() in ("NULL", "N/A"):
+        c = (description or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9]+", c) and not nmr.is_total_small_business(None, c):
+            return None
+    if c.upper() in ("NONE", "UNRESTRICTED", "NO SET ASIDE USED", "NO SET-ASIDE USED"):
         return None
-    c = str(code).strip().strip("[]").strip().strip('"').strip()
-    if not c or c.upper() in ("NONE", "NULL", "N/A"):
-        return None
-    return c
+    if nmr.is_total_small_business(None, c):
+        return "SBA"
+    return {"BICIV": "BICiv", "VSBCIV": "VSBCiv"}.get(c.upper(), c.upper())
+
+
+def set_aside_family(code: str | None) -> str:
+    """Reporting only. Keep the original program code for eligibility."""
+    if code in ("SDVOSBC", "SDVOSBS"):
+        return "SDVOSBC"
+    if code in ("VOSBC", "VOSB", "VSA", "VSS"):
+        return "VOSBC"
+    return code or NONE_SET_ASIDE
 
 
 @lru_cache(maxsize=512)
@@ -315,7 +328,7 @@ def _geography(mode: str, lane_cfg: dict, loc: dict, targets: dict, title: str, 
 # they never reject a notice, never touch a label or status, and a down-rank
 # never pushes a notice that would be shown (maybe+) to "not useful".
 
-VET_CODES = ("SDVOSBC", "SDVOSBS", "VOSB", "VSA", "VSS")   # Pardo: VetCert SDVOSB + VOSB
+VET_CODES = ("SDVOSBC", "SDVOSBS", "VOSBC", "VOSB", "VSA", "VSS")   # Pardo: VetCert SDVOSB + VOSB
 HUBZONE_WATCH_TEXT = "HUBZone watch (certification pending, not bid-ready)"
 DISCOVERY_DEFAULTS = {
     "vet_set_aside": {"points": 5, "codes": list(VET_CODES)},
@@ -516,7 +529,7 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
 
     # ---- hard filters --------------------------------------------------
     set_asides = profile.get("set_asides") or {}
-    code = normalize_set_aside(opp.get("set_aside_code"))
+    code = normalize_set_aside(opp.get("set_aside_code"), opp.get("set_aside"))
     sa_status = _set_aside_status(code, profile)
     if sa_status == "untargeted":
         return reject("set_aside", f"set-aside {code or 'none'} not targeted")
@@ -582,8 +595,25 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     # Georgia SLED bids have no FAR set-aside. The flooring track's
     # no_set_aside: false rule is for federal notices; it must not drop a GPR lead.
     sled = (opp.get("source") or "") in ("gpr", "portal_email")
+    sam = (opp.get("source") or "") in ("", "api", "bulk_csv", "sam")
+    reseller = sam and naics == "541519" and intake.get("hardware_only_541519")
+    if reseller and not nmr.reseller_product(title, body):
+        if not keep:
+            return reject("hardware_only", "NAICS 541519 needs a hardware product to deliver")
+        flag("KEPT_BY_LABEL", "No clear hardware delivery under NAICS 541519")
+        reseller = False
+
+    sweet = None
+    if sam and code == "SBA" and intake.get("sba_hardware_points"):
+        sweet = nmr.assess(code, naics, title=title, description=body, notice_type=opp.get("type"),
+                           est=opp.get("est"), award_amount=opp.get("award_amount"))["nmr_exempt_reason"]
+
     for track_id, track in (profile.get("tracks") or {}).items():
         rel, why = _score_track(opp, track, title, body, docs, doc_cfg)
+        hardware_delivery = (sweet or reseller) and track_id == "resell_supply"
+        if hardware_delivery and rel < min_relevance:
+            why.append(f"+{min_relevance - rel:g} hardware delivery meets supply lane minimum")
+            rel = min_relevance
         lane = lane_for(opp, track_id, profile)
         lane_cfg = lanes_cfg.get(lane) or {}
         block = None
@@ -603,7 +633,9 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
         mode = lane_cfg.get("geography") or ("remote" if track.get("remote_ok") else "onsite")
         geo_pts, geo_why, geo_reject = _geography(mode, lane_cfg, loc, targets, title, text,
                                                   remote_pass, jev_it_remote)
-        if block is None and geo_reject:
+        if hardware_delivery and mode == "delivery" and (geo_reject or geo_pts < 0):
+            geo_pts, geo_why = 0, "+0 hardware delivery ships nationwide"
+        elif block is None and geo_reject:
             block = ("geography", geo_reject)
         cand = {"track": track_id, "lane": lane, "rel": rel, "why": why, "geo_pts": geo_pts,
                 "geo_why": geo_why, "block": block, "dominant_why": dominant_why}
@@ -612,6 +644,9 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
         if best is None or cand["rank"] > best["rank"]:
             best = cand
 
+    supply = cands.get("resell_supply")
+    if (sweet or reseller) and supply and not supply["block"]:
+        best = supply
     if best is None:
         return reject("no_tracks", "profile has no tracks")
     promoted_track = False
@@ -692,6 +727,10 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     # ---- discovery re-aim (profile `discovery:`): boosts, watch flags, down-ranks
     disc_boost, disc_down, disc_hz = _discovery_adjust(opp, profile, best["track"], code, title, body,
                                                        flag, flags, reasons)
+    if sweet and best["track"] == "resell_supply":
+        points = intake["sba_hardware_points"]
+        total += points
+        flag("SBA_NMR_SWEET_SPOT", f"+{points:g} SBA hardware. {sweet}")
     total += disc_boost
     before_down = max(0.0, min(100.0, total))
     total -= disc_down
@@ -796,6 +835,11 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
     stats = {}
     with engine.begin() as conn:
         opps = [dict(r._mapping) for r in conn.execute(select(opportunities))]
+        estimates = {r.notice_id: dict(r._mapping) for r in conn.execute(select(
+            value_estimates.c.notice_id, value_estimates.c.rung,
+            value_estimates.c.est_value_low, value_estimates.c.est_value_high))}
+        for opp in opps:
+            opp["est"] = estimates.get(opp["notice_id"])
         with_docs = {r.notice_id for r in conn.execute(
             select(document_checks.c.notice_id).where(document_checks.c.chars > 0))}
         jev_by_id = {r.notice_id: {"fit": r.fit, "it_remote": r.it_remote, "line": r.line}
@@ -855,6 +899,10 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                 s = score_notice(opp, profile, doc_text=docs_for(opp["notice_id"])
                                  if _doc_settings(profile) else "",
                                  jev=jev_by_id.get(opp["notice_id"]), label=label)
+                # The new intake gate must not remove existing matches from the board.
+                if prev and prev[3] != "not_useful" and s["rejected_by"] == "hardware_only":
+                    counts["skipped"] += 1
+                    continue
                 if opp["notice_id"] in superseded and s["bucket"] != "not_useful":
                     s.update(bucket="not_useful", rejected_by="duplicate")
                     s["reasons"] = s["reasons"] + [f"REJECTED (duplicate): newer notice {superseded[opp['notice_id']]} for same solicitation"]

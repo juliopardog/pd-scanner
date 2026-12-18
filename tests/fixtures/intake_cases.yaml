@@ -10,7 +10,7 @@
 - id: no_set_aside_license_resell
   notice:
     title: Bitwarden Password Manager Software Licenses
-    naics: "541519"
+    naics: "513199"
     psc: 7A21
     set_aside_code: null
     office_state: VA

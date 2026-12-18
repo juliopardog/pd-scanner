@@ -187,7 +187,7 @@ def test_nmr_sweet_spot_rules():
     assert "13 CFR 121.406(d)" in yes["nmr_exempt_reason"]
     assert "$350,000" in yes["nmr_exempt_reason"]
 
-    unknown = nmr.assess("SBA", "541519", title="IT support", award_amount=None,
+    unknown = nmr.assess("SBA", "541519", title="Laptop delivery", award_amount=None,
                          est={"rung": "unknown", "est_value_low": None, "est_value_high": None})
     assert unknown["nmr_exempt_sweet_spot"] is True
 
@@ -322,7 +322,7 @@ def test_api_filters_badges_and_untrusted_evidence(fresh_db):
           est_low=80000, est_high=120000)
     _seed("D-HPE", "HP Enterprise ProLiant servers", set_aside="SDVOSBC", naics="334111")
     _seed("D-APC", "APC Smart-UPS 1500", set_aside="SBA", naics="334111", award_amount="$20,000")
-    _seed("D-SWEET", "Computer equipment", set_aside="SBA", naics="541519")
+    _seed("D-SWEET", "Computer monitors", set_aside="SBA", naics="541519")
     _seed("D-BIG", "Server hardware", set_aside="SBA", naics="334111", award_amount="$500,000")
     _seed("D-VET", "Laptop refresh", set_aside="VOSBC", naics="334111", award_amount="$40,000")
     _seed("D-ERATE", "Cabling", description=f"Mandatory site visit on {future}. Vendors need an E-Rate SPIN.",

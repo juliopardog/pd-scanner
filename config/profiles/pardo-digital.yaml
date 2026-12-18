@@ -18,6 +18,7 @@ set_asides:
   SDVOSBS: 20   # SDVOSB sole source
   VSA: 15       # VA veteran-owned set-aside
   VSS: 15       # VA veteran-owned sole source
+  VOSBC: 15
   VOSB: 15      # veteran-owned small business set-aside (Pardo: VetCert VOSB since 2026-11-03)
   SBA: 5        # Total small business set-aside
   SBP: 3        # Partial small business set-aside
@@ -132,7 +133,6 @@ tracks:
       "541511": 25
       "541512": 25
       "541513": 20
-      "541519": 20
       "518210": 25
       "541430": 10
       "611420": 10
@@ -232,6 +232,7 @@ tracks:
     remote_ok: true        # delivery: the buyer's state does not pin the work
     no_set_aside: true
     naics:
+      "541519": 20         # IT value-added resellers, hardware deliveries only
       "334111": 20         # electronic computer manufacturing
       "423430": 20         # computer & software merchant wholesalers
       "423220": 15         # home furnishing wholesalers (carpet, floor coverings)
@@ -312,6 +313,8 @@ tracks:
 # ---- Intake: lanes, capture notices, review flags (Gap 1) -------------------
 # Which notices are kept and how they are routed, on top of the tracks above.
 intake:
+  hardware_only_541519: true  # Route product deliveries to supply lane C
+  sba_hardware_points: 15    # Total small business below SAT or amount unknown
   # Set-asides you are NOT certified for. Bids under them are rejected; a
   # Sources Sought / Presolicitation under them is kept as a capture lead with
   # the CERTIFICATION flag (teaming angle?), never above "maybe".
@@ -376,7 +379,7 @@ intake:
   # notice is never dropped on NAICS alone).
   naics_lanes:
     "541512": B
-    "541519": B
+    "541519": C
     "541513": B
     "541511": B
     "518210": B
@@ -435,7 +438,7 @@ discovery:
   # notice from the 236220 and OEM-resale down-ranks below.
   vet_set_aside:
     points: 5
-    codes: [SDVOSBC, SDVOSBS, VOSB, VSA, VSS]
+    codes: [SDVOSBC, SDVOSBS, VOSBC, VOSB, VSA, VSS]
   # 1b. VA Network Contract Office 7 (Southeast: GA/SC/AL), solicitation 36C247...
   # or an office naming NCO 7, for the IT/cloud track and flooring (238330).
   va_nco7:
