@@ -1141,6 +1141,46 @@ distributor_quotes = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False),
 )
 
+# ------------------------------------------- bid readiness (scanner/readiness.py) ---
+# One row per notice someone touched on the Readiness page: the four checklist
+# flags and the hygiene-archive state. Archiving only takes a bid out of the
+# Readiness queue; the lead, its status and the Opportunities list are untouched.
+# New tables only; nothing here is ever deleted.
+opportunity_readiness = Table(
+    "opportunity_readiness", metadata,
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), primary_key=True),
+    Column("has_folder", Boolean, nullable=True),
+    Column("has_compliance_matrix", Boolean, nullable=True),
+    Column("has_pricing_workbook", Boolean, nullable=True),
+    # null = follow the distributor quotes; true/false = set by hand
+    Column("distributor_quote_override", Boolean, nullable=True),
+    Column("notes", Text, nullable=True),
+    Column("hygiene_archived", Boolean, nullable=True, default=False, index=True),
+    Column("archived_at", DateTime(timezone=True), nullable=True),
+    Column("archived_by", String(64), nullable=True),
+    Column("archive_reason", Text, nullable=True),
+    Column("archived_prev_status", String(32), nullable=True),
+    Column("restored_at", DateTime(timezone=True), nullable=True),
+    Column("restored_by", String(64), nullable=True),
+    Column("updated_by", String(64), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=True, default=utcnow),
+    Column("updated_at", DateTime(timezone=True), nullable=True, default=utcnow),
+)
+
+# Append-only history of Readiness actions: archive, restore, checklist.
+opportunity_hygiene_audit = Table(
+    "opportunity_hygiene_audit", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), nullable=False, index=True),
+    Column("action", String(16), nullable=False, index=True),     # archive | restore | checklist
+    Column("actor", String(64), nullable=False),
+    Column("actor_kind", String(16), nullable=True),               # human | owner | bot | local
+    Column("previous_status", String(32), nullable=True),          # the lead's status at the time
+    Column("reason", Text, nullable=True),
+    Column("detail", JSON, nullable=True),                         # checklist: {field: [before, after]}
+    Column("created_at", DateTime(timezone=True), nullable=False, default=utcnow, index=True),
+)
+
 
 # ------------------------------------ expiring-contract re-compete radar ---
 # USAspending contracts whose period of performance ends inside the forecast
@@ -1381,6 +1421,11 @@ def ensure_schema() -> None:
         # GPR board-sync log (scanner.gpr_scraper). New table only; no lead is rewritten.
         if "gpr_sync_runs" not in inspect(conn).get_table_names():
             gpr_sync_runs.create(conn)
+        # Bid readiness checklist and hygiene archive (scanner.readiness). New tables only.
+        have = set(inspect(conn).get_table_names())
+        for t in (opportunity_readiness, opportunity_hygiene_audit):
+            if t.name not in have:
+                t.create(conn)
 
 
 def init_db() -> None:
