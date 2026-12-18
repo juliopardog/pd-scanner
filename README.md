@@ -130,6 +130,15 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
     incumbents and a small per-NAICS sweep each cycle. An award with no potential end
     date is never flagged. `GET /recompete-watch[?naics=541512]`, the **Recompetes**
     page, and a badge on the notice's award card.
+  - **Expiring-contract radar:** a separate list of federal contracts (types A–D)
+    whose *current* end date falls inside the next 180 days (or a window you set),
+    in Pardo's target NAICS, from $10,000 to $150,000. Place of performance is
+    Georgia, plus VA VISN 7 (`36C247`) in Alabama and South Carolina. DLA Aviation,
+    DLA Weapons Support, DLA Troop Support, and national DLA NSN/OEM parts orders
+    are left out. Descriptions are matched to the TD SYNNEX line card (`direct` vs
+    `shared`). `python -m scanner scan-recompetes`, `POST /api/recompetes/sync`,
+    and the **Re-Competes** page. A USAspending outage is recorded and does not
+    touch a lead. Rows already stored are never deleted.
   - Shown on the lead page ("Who won this before"), in `GET /opportunities/{id}/awards`
     (`intel`), on `GET /opportunities/{id}` (`award_intel`), and in the bot brief
     (`awards.intel`, plus plain-text lines).
@@ -529,6 +538,10 @@ the public URL.
 | `GET /bots`, `GET /settings` | Per-author activity; read-only setup (no secrets) |
 | `GET /opportunities/{id}/awards` | Award history + award intel (USAspending): `intel.incumbent` (candidates with `confidence` HIGH/MEDIUM/LOW + `reason`, or "no incumbent found"), `intel.top_recipients` (SDVOSB/VOSB/small true/false/null), `intel.subcontracting` (incumbents' subs, primes that subcontract + their subs), `intel.recompete_watch`, and `comps` (pricing comps, see below). `status: "not applicable"` for state/local leads. `POST` refreshes now |
 | `GET /recompete-watch[?naics=541512]` | Cached federal awards under Pardo's NAICS whose potential end date is 6–18 months out, soonest first, with the notices whose likely incumbent they are. Read-only, no USAspending request |
+| `GET /api/recompetes` | Expiring-contract radar (current end date, Georgia + VISN 7). Filters: `office`, `window` (30/60/90/180), `dollar_band`, `min_amount`, `max_amount`, `incumbent`, `td_synnex_direct`, `lane`, `set_aside`, `q`. Summary counts included. Agency text is listed in `untrusted_fields` |
+| `GET /api/recompetes/status` | Latest USAspending sync run and how many contracts are stored |
+| `POST /api/recompetes/sync` | Pull USAspending now. Optional `days`, `start_date`, `end_date`, `min_amount`, `max_amount`, `dry_run`. **502** with the run record when USAspending cannot be reached. Does not change a lead |
+| `GET /api/recompetes/{award_id}` | One stored contract by PIID or USAspending generated id |
 | `GET /command-center?needs_limit=25&bids_limit=25&research_limit=10` | One read-only call for a command-center page: Needs Julio (pending proposals, open questions), open bids he marked bid (soonest deadline first), newest award/competitor/partner facts and award lookups. Limits capped at 100/100/50. Writes nothing, not even the token's last-used time |
 | `GET`/`POST /opportunities/{id}/outreach` | Outreach & Quotes: list contacts (each with its email trail, oldest first), the kill gate and the summary / add a contact `{company, role, status, contact_name?, email?, ask?, quote_price?, net_terms?, flags?, waiting_on?, next_step?, follow_up?}` |
 | `GET`/`PATCH /opportunities/{id}/outreach/{contact_id}` | One contact / change any of its fields (send only what changes; `null` clears) |
