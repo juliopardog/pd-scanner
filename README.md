@@ -141,6 +141,25 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
     (2/4/8 s or Retry-After). Never the SAM.gov key or quota. Failures are stored per
     part and retried after 12 h. They never block scoring, alerts or the cycle, and no
     lead, label, status or score is ever changed.
+- **Pricing comps on every notice card (same lookup, no extra request):** each row of
+  the Opportunities list, the Brief's cards and the Pipeline cards show one muted line,
+  e.g. "Comps PEACH FLOORS LLC $180K · Jan 2023 · SDVOSB +5 more" (hover for the rest
+  and why each is a comp). The lead page's "Who won this before" card opens with a
+  **Recent comps** table (winner, amount, date, set-aside, why it's a comp, USAspending
+  link). Comps are real past awards from the stored lookup, deduplicated by contract
+  number, most specific first: a contract the notice cites as current/previous, then the
+  possibly-current contract, then the same buying office + NAICS, the same office +
+  PSC, the same NAICS (state or agency), the same agency + PSC; newest first within
+  each. The date is the date the award was signed ("Base Obligation Date"); lookups
+  made before this field was stored show the start date until their next refresh. The
+  set-aside comes only from an award detail page already cached (likely incumbents,
+  recompete sweep); otherwise it shows "—" (unknown, never guessed). States: *Comps
+  pending* (not looked up yet), *No comps found*, *Comps unavailable* (last lookup
+  failed); state/local leads show no line. Never looked-up notices are looked up first
+  each cycle (Bid, then Research, then Interested labels, then matches by score), within
+  the same 20-notice / 400-request limits. API: `comps` on every `GET /opportunities`
+  item (top 3, one batched read per page), on `GET /opportunities/{id}` and
+  `GET/POST /opportunities/{id}/awards` (top 5), and `awards.comps` in the bot brief.
 - **Versions:** an amended notice gets a new version and is re-scored. A material
   change (due date, set-aside, award value, location, …) re-alerts as
   `opportunity.updated` with `alert_label` set to `Amendment to <solicitation number>`.
@@ -507,7 +526,7 @@ the public URL.
 | `GET /opportunities?...&set_aside=SDVOSBC&due_within_days=7&sort=deadline&labels=bid` | Extra filters; each item now also carries `label`, `annotation_count` and the latest `fit_score` |
 | `GET /proposals?status=pending` / `PATCH /proposals/{id}` `{status, note}` | List proposals with the YAML edit; accept/reject is **human only** (bots get 403) |
 | `GET /bots`, `GET /settings` | Per-author activity; read-only setup (no secrets) |
-| `GET /opportunities/{id}/awards` | Award history + award intel (USAspending): `intel.incumbent` (candidates with `confidence` HIGH/MEDIUM/LOW + `reason`, or "no incumbent found"), `intel.top_recipients` (SDVOSB/VOSB/small true/false/null), `intel.subcontracting` (incumbents' subs, primes that subcontract + their subs), `intel.recompete_watch`. `status: "not applicable"` for state/local leads. `POST` refreshes now |
+| `GET /opportunities/{id}/awards` | Award history + award intel (USAspending): `intel.incumbent` (candidates with `confidence` HIGH/MEDIUM/LOW + `reason`, or "no incumbent found"), `intel.top_recipients` (SDVOSB/VOSB/small true/false/null), `intel.subcontracting` (incumbents' subs, primes that subcontract + their subs), `intel.recompete_watch`, and `comps` (pricing comps, see below). `status: "not applicable"` for state/local leads. `POST` refreshes now |
 | `GET /recompete-watch[?naics=541512]` | Cached federal awards under Pardo's NAICS whose potential end date is 6–18 months out, soonest first, with the notices whose likely incumbent they are. Read-only, no USAspending request |
 | `GET /command-center?needs_limit=25&bids_limit=25&research_limit=10` | One read-only call for a command-center page: Needs Julio (pending proposals, open questions), open bids he marked bid (soonest deadline first), newest award/competitor/partner facts and award lookups. Limits capped at 100/100/50. Writes nothing, not even the token's last-used time |
 | `GET`/`POST /opportunities/{id}/outreach` | Outreach & Quotes: list contacts (each with its email trail, oldest first), the kill gate and the summary / add a contact `{company, role, status, contact_name?, email?, ask?, quote_price?, net_terms?, flags?, waiting_on?, next_step?, follow_up?}` |

@@ -481,6 +481,11 @@ def _awards_compact(conn, notice_id: str) -> Optional[dict]:
     sim = res.get("similar") or {}
     out = {"checked_at": _iso(r.fetched_at), "similar_count": sim.get("count"),
            "sdvosb_count": sim.get("sdvosb_count")}
+    from . import awards
+    try:      # pricing comps for BidSculper / Bid Writer (same shape as GET /opportunities/{id}/awards)
+        out["comps"] = awards.comps_one(notice_id, awards.COMPS_DETAIL, conn=conn)
+    except Exception as e:
+        out["comps"] = awards.comps_state("error", error=f"{type(e).__name__}: {e}"[:200])
     intel = res.get("intel")
     if isinstance(intel, dict) and "incumbent" in intel:
         block = award_intel.brief_block(intel)
@@ -668,6 +673,15 @@ def brief_text(b: dict) -> str:
                            + (f", incumbent {a['likely_incumbent']}" if a.get("likely_incumbent") else ""))
         from .award_intel import brief_lines as award_lines
         outside += award_lines(a.get("intel"))
+        cp = a.get("comps") or {}
+        if cp.get("items"):
+            from .awards import comp_line
+            med = cp.get("median_amount")
+            outside.append(f"pricing comps (USAspending, {cp.get('count')} found"
+                           + (f", median ${med:,.0f}" if isinstance(med, (int, float)) else "") + "):")
+            outside += [f"  comp: {comp_line(c)}" for c in cp["items"]]
+        elif cp.get("status") == "none":
+            outside.append("pricing comps: none found (USAspending)")
     if b.get("bot_assessment"):
         a = b["bot_assessment"]
         outside.append(f"assessment ({a['by']}, fit {a['fit']}): {a['text']}")

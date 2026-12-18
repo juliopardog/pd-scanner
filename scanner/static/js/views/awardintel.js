@@ -124,3 +124,60 @@ export function intelSection(intel) {
   return html`${intel.status === "partial" ? html`<p class="small warn" style="margin:0 0 8px">Partly loaded (a USAspending lookup failed or hit this scan's request cap); the rest fills in on a later scan.</p>` : ""}
     ${incumbentBlock(intel.incumbent)}${recipientsBlock(intel.top_recipients)}${subcontractingBlock(intel.subcontracting)}`;
 }
+
+// ---------------------------------------------------------------- pricing comps
+// Built by the API from the stored USAspending lookup (awards.comps): real past
+// awards, most specific first. A missing field shows "—"; nothing is guessed.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const BASIS_SHORT = {
+  predecessor: "cited contract", likely_current: "possibly current", office: "same office",
+  office_psc: "same office, PSC", similar: "same NAICS", agency_psc: "same agency, PSC",
+};
+
+/** "2025-03-14" -> "Mar 2025" (read as a plain date, no time-zone shift). */
+export function monthYear(d) {
+  const m = /^(\d{4})-(\d{2})/.exec(d || "");
+  return m ? `${MONTHS[Number(m[2]) - 1] || ""} ${m[1]}`.trim() : "";
+}
+
+function compText(c) {
+  return [c.recipient || "Unknown", usd(c.amount), monthYear(c.date), c.set_aside].filter(Boolean).join(" · ");
+}
+
+function compTitle(cp) {
+  const lines = (cp.items || []).map((c) => `${compText(c)} (${c.basis_label || c.basis}${c.date_kind === "start" ? "; date is the start date" : ""})`);
+  if (cp.median_amount != null) lines.push(`Median of ${cp.count} found: ${usd(cp.median_amount)}`);
+  lines.push("Past federal awards from USAspending.gov");
+  return lines.join("\n");
+}
+
+/** One muted line for a notice card or list row: "Comps: ACME LLC · $412K · Mar 2025 · SDVOSB  +2 more".
+ *  No links inside (the whole row is already a link). `cls` fits the host: "s" in list rows. */
+export function compsLine(cp, cls = "small muted") {
+  if (!cp || cp.status === "not applicable") return "";
+  const box = (body, title = "") => html`<div class="${cls} comps" title="${title}">${body}</div>`;
+  if (cp.status === "pending") return box("Comps pending", "Past awards are looked up on the next scans.");
+  if (cp.status === "error") return box("Comps unavailable", cp.error || "");
+  if (!cp.items || !cp.items.length) return box("No comps found", "USAspending had no similar past awards for this notice.");
+  const c = cp.items[0];
+  const more = cp.count - 1;
+  return box(html`<span class="label">Comps</span> <strong>${c.recipient || "Unknown"}</strong> ${usd(c.amount)}${c.date ? ` · ${monthYear(c.date)}` : ""}${c.set_aside ? ` · ${c.set_aside}` : ""}${more > 0 ? html` <span class="muted">+${more} more</span>` : ""}`,
+    compTitle(cp));
+}
+
+/** "Recent comps" table at the top of the lead page's "Who won this before" card. */
+export function compsTable(cp) {
+  if (!cp || cp.status === "not applicable" || cp.status === "pending") return "";
+  const head = html`<div class="label" style="margin:0 0 4px">Recent comps${cp.median_amount != null ? html` <span class="muted">· median ${usd(cp.median_amount)} of ${cp.count}</span>` : ""}</div>`;
+  if (cp.status === "error") return html`<div class="comps-block">${head}<p class="small muted" style="margin:0 0 12px">Comps unavailable${cp.error ? ` (${cp.error})` : ""}.</p></div>`;
+  if (!cp.items || !cp.items.length) return html`<div class="comps-block">${head}<p class="small muted" style="margin:0 0 12px">No comps found.</p></div>`;
+  return html`<div class="comps-block">${head}
+    <div class="oc-wrap" style="margin-top:0"><table class="oc-table intel-table comps-table"><thead><tr><th>Winner</th><th>Amount</th><th>Date</th><th>Set-aside</th><th>Why it's a comp</th><th>Award</th></tr></thead><tbody>
+    ${cp.items.map((c) => html`<tr class="oc-row"><td>${c.recipient || "Unknown"}</td><td class="tabular">${usd(c.amount)}</td>
+      <td class="tabular" title="${c.date_kind === "start" ? "Start date (signed date not in this older lookup)" : "Date the award was signed"}">${c.date || "—"}</td>
+      <td title="${c.set_aside_text || "USAspending detail not loaded for this award"}">${c.set_aside || "—"}</td>
+      <td class="small" title="${c.basis_label || ""}">${BASIS_SHORT[c.basis] || c.basis}</td>
+      <td>${ext(c.url, c.award_id || "award")}</td></tr>`)}
+    </tbody></table></div>
+    ${cp.more > 0 ? html`<p class="small muted" style="margin:4px 0 0">${cp.more} more below.</p>` : ""}</div>`;
+}

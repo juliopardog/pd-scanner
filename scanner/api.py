@@ -11,6 +11,7 @@ Interactive docs (/docs) are off unless SCANNER_PUBLIC_DOCS=1 or `serve --docs`.
 """
 from __future__ import annotations
 
+import logging
 import math
 import mimetypes
 import secrets
@@ -268,6 +269,8 @@ def _utc_param(dt: Optional[datetime]) -> Optional[datetime]:
 
 USEFUL = ("interested", "maybe")
 TZ = ZoneInfo(settings.tz)
+
+log = logging.getLogger(__name__)
 
 SUMMARY_COLS = [
     opportunities.c.notice_id, opportunities.c.title, opportunities.c.solicitation_number,
@@ -941,6 +944,15 @@ def list_opportunities(
         rows = conn.execute(select(*cols).select_from(joined).where(and_(*conds))
                             .order_by(*order).limit(limit).offset(offset)).all()
     items = [apply_opportunity(_row(r)) for r in rows]
+    # Pricing comps (USAspending, stored): batched for the whole page, read-only.
+    from . import awards
+    def _comps_page():
+        with engine.connect() as c:
+            return awards.comps_for(c, items, awards.COMPS_LIST)
+    comps = _safe_comps(_comps_page)
+    for i in items:
+        i["comps"] = comps.get(i["notice_id"]) if comps is not None else awards.comps_state(
+            "error", error="comps unavailable")
     lc_map = linecard.for_notices([it["notice_id"] for it in items])
     for it in items:
         it["linecard"] = lc_map.get(it["notice_id"])
@@ -949,7 +961,16 @@ def list_opportunities(
                   "items": _fit_stale(items)},
                  ("items[].title", "items[].description", "items[].solicitation_number", "items[].department",
                   "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
-                  "items[].jev_line"))
+                  "items[].jev_line", "items[].comps"))
+
+
+def _safe_comps(build):
+    """Comps never break a list or a lead page: on any error, None."""
+    try:
+        return build()
+    except Exception:
+        log.exception("pricing comps failed")
+        return None
 
 
 ALL_BUCKETS = ["interested", "maybe", "not_useful"]
@@ -1046,6 +1067,7 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "summary": _summary(notice_id),
             "awards": _awards_item(notice_id),
             "award_intel": _award_intel_item(notice_id),
+            "comps": _comps_item(notice_id),
             "watch": _watch_item(notice_id),
             "gate": _gate_item(notice_id),
             "value": _value_item(notice_id),
@@ -1059,7 +1081,7 @@ OPPORTUNITY_UNTRUSTED_FIELDS = (
     "opportunity.title", "opportunity.description", "opportunity.solicitation_number", "opportunity.department",
     "opportunity.subtier", "opportunity.office", "opportunity.contact_name", "opportunity.contact_email",
     "opportunity.contact_phone", "opportunity.award_amount", "annotations", "versions", "documents",
-    "document_check", "jev", "summary", "awards", "award_intel", "watch", "gate", "value", "deadlines", "outreach",
+    "document_check", "jev", "summary", "awards", "award_intel", "comps", "watch", "gate", "value", "deadlines", "outreach",
     "outreach_summary")
 
 
@@ -1264,6 +1286,24 @@ def _awards_item(notice_id: str) -> Optional[dict]:
     return awards.get(notice_id)
 
 
+def _comps_item(notice_id: str) -> dict:
+    """Pricing comps for one notice (top awards.COMPS_DETAIL); never breaks the page."""
+    from . import awards
+    out = _safe_comps(lambda: awards.comps_one(notice_id, awards.COMPS_DETAIL))
+    return out if out is not None else awards.comps_state("error", error="comps unavailable")
+
+
+AWARDS_UNTRUSTED_FIELDS = ("item", "intel", "comps")
+
+
+def _awards_payload(notice_id: str) -> dict:
+    from . import award_intel
+    from .untrusted import label
+    return label({"notice_id": notice_id, "item": _awards_item(notice_id),
+                  "intel": award_intel.notice_view(notice_id), "comps": _comps_item(notice_id)},
+                 AWARDS_UNTRUSTED_FIELDS)
+
+
 def _award_intel_item(notice_id: str) -> dict:
     from . import award_intel
     try:
@@ -1289,10 +1329,17 @@ def get_awards(notice_id: str, who: str = Depends(caller)) -> dict:
     `top_recipients` (NAICS + agency, last 3 fiscal years; sdvosb / vosb / small
     true|false|null = unknown); `subcontracting` (subawards of the incumbent
     candidates + primes that subcontract and their subs; self-reported, may be
-    incomplete)."""
-    from . import award_intel
+    incomplete).
+
+    `comps` (pricing comps, scanner/awards.py `comps`): {status ok | none |
+    pending | error | not applicable, count, median_amount, as_of, more,
+    items[] (top 5): award_id, recipient, amount, date, date_kind awarded|start,
+    set_aside (short label or null = unknown), set_aside_text, basis
+    predecessor|likely_current|office|office_psc|similar|agency_psc,
+    basis_label, url}. Recipient names come from USAspending: outside text,
+    listed in untrusted_fields."""
     notice_id = _require_notice(notice_id)
-    return {"notice_id": notice_id, "item": _awards_item(notice_id), "intel": award_intel.notice_view(notice_id)}
+    return _awards_payload(notice_id)
 
 
 @app.post("/opportunities/{notice_id}/awards")
@@ -1306,7 +1353,7 @@ def refresh_awards(notice_id: str, who: str = Depends(caller)) -> dict:
     except awards.BudgetExhausted as e:
         raise HTTPException(503, f"award lookup postponed: {e}")
     if row.get("status") == award_intel.NOT_APPLICABLE:
-        return {"notice_id": notice_id, "item": None, "intel": award_intel.notice_view(notice_id)}
+        return {**_awards_payload(notice_id), "item": None}
     if row["error"]:
         raise HTTPException(502, f"award lookup failed: {row['error']}")
     try:
@@ -1314,7 +1361,7 @@ def refresh_awards(notice_id: str, who: str = Depends(caller)) -> dict:
         value.refresh(notice_id)          # new history can move the value ladder
     except Exception:
         pass
-    return {"notice_id": notice_id, "item": _awards_item(notice_id), "intel": award_intel.notice_view(notice_id)}
+    return _awards_payload(notice_id)
 
 
 @app.get("/recompete-watch")

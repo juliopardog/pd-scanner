@@ -282,7 +282,7 @@ def test_award_amount_change_is_material(monkeypatch):
     profiles = _profiles()
     first = ingest.normalize_csv_row({
         "NoticeId": ORIG, "Sol#": SOL, "Title": "Replace carpet in the NOAA building",
-        "Department/Ind.Agency": "COMMERCE, DEPARTMENT OF", "PostedDate": "2026-11-01",
+        "Department/Ind.Agency": "COMMERCE, DEPARTMENT OF", "PostedDate": (NOW - timedelta(days=16)).date().isoformat(),
         "Type": "Solicitation", "BaseType": "Solicitation", "SetASideCode": "SDVOSBC",
         "SetASide": "SDVOSB", "ResponseDeadLine": (NOW + timedelta(days=30)).strftime("%Y-%m-%d"), "NaicsCode": "238330",
         "PopCity": "Atlanta", "PopState": "GA", "Active": "Yes",
@@ -291,7 +291,7 @@ def test_award_amount_change_is_material(monkeypatch):
     assert first["award_amount"] is None
     second = ingest.normalize_csv_row({
         "NoticeId": ORIG, "Sol#": SOL, "Title": "Replace carpet in the NOAA building",
-        "Department/Ind.Agency": "COMMERCE, DEPARTMENT OF", "PostedDate": "2026-11-01",
+        "Department/Ind.Agency": "COMMERCE, DEPARTMENT OF", "PostedDate": (NOW - timedelta(days=16)).date().isoformat(),
         "Type": "Solicitation", "BaseType": "Solicitation", "SetASideCode": "SDVOSBC",
         "SetASide": "SDVOSB", "ResponseDeadLine": (NOW + timedelta(days=30)).strftime("%Y-%m-%d"), "NaicsCode": "238330",
         "PopCity": "Atlanta", "PopState": "GA", "Active": "Yes",
