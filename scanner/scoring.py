@@ -541,7 +541,10 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     # current type unless it's the generic amendment type.
     current_type = opp.get("type") or ""
     base_type = opp.get("base_type") or current_type
-    effective = base_type if current_type.startswith("Modification") else current_type
+    # An E-Rate Form 470 is not a SAM type; it is judged as its base type (Solicitation).
+    from .erate import FORM_TYPE as ERATE_FORM
+    effective = base_type if current_type.startswith("Modification") or current_type == ERATE_FORM \
+        else current_type
     if effective not in types:
         return reject("notice_type", f"type '{effective}' not targeted")
     if opp.get("award_date"):
@@ -594,8 +597,9 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     best, cands = None, {}
     # Georgia SLED bids have no FAR set-aside. The flooring track's
     # no_set_aside: false rule is for federal notices; it must not drop a GPR lead.
+    from .erate import SOURCE as ERATE_SOURCE
     from .sled import PORTALS
-    sled = (opp.get("source") or "") in ("gpr", "portal_email", *PORTALS)
+    sled = (opp.get("source") or "") in ("gpr", "portal_email", ERATE_SOURCE, *PORTALS)
     sam = (opp.get("source") or "") in ("", "api", "bulk_csv", "sam")
     reseller = sam and naics == "541519" and intake.get("hardware_only_541519")
     if reseller and not nmr.reseller_product(title, body):
