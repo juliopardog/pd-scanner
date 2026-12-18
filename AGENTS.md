@@ -83,6 +83,7 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Topic | File |
 |---|---|
 | Scoring and hard filters | `scanner/scoring.py`, `config/profiles/pardo-digital.yaml` |
+| Non-fit trade screen (`non_fit_trade`, flags `NON_FIT_TRADE`/`NEGATIVE_KEYWORD`) and E-Rate `SPIN_REQUIRED` flag | `scanner/scoring.py` (`non_fit_trade`, `_apply_spin_required`), `intake.non_fit_trades` / `intake.spin_required` in `config/profiles/pardo-digital.yaml` |
 | TD SYNNEX line-card tiers | `scanner/linecard.py`, `config/td_synnex_linecard.json` |
 | SBA NMR sweet spot and trap badges | `scanner/nmr.py`, `scanner/traps.py` |
 | Manual ingest (bots push a lead) | `scanner/manual_ingest.py`, `POST /opportunities/ingest` |

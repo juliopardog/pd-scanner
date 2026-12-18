@@ -425,6 +425,52 @@ intake:
     multiple_award_vehicle: '\b(matoc|satoc|macc|design[- ]build|joc|job order contract|multiple[- ]award)\b'
     whole_building: '(whole[- ]building|new construction|renovat\w* (of )?(the )?building|building renovation)'
 
+  # Non-fit trades (Sprint 10). A notice whose TITLE names one of these trades
+  # goes to "not useful" (rejected_by: non_fit_trade, flags NON_FIT_TRADE and
+  # NEGATIVE_KEYWORD), on every lane, bid or capture, UNLESS something protects
+  # it: protect_regex in the title, an IT NAICS / PSC below, or a real hardware
+  # delivery. Notices you labelled interested/bid, and notices already on your
+  # board when the rules are rescored, are flagged and never hidden. Earlier
+  # hard filters (set-aside, deadline ...) keep their own reason. A trade is a
+  # regex or a list of words. Set enabled: false to turn the screen off.
+  non_fit_trades:
+    enabled: true
+    trades:
+      construction: '\b(general construction|new construction|building construction|construct(ion)? (of )?(a |an |the )?(new )?(building|facility|school|warehouse|barracks|clinic)|renovat\w*|demolition|design[- ]build|addition to (building|bldg))\b'
+      roofing: '\b(roofs?|roofing|re-?roof\w*)\b'
+      plumbing: '\b(plumbing|plumbers?|water heaters?|backflow|sewer|septic|lift station)\b'
+      hvac_mechanical: '\b(hvac|heating,? ventilation|air[- ]condition\w*|chillers?|boilers?|air handl\w*|mechanical (services|systems?|maintenance|contractor|repairs?))\b'
+      paving: '\b(paving|re-?pav\w*|asphalt|pavement|parking lots?|seal ?coat\w*|line striping|curbs? and gutters?|sidewalks?)\b'
+      landscaping: '\b(landscap\w*|grounds ?(maintenance|keeping|care)|groundskeeping|lawn|mowing|tree (removal|trimming|services?)|snow removal|irrigation)\b'
+      janitorial: '\b(janitorial|custodial|housekeeping|cleaning services?|floor care|(floor|vct|tile) (strip\w*|wax\w*|buff\w*|burnish\w*)|strip(ping)? and wax(ing)?|window (washing|cleaning)|carpet cleaning|pressure washing)\b'
+      medical_clinical: '\b(medical (services|staffing|care|transcription|billing|supplies)|clinical (services|staffing|support)|nursing|nurses?|physicians?|home health|hospice|ambulance|patient care|pharmacy services|laboratory testing|radiology services|optometr\w*|veterinar\w*)\b'
+      dental: '\b(dental|dentists?|dentistry|orthodont\w*)\b'
+      staffing: '\b(staffing|staff augmentation|temporary (labor|personnel|help|workers)|labor services|laborers?|body shop|manpower)\b'
+      catering_food: '\b(catering|food services?|meals?|dining (facility|services)|cafeteria|subsistence|food (supply|delivery))\b'
+      vehicle_fleet: '\b(vehicles?|fleet (maintenance|management|services|vehicles)|automobiles?|trucks?|vans?|suvs?|sedans?|pickups?|tires?|oil change|auto (repair|parts|body)|towing)\b'
+    # Words in the title that mean the work is still Pardo's (IT hardware,
+    # networks, cloud, software, E-Rate, audio-visual, flooring). The flooring
+    # words skip janitorial phrases ("floor care", "carpet cleaning", "VCT
+    # stripping"); "social network" is not a network.
+    protect_regex: '\b(it|information technology|computers?|laptops?|desktops?|notebooks?|tablets?|ipads?|chromebooks?|servers?|workstations?|monitors?|printers?|toner|peripherals?|hardware|software|licen[sc]es?|saas|cloud|aws|azure|amazon web services|microsoft|cyber\w*|data ?cent(er|re)s?|database|websites?|web|(?<!social )network(s|ing)?|switch(es)?|routers?|firewalls?|cabling|cables?|fib(er|re)|wi-?fi|wireless|access points?|wlan|lan|wan|telecom\w*|voip|e-?rate|usac|audio[- ]?visual|av|video ?conferenc\w*|cameras?|cctv|access control|mobile data terminals?|rugged\w*|mdts?|flooring|floor ?coverings?|floor (replacement|repairs?|install\w*)|replace (the )?floor\w*|carpet(?! clean)(?! tiles? clean)( tiles?)?|lvt|lvp|vct(?! (strip|wax|clean|buff|burnish))|vinyl|resilient|terrazzo|epoxy floor\w*|tiles?(?! (clean|strip|wax)))\b'
+    # IT NAICS (5415 = every 5415xx) and IT PSCs (7xxx products, D IT services).
+    protect_naics: ["5415", "518210", "334111", "423430", "334118", "517"]
+    protect_psc_prefixes: ["7", "D"]
+    protect_hardware_delivery: true
+    # Staffing / body-shop work is labor services even under an IT NAICS: only
+    # IT hardware words in the title save it.
+    strict_trades: [staffing]
+    strict_protect_regex: '\b(computers?|laptops?|desktops?|tablets?|servers?|workstations?|monitors?|printers?|hardware|switch(es)?|routers?|firewalls?|cabling|fib(er|re)|wi-?fi|access points?|network equipment)\b'
+
+  # E-Rate SPIN flag (Sprint 10): a notice that mentions USAC, E-Rate, FCC
+  # Form 470/471 or an upper-case SPIN, or comes from the "erate" source, gets
+  # the SPIN_REQUIRED flag. Flag only: the score, bucket and row never change.
+  # Optional keys (defaults in scanner/scoring.py SPIN_DEFAULTS): regex
+  # (case-insensitive), case_sensitive_regex, sources.
+  spin_required:
+    enabled: true
+    sources: [erate]
+
 # ---- Discovery re-aim (Dec 12 audit) ------------------------------------------
 # Ranking only: boosts, watch flags and down-ranks on top of the score above.
 # Nothing here rejects, hides, labels or changes the status of a notice, and a

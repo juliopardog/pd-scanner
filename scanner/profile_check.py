@@ -66,7 +66,10 @@ DOC_KEYS = {"enabled", "weight", "min_mentions", "max_points", "negative_weight"
 THRESHOLD_KEYS = {"interested", "maybe", "instant_alert"}
 INTAKE_KEYS = {"hardware_only_541519", "sba_hardware_points", "uncertified_set_asides", "capture_types", "capture_phrases",
                "capture_phrase_opening_chars", "lanes", "naics_lanes", "excluded_naics",
-               "flooring_rule", "review_flags", "out_of_capability"}
+               "flooring_rule", "review_flags", "out_of_capability", "non_fit_trades", "spin_required"}
+NON_FIT_KEYS = {"enabled", "trades", "protect_regex", "protect_naics", "protect_psc_prefixes",
+                "protect_hardware_delivery", "strict_trades", "strict_protect_regex"}
+SPIN_KEYS = {"enabled", "regex", "case_sensitive_regex", "sources"}
 LANE_KEYS = {"label", "track", "geography", "flooring_dominant", "never_no_bid", "remote_regex",
              "delivery_regex", "title_regex", "states", "min_bucket"}
 LANE_GEOGRAPHY = {"onsite", "remote", "delivery", "states"}
@@ -486,6 +489,65 @@ def _check_intake(profile: dict, intake: Any, warnings: list[str]) -> list[str]:
             if key == "review_flags" and not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(name)):
                 errors.append(f"intake.review_flags: flag name '{name}' must be UPPER_SNAKE_CASE")
             errors += _regex_error(f"intake.{key}.{name}", rx)
+    errors += _check_non_fit(intake.get("non_fit_trades"))
+    errors += _check_spin(intake.get("spin_required"))
+    return errors
+
+
+def _check_non_fit(cfg: Any) -> list[str]:
+    """intake.non_fit_trades (Sprint 10): title trade screen with protect lists."""
+    if cfg is None:
+        return []
+    w = "intake.non_fit_trades"
+    if not isinstance(cfg, dict):
+        return [f"{w} must be a mapping (enabled, trades, protect_regex ...)"]
+    errors = [f"unknown key {w}.{k} (known: {', '.join(sorted(NON_FIT_KEYS))})" for k in cfg if k not in NON_FIT_KEYS]
+    for k in ("enabled", "protect_hardware_delivery"):
+        if k in cfg and not isinstance(cfg[k], bool):
+            errors.append(f"{w}.{k} must be true or false, got {cfg[k]!r}")
+    trades = cfg.get("trades")
+    if not isinstance(trades, dict) or not trades:
+        errors.append(f"{w}.trades must be a mapping of trade name: regular expression or list of words")
+        trades = {}
+    for name, spec in trades.items():
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", str(name)):
+            errors.append(f"{w}.trades: trade name '{name}' must be lower_snake_case")
+        if isinstance(spec, list):
+            errors += _str_list(f"{w}.trades.{name}", spec)
+        else:
+            errors += _regex_error(f"{w}.trades.{name}", spec)
+    for k in ("protect_regex", "strict_protect_regex"):
+        if k in cfg:
+            errors += _regex_error(f"{w}.{k}", cfg[k])
+    for k in ("protect_naics", "protect_psc_prefixes", "strict_trades"):
+        if k in cfg:
+            errors += _str_list(f"{w}.{k}", cfg[k])
+    for code in cfg.get("protect_naics") or [] if isinstance(cfg.get("protect_naics"), list) else []:
+        if isinstance(code, str) and not (code.isdigit() and 2 <= len(code) <= 6):
+            errors.append(f"{w}.protect_naics: '{code}' must be a NAICS code or prefix (2-6 digits, quoted)")
+    for t in cfg.get("strict_trades") or [] if isinstance(cfg.get("strict_trades"), list) else []:
+        if t not in trades:
+            errors.append(f"{w}.strict_trades: '{t}' is not one of {w}.trades")
+    if cfg.get("strict_trades") and "strict_protect_regex" not in cfg:
+        errors.append(f"{w}.strict_trades needs strict_protect_regex (the words that still save such a notice)")
+    return errors
+
+
+def _check_spin(cfg: Any) -> list[str]:
+    """intake.spin_required (Sprint 10): E-Rate SPIN_REQUIRED flag. All keys optional."""
+    if cfg is None or isinstance(cfg, bool):
+        return []
+    w = "intake.spin_required"
+    if not isinstance(cfg, dict):
+        return [f"{w} must be true, false, or a mapping (enabled, regex, case_sensitive_regex, sources)"]
+    errors = [f"unknown key {w}.{k} (known: {', '.join(sorted(SPIN_KEYS))})" for k in cfg if k not in SPIN_KEYS]
+    if "enabled" in cfg and not isinstance(cfg["enabled"], bool):
+        errors.append(f"{w}.enabled must be true or false, got {cfg['enabled']!r}")
+    for k in ("regex", "case_sensitive_regex"):
+        if k in cfg:
+            errors += _regex_error(f"{w}.{k}", cfg[k])
+    if "sources" in cfg:
+        errors += _str_list(f"{w}.sources", cfg["sources"])
     return errors
 
 
