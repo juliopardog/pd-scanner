@@ -177,6 +177,9 @@ export const FLAGS = {
   HUBZONE_WATCH: "HUBZone watch (certification pending, not bid-ready)",
   LOW_PRIORITY_NAICS: "Low-priority NAICS (236220 general construction): down-ranked, not hidden",
   OEM_AUTHORIZATION: "Brand-name resale needing OEM/manufacturer authorization: down-ranked, not hidden",
+  NON_FIT_TRADE: "Title names a trade Pardo does not do (roofing, janitorial, staffing...)",
+  NEGATIVE_KEYWORD: "Title has a word from the non-fit trade list",
+  SPIN_REQUIRED: "E-Rate / USAC work: bidding needs a USAC SPIN (service provider number). Score unchanged",
 };
 export const laneBadge = (l) => (l ? html`<span class="badge lane" title="Lane ${l}: ${LANES[l] || ""}">Lane ${l}</span>` : "");
 const ORIGIN_LABEL = { sam: "SAM.gov", fedconnect: "FedConnect", gpr: "Georgia GPR", dibbs: "DIBBS", other: "Other portal" };

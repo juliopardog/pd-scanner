@@ -489,9 +489,179 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
 KEEP_LABELS = ("interested", "bid")
 
 
+# ------------------------------------------------- Sprint 10: E-Rate SPIN ---
+# A notice that mentions USAC, E-Rate, FCC Form 470/471 or a SPIN, or came from
+# the E-Rate source, gets the SPIN_REQUIRED flag: bidding needs a USAC Service
+# Provider Identification Number. A flag only: the score, bucket, rejected_by
+# and every row stay as they are, and it is added to rejected notices too so it
+# shows on the detail view. Profile: intake.spin_required (all keys optional).
+SPIN_DEFAULTS = {
+    "enabled": True,
+    # case-insensitive. Word-bounded, so "USACE" (Army Corps) and "moderate"
+    # do not match.
+    "regex": (r"\be-?rate\b|\busac\b|\buniversal service administrative co(mpany)?\b"
+              r"|\b(fcc\s+)?form\s*#?\s*47[01]\b|\bschools and libraries program\b"
+              r"|\bservice provider identification number\b"),
+    # case-sensitive: upper-case SPIN only, so "spin up a server" is not one.
+    "case_sensitive_regex": r"\bSPIN\b",
+    "sources": ["erate"],
+}
+
+
+def _spin_cfg(profile: dict) -> dict | None:
+    raw = _intake(profile).get("spin_required")
+    cfg = dict(SPIN_DEFAULTS)
+    if isinstance(raw, dict):
+        cfg.update({k: v for k, v in raw.items() if v is not None})
+    elif raw is False:
+        return None
+    return cfg if cfg.get("enabled", True) else None
+
+
+def _apply_spin_required(opp: dict, profile: dict, result: dict) -> None:
+    cfg = _spin_cfg(profile)
+    if cfg is None:
+        return
+    source = (opp.get("source") or "").strip().lower()
+    why = None
+    if source and source in {str(s).strip().lower() for s in cfg.get("sources") or []}:
+        why = f"source is {source}"
+    else:
+        raw = f"{html.unescape(opp.get('title') or '')}\n{html.unescape(opp.get('description') or '')}"
+        m = None
+        if cfg.get("regex"):
+            m = _rx(str(cfg["regex"])).search(raw)
+        if m is None and cfg.get("case_sensitive_regex"):
+            m = _rx_cs(str(cfg["case_sensitive_regex"])).search(raw)
+        if m is not None:
+            why = f"'{m.group(0)}' in the notice"
+    if why is None:
+        return
+    flags = result["flags"]
+    if "SPIN_REQUIRED" not in flags:
+        flags.append("SPIN_REQUIRED")
+        result["reasons"].append(f"⚑ SPIN_REQUIRED: E-Rate / USAC work ({why}); bidding needs a USAC SPIN "
+                                 "(Service Provider Identification Number) and Form 470/471 timing. "
+                                 "Flag only: score and bucket unchanged")
+
+
+@lru_cache(maxsize=64)
+def _rx_cs(pattern: str) -> re.Pattern:
+    return re.compile(pattern)
+
+
+# ----------------------------------------- Sprint 10: non-fit trade screen ---
+# intake.non_fit_trades screens notices whose TITLE names a trade Pardo does not
+# do (roofing, janitorial, staffing ...). A profile without the block (or with
+# enabled: false) scores exactly as before. Protection, most important first:
+#   1. Earlier hard filters win: an already-rejected notice keeps its reason.
+#   2. Only the title counts. Descriptions mention everything somewhere ("the
+#      VA medical center", "janitorial staff will clear the room").
+#   3. protect_regex in the title (IT hardware, network, cloud, software,
+#      E-Rate, flooring words) saves it. The flooring words exclude janitorial
+#      phrases ("floor care", "carpet cleaning", "VCT stripping"), and "social
+#      network" is not a network.
+#   4. An IT NAICS (protect_naics; 4-5 digit entries are prefixes) or an IT PSC
+#      (protect_psc_prefixes: 7..., D...) saves it, as does a real hardware
+#      delivery (scanner.nmr.reseller_product on title + description, the same
+#      test the 541519 supply gate uses).
+#   5. Lanes B / C (never_no_bid) are NOT protected by lane alone: every notice
+#      that wins the cloud_it / resell_supply track gets that lane, sometimes on
+#      a single weak word ("network", "equipment"). Their real IT / supply
+#      notices are already saved by rules 3-4, so lane membership adds nothing
+#      but false protection for a janitorial or catering title.
+#   6. strict_trades (staffing): only strict_protect_regex (IT hardware words)
+#      in the title saves it; IT NAICS/PSC do not, because a staffing / body
+#      shop notice under 541512 is still labor services.
+#   7. A notice you labelled interested/bid (KEEP_LABELS), or one already on
+#      your board when a rescore runs (keep_visible), is flagged, never hidden.
+_NON_FIT_REJECT = "non_fit_trade"
+
+
+def _non_fit_cfg(profile: dict) -> dict | None:
+    cfg = _intake(profile).get("non_fit_trades")
+    if not isinstance(cfg, dict) or not cfg.get("enabled", True) or not cfg.get("trades"):
+        return None
+    return cfg
+
+
+def _trade_pattern(spec) -> str:
+    """A trade is a regex string, or a list of words/phrases (whole word)."""
+    if isinstance(spec, (list, tuple)):
+        return r"(?<![a-z0-9])(" + "|".join(re.escape(str(w).lower()) for w in spec if str(w).strip()) + r")(?![a-z0-9])"
+    return str(spec)
+
+
+def _naics_protected(naics: str, codes) -> bool:
+    return bool(naics) and any(naics == str(c) or (len(str(c)) < 6 and naics.startswith(str(c)))
+                               for c in codes or [])
+
+
+def non_fit_trade(opp: dict, profile: dict) -> tuple[str, str] | None:
+    """(trade, matched word) when the title names a non-fit trade and nothing
+    protects the notice; else None. Pure and cheap: no database, no I/O."""
+    cfg = _non_fit_cfg(profile)
+    if cfg is None:
+        return None
+    title = html.unescape(opp.get("title") or "").lower()
+    if not title.strip():
+        return None
+    hit = None
+    for trade, spec in (cfg.get("trades") or {}).items():
+        pat = _trade_pattern(spec)
+        if pat and (m := _rx(pat).search(title)):
+            hit = (str(trade), m.group(0))
+            break
+    if hit is None:
+        return None
+    strict = hit[0] in {str(t) for t in cfg.get("strict_trades") or []}
+    if strict:
+        rx = cfg.get("strict_protect_regex")
+        return None if rx and _rx(str(rx)).search(title) else hit
+    if cfg.get("protect_regex") and _rx(str(cfg["protect_regex"])).search(title):
+        return None
+    naics = (opp.get("naics") or "").strip()
+    if _naics_protected(naics, cfg.get("protect_naics")):
+        return None
+    psc = (opp.get("psc") or "").strip().upper()
+    if psc and any(psc.startswith(str(p).upper()) for p in cfg.get("protect_psc_prefixes") or []):
+        return None
+    if cfg.get("protect_hardware_delivery", True) and nmr.reseller_product(title, (opp.get("description") or "").lower()):
+        return None
+    return hit
+
+
+def _apply_non_fit(opp: dict, profile: dict, result: dict, label: str | None, keep_visible: bool) -> None:
+    if result.get("rejected_by"):
+        return      # an earlier hard filter already said no; keep its reason
+    hit = non_fit_trade(opp, profile)
+    if hit is None:
+        return
+    trade, word = hit
+    flags, reasons = result["flags"], result["reasons"]
+    for name in ("NON_FIT_TRADE", "NEGATIVE_KEYWORD"):
+        if name not in flags:
+            flags.append(name)
+    nice = trade.replace("_", " ")
+    if label in KEEP_LABELS:
+        reasons.append(f"⚑ NON_FIT_TRADE: title names {nice} work ('{word}'); kept because you labelled it {label}")
+        return
+    if keep_visible and result.get("bucket") != "not_useful":
+        reasons.append(f"⚑ NON_FIT_TRADE: title names {nice} work ('{word}'); kept because it was already "
+                       "on your board (a rule change never hides a lead you already see)")
+        return
+    reasons.append(f"REJECTED ({_NON_FIT_REJECT}): title names {nice} work ('{word}'), a trade Pardo Digital "
+                   "does not do, and no IT, network, cloud, hardware or flooring signal protects it")
+    result["rejected_by"] = _NON_FIT_REJECT
+    result["bucket"] = "not_useful"
+
+
 def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text: str = "",
-                 jev: dict | None = None, label: str | None = None) -> dict:
+                 jev: dict | None = None, label: str | None = None, keep_visible: bool = False) -> dict:
     """jev: the notice's latest Jev answers {fit, it_remote, line} (optional).
+
+    keep_visible: the notice is already shown (interested/maybe) and this is a
+    rescore; the non-fit trade screen then flags it instead of hiding it.
 
     Result keys: score, bucket (interested|maybe|not_useful), track, lane,
     pursuit (bid|capture: Sources Sought, Presolicitation, Special Notice, and
@@ -499,6 +669,17 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     flags (review flags such as CERTIFICATION, LARGE_VEHICLE),
     reasons, rejected_by, resolved_state, location_basis, location_confidence,
     location_note."""
+    result = _score_notice_core(opp, profile, now, doc_text, jev, label)
+    # Run after every rule (and every early return) so all ingest paths get
+    # them: the trade screen only touches notices nothing else rejected, and
+    # SPIN_REQUIRED is a flag on every result, rejected or not.
+    _apply_non_fit(opp, profile, result, label, keep_visible)
+    _apply_spin_required(opp, profile, result)
+    return result
+
+
+def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, doc_text: str = "",
+                       jev: dict | None = None, label: str | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     jev = jev or {}
     jev_it_remote, jev_fit = jev.get("it_remote"), jev.get("fit")
@@ -899,7 +1080,11 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                     continue
                 s = score_notice(opp, profile, doc_text=docs_for(opp["notice_id"])
                                  if _doc_settings(profile) else "",
-                                 jev=jev_by_id.get(opp["notice_id"]), label=label)
+                                 jev=jev_by_id.get(opp["notice_id"]), label=label,
+                                 # Sprint 10: like the hardware_only gate below,
+                                 # the non-fit trade screen must not take a lead
+                                 # off the board Julio already sees; it is flagged.
+                                 keep_visible=bool(prev and prev[3] != "not_useful"))
                 # The new intake gate must not remove existing matches from the board.
                 if prev and prev[3] != "not_useful" and s["rejected_by"] == "hardware_only":
                     counts["skipped"] += 1
