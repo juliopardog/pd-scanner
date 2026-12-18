@@ -2219,9 +2219,6 @@ app.include_router(_readiness_router(auth, lambda nid: _require_notice(nid)))
 from .attachments_api import make_router as _attachments_router  # noqa: E402
 app.include_router(_attachments_router(auth))
 
-from .portal_email_api import make_router as _portal_email_router  # noqa: E402
-app.include_router(_portal_email_router(auth))
-
 # The dashboard (installable web app). Mounted last so API routes win.
 if STATIC_DIR.is_dir():
     app.mount("/app", StaticFiles(directory=STATIC_DIR, html=True), name="app")
