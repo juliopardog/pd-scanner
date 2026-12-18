@@ -335,18 +335,23 @@ def test_brief_unchanged_without_outreach_then_carries_it(client, monkeypatch):
     assert "OUTREACH" not in plain
 
     etag = r.headers["ETag"]
-    c = add(client, **SCOTT)
+    # Dates are offsets from now. A fixed December 2026 date is already overdue
+    # once the clock passes it, so the brief would not change when time moves on.
+    follow = (NOW + timedelta(days=12)).date().isoformat()
+    sent = (NOW - timedelta(days=2)).replace(minute=0, second=0, microsecond=0)
+    gate = (NOW + timedelta(days=6)).replace(minute=0, second=0, microsecond=0)
+    c = add(client, **{**SCOTT, "follow_up": follow})
     d = add(client, **DELL)
     client.post(f"/opportunities/n1/outreach/{d['id']}/messages", headers=BOT,
                 json={"direction": "outbound", "summary": "Asked Dell for 3 seats.", "outlook_thread_id": "T-1",
-                      "sent_at": "2026-12-09T15:00:00Z"})
+                      "sent_at": sent.isoformat()})
     client.put("/opportunities/n1/outreach/gate", headers=OWNER,
-               json={"kill_gate_at": "2026-12-15T15:00:00-05:00", "note": "No-bid unless Dell onboards"})
+               json={"kill_gate_at": gate.isoformat(), "note": "No-bid unless Dell onboards"})
     r2 = client.get("/opportunities/n1/brief", headers={**BOT, "If-None-Match": etag})
     assert r2.status_code == 200
     o = r2.json()["outreach"]
     assert o["summary"]["line"].startswith("0/2 quotes in") and "Blocked: Dell Federal (Not onboarded)" in o["summary"]["line"]
-    assert o["summary"]["kill_gate"]["display"] == "Tue Dec 15 3:00 PM"
+    assert o["summary"]["kill_gate"]["display"] == outreach.fmt_when(gate)
     dell = next(x for x in o["contacts"] if x["company"] == "Dell Federal")
     assert dell["messages"] == 1 and dell["last_message"]["outlook_thread_id"] == "T-1"
     assert dell["email"] == "pat.lee@dell.example" and dell["flags"] == ["Not onboarded"]
@@ -354,11 +359,11 @@ def test_brief_unchanged_without_outreach_then_carries_it(client, monkeypatch):
     assert f"OUTREACH / WAITING ON / KILL GATE: {o['summary']['line']}" in t
     assert "gate note: No-bid unless Dell onboards" in t
     assert f"#{c['id']} Clearwater Floors (Installer; Scott) [Waiting]" in t and "waiting on: Scott's formal quote" in t
-    assert "1 email, last outbound Wed Dec 9 10:00 AM: Asked Dell for 3 seats." in t
+    assert f"1 email, last outbound {outreach.fmt_when(sent)}: Asked Dell for 3 seats." in t
     etag2 = r2.headers["ETag"]
     assert client.get("/opportunities/n1/brief", headers={**BOT, "If-None-Match": etag2}).status_code == 304
     # A follow-up going overdue changes the brief by itself (the ETag stops matching).
-    monkeypatch.setattr(bidrecord, "utcnow", lambda: datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc))
+    monkeypatch.setattr(bidrecord, "utcnow", lambda: NOW + timedelta(days=20))
     r3 = client.get("/opportunities/n1/brief", headers={**BOT, "If-None-Match": etag2})
     assert r3.status_code == 200 and "OVERDUE" in r3.json()["outreach"]["summary"]["line"]
     assert "kill gate PASSED" in r3.json()["outreach"]["summary"]["line"]
