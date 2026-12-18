@@ -434,8 +434,8 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
 .reject-box { margin-top: 10px; display: grid; gap: 6px; }
 .reject-box[hidden] { display: none; }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 16px; overflow-x: auto; }
-.tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 12px; color: var(--muted-foreground); font-weight: 600; cursor: pointer; white-space: nowrap; }
-.tabs button[aria-selected="true"] { color: var(--foreground); border-bottom-color: var(--primary); }
+.tabs button, .tabs a { background: none; border: 0; border-bottom: 2px solid transparent; padding: 10px 12px; color: var(--muted-foreground); font-weight: 600; cursor: pointer; white-space: nowrap; }
+.tabs button[aria-selected="true"], .tabs a[aria-current="page"] { color: var(--foreground); border-bottom-color: var(--primary); }
 /* Pursuing: the bids Julio chose, always easy to find. */
 .tabs button.tab-hot { color: var(--primary); }
 .tabs button.tab-hot [data-tab-count] { background: var(--primary); color: var(--primary-foreground); border-radius: 99px; padding: 1px 7px; margin-left: 4px; }

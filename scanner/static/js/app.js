@@ -11,7 +11,6 @@ const NAV = [
   ["distributors", "Distributors", "dist", "Dist"],
   ["portals", "Portals & Accounts", "portals", "Portals"],
   ["expiring", "Re-Competes", "radar", "Radar"],
-  ["recompetes", "Recompetes", "recompete", "Recomp"],
   ["activity", "Activity", "activity"],
   ["gpr", "Georgia", "pop", "GPR"],
   ["bots", "Bots", "bots"],
@@ -29,7 +28,7 @@ const VIEWS = {
   expiring: "./views/expiring.js",
   readiness: "./views/readiness.js",
 };
-const NAV_OF = { opp: "opportunities" };
+const NAV_OF = { opp: "opportunities", recompetes: "expiring" };
 
 const state = { system: null, user: null, pendingProposals: 0, needsJulio: 0, settings: null };
 let root, contentEl, bannerEl, routeToken = 0, sysTimer;
@@ -38,7 +37,8 @@ let root, contentEl, bannerEl, routeToken = 0, sysTimer;
 export function parseHash() {
   const h = location.hash.replace(/^#\/?/, "");
   const [path, query = ""] = h.split("?");
-  const [name, ...rest] = path.split("/");
+  const [slug, ...rest] = path.split("/");
+  const name = slug === "re-competes" ? "expiring" : slug;
   return { name: VIEWS[name] ? name : "brief", arg: rest.map(decodeURIComponent).join("/") || null,
            params: Object.fromEntries(new URLSearchParams(query)), query: new URLSearchParams(query) };
 }
@@ -62,7 +62,9 @@ async function route() {
   root.querySelectorAll("[data-nav]").forEach((a) => {
     if (a.dataset.nav === active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
-  const mod = await import(VIEWS[r.name]);
+  // #/expiring and #/recompetes share the single Re-Competes tab (sub-tabs in the hub).
+  const view = r.name === "expiring" || r.name === "recompetes" ? "./views/recompetes_hub.js" : VIEWS[r.name];
+  const mod = await import(view);
   if (token !== routeToken) return;
   contentEl.innerHTML = "";
   contentEl.focus({ preventScroll: true });
