@@ -22,6 +22,7 @@
                     [--min-amount 10000] [--max-amount 150000] [--dry-run]
                     expiring federal contracts from USAspending (Georgia + VISN 7)
   scan-gpr [--dry-run] [--from-db]   put IT, AV, and flooring GPR bids on the main board
+  scan-sled [--state nc|fl|pa|va]   scan public state procurement listings
   fetch-attachments [--notice-id ID] [--source all|sam|gpr] [--min-score N] [--status bid,review]
                     [--active-only] [--limit 50] [--force]   download attachments, pre-parse PDF traps
   calendar-token            make the deadlines-calendar token line for .env
@@ -161,6 +162,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--dry-run", action="store_true", help="read GPR and update the database, send nothing")
     p.add_argument("--force", action="store_true", help="run even if gpr.enabled is false")
     p.add_argument("--prebids", action="store_true", help="only list conferences in the pre-bid window")
+    from .sled import PORTALS
+    states = {}
+    for source in PORTALS:
+        state = source[:2]
+        command = "scan-" + source.replace("_", "-")
+        states[state] = command
+        sub.add_parser(command, help=f"scan public {state.upper()} bids").set_defaults(state=state)
+    p = sub.add_parser("scan-sled", help="scan public state bids")
+    p.add_argument("--state", choices=tuple(states))
     p = sub.add_parser("scan-gpr", help="ingest Georgia IT, AV, and flooring bids onto the board")
     p.add_argument("--dry-run", action="store_true", help="report what would be added; write nothing")
     p.add_argument("--from-db", action="store_true",
@@ -286,6 +296,12 @@ def main(argv: list[str] | None = None) -> None:
             _print(gpr_run.cli_prebids())
         else:
             _print(gpr_run.run(dry_run=a.dry_run, force=a.force, echo=print, trigger="cli"))
+    elif a.cmd == "scan-sled" or a.cmd in states.values():
+        from .sled.runner import sync
+        result = sync(state=a.state)
+        _print(result)
+        if result["status"] == "failed":
+            raise SystemExit(1)
     elif a.cmd == "scan-gpr":
         from . import gpr_scraper
         result = gpr_scraper.sync(trigger="cli", dry_run=a.dry_run, fetch=not a.from_db)

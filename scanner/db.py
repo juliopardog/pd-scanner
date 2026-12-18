@@ -87,6 +87,7 @@ opportunities = Table(
     Column("amended_at", DateTime(timezone=True), nullable=True),
     Column("version", Integer, default=1),
     Column("alert_version", Integer, default=1),
+    Column("raw_json", Text, nullable=True),  # labeled SLED listing snapshot
     # Attachment PDF trap pre-parser (scanner/attachments.py, additive only)
     Column("pdf_traps_json", Text),
     Column("pdf_brands_json", Text),
@@ -546,6 +547,25 @@ gpr_sync_runs = Table(
     Column("detail", JSON),
 )
 # ---- end GPR -----------------------------------------------------------------
+
+sled_sync_runs = Table(
+    "sled_sync_runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("state", String(2), nullable=False, index=True),
+    Column("source", String(16), nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False, index=True),
+    Column("finished_at", DateTime(timezone=True), nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("trigger", String(16), nullable=False),
+    Column("fetched", Integer),
+    Column("matched", Integer),
+    Column("inserted", Integer),
+    Column("updated", Integer),
+    Column("skipped", Integer),
+    Column("unchanged", Integer),
+    Column("error", Text),
+)
+
 # SAM.gov calls per UTC day, counted locally (scanner.samcalls). source:
 # sam_keyed (uses the API key: search, description) | sam_keyless (public
 # endpoints: detail, history, resources, download). failures = non-2xx/errors.
@@ -1358,6 +1378,7 @@ def ensure_schema() -> None:
             conn.execute(text("ALTER TABLE opportunities ADD COLUMN pop_country VARCHAR(32)"))
         ts = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
         for name, ddl in (
+            ("raw_json", "TEXT"),
             ("pdf_traps_json", "TEXT"),
             ("pdf_brands_json", "TEXT"),
             ("pdf_td_synnex_tier", "VARCHAR(16)"),
@@ -1520,6 +1541,7 @@ def ensure_schema() -> None:
         # GPR board-sync log (scanner.gpr_scraper). New table only; no lead is rewritten.
         if "gpr_sync_runs" not in inspect(conn).get_table_names():
             gpr_sync_runs.create(conn)
+        sled_sync_runs.create(conn, checkfirst=True)
         # Bid readiness checklist and hygiene archive (scanner.readiness). New tables only.
         have = set(inspect(conn).get_table_names())
         if "portals" not in have:

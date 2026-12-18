@@ -1,0 +1,193 @@
+"""Offline public listing fixtures and board integration."""
+import json
+from datetime import datetime, timezone
+
+import httpx
+import pytest
+from sqlalchemy import select
+
+from scanner import db
+from scanner.cli import main
+from scanner.sled.listings import SCRAPERS
+from scanner.sled.runner import sync
+
+NOW = datetime(2026, 10, 1, tzinfo=timezone.utc)
+PAGES = {
+    "NC": """<table><tr><th>Solicitation #</th><th>Solicitation Name</th><th>Department</th>
+    <th>Bid Opening Date</th></tr><tr><td><a href="/bid/1">NC-100</a></td><td>Dell laptops E-rate</td>
+    <td>Wake Schools</td><td>11/12/2026 2:00 PM</td></tr>
+    <tr><td>NC-200</td><td>Milk</td><td>Wake Schools</td><td></td></tr></table>""",
+    "FL": json.dumps({"advertisements": [
+        dict(advertisementId="FL-123", advertisementTitle="Cloud hosting", agencyName="City of Miami",
+             endDate="2026-12-03T12:00:00Z", url="javascript:alert(1)", nigpCodes=["20811"]),
+        dict(advertisementId="fl /123", advertisementTitle="Software", agencyName="City of Miami")]}),
+    "PA": """<table><tr><td>Solicitation #</td><td>Types</td><td>Solicitation Title</td>
+    <td>Agency</td><td>Solicitation Due Date</td></tr><tr><td>6100067115</td><td>IFB</td>
+    <td>Carpet replacement</td><td>Corrections</td><td>12/01/2026</td></tr></table>""",
+    "VA": """<table><tr><th>Solicitation</th><th>Title</th><th>Agency</th><th>Closing Date &amp; Time</th>
+    </tr><tr><td>IFB-1001</td><td>Audio visual equipment</td><td>Richmond</td>
+    <td>12/02/2026 10:00 AM ET</td></tr></table>""",
+}
+
+
+@pytest.fixture
+def offline(monkeypatch):
+    db.metadata.drop_all(db.engine)
+    db.metadata.create_all(db.engine)
+    db.sled_sync_runs.drop(db.engine)
+    db.ensure_schema()
+    pages = PAGES.copy()
+
+    def get(url, **options):
+        assert options["timeout"] and options["headers"]["User-Agent"] and options["headers"]["Accept"]
+        page = next(pages[s] for s, scraper in SCRAPERS.items() if url == scraper.url)
+        if isinstance(page, Exception):
+            raise page
+        return httpx.Response(page if isinstance(page, int) else 200, text=str(page),
+                              request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "get", get)
+    return pages
+
+
+def rows(table):
+    with db.engine.connect() as conn:
+        return conn.execute(select(table)).all()
+
+
+@pytest.mark.parametrize("state", PAGES)
+def test_parse(state):
+    event = SCRAPERS[state].parse_listing(PAGES[state])[0]
+    assert event["response_deadline"].tzinfo
+    assert event["department"] and event["title"] and event["solicitation_number"]
+    if state == "NC":
+        assert event["link"] == "https://evp.nc.gov/bid/1"
+        assert event["response_deadline"].hour == 19
+    if state == "FL":
+        assert not event["link"]
+
+
+def test_board(offline):
+    result = sync(now=NOW)
+    assert result["status"] == "ok", result["states"]
+    assert (result["inserted"], result["unchanged"], result["skipped"]) == (4, 1, 1)
+    assert sync(now=NOW)["unchanged"] == 5
+    leads = {r.pop_state: r for r in rows(db.opportunities)}
+    assert len(rows(db.opportunities)) == len(rows(db.scores)) == 4
+    assert rows(db.score_history)
+    assert len(rows(db.notice_linecard_tags)) == 4
+    for state, scraper in SCRAPERS.items():
+        assert leads[state].source == scraper.source
+        raw = json.loads(leads[state].raw_json)
+        assert raw["lanes"] and "title" in raw["untrusted_fields"]
+    assert leads["FL"].naics == "541511"
+    raw = json.loads(leads["NC"].raw_json)
+    assert raw["traps"] and raw["linecard"]["vendors"]
+
+
+@pytest.mark.parametrize("decision", ["bid", "no_bid"])
+def test_email_fill(offline, decision):
+    with db.engine.begin() as conn:
+        conn.execute(db.opportunities.insert().values(
+            notice_id="keep", source="portal_email", ingest_portal="fl_mfmp",
+            solicitation_number="fl_123", department="City of Miami", title="Original", version=4))
+        conn.execute(db.feedback.insert().values(notice_id="keep", profile_id="pardo-digital",
+                     label=decision, author="julio", created_at=NOW))
+        conn.execute(db.scores.insert().values(notice_id="keep", profile_id="pardo-digital",
+                     score=13, bucket="maybe", reasons=[], flags=[], scored_at=NOW,
+                     profile_hash="locked", notice_version=4))
+    assert sync("fl", now=NOW)["updated"] == 1
+    lead, = rows(db.opportunities)
+    assert lead.title == "Original" and lead.response_deadline and lead.version == 4
+    assert lead.source == "portal_email" and lead.notice_id == "keep"
+    assert rows(db.feedback)[0].label == decision
+    assert rows(db.scores)[0].score == 13
+    assert not rows(db.score_history)
+
+
+@pytest.mark.parametrize("failure", [403, 503, httpx.ReadTimeout("timeout"), httpx.ConnectError("down"),
+                                     "<html>Access denied</html>"])
+def test_failure(offline, failure):
+    offline["NC"] = failure
+    result = sync(now=NOW)
+    assert result["status"] == "partial" and result["inserted"] == 3
+    runs = rows(db.sled_sync_runs)
+    assert len(runs) == 4
+    failed, = [r for r in runs if r.status == "failed"]
+    assert failed.state == "NC" and failed.error and failed.finished_at
+
+
+@pytest.mark.parametrize("args", [["scan-sled"], ["scan-sled", "--state", "nc"],
+                                  ["scan-nc-evp"], ["scan-fl-vip"], ["scan-pa-emarketplace"], ["scan-va-eva"]])
+def test_command(offline, args, capsys):
+    main(args)
+    result = json.loads(capsys.readouterr().out)
+    assert len(result["states"]) == (4 if args == ["scan-sled"] else 1)
+
+
+def test_scrape_then_email_and_distinct_issuers(offline):
+    from scanner.portal_email import parse_email
+    from scanner.portal_email_api import _save
+
+    data = json.loads(offline["FL"])
+    data["advertisements"][1]["agencyName"] = "Orlando"
+    offline["FL"] = json.dumps(data)
+    assert sync("fl", now=NOW)["inserted"] == 2
+    mail = parse_email(portal_hint="fl_mfmp", text_body="Advertisement # FL-123\nAgency: City of Miami")
+    with db.engine.begin() as conn:
+        result = _save(conn, mail, "tester")
+    assert result["notice_id"] == next(r.notice_id for r in rows(db.opportunities)
+                                        if r.department == "City of Miami")
+    assert len(rows(db.opportunities)) == 2
+
+
+def test_partial_and_disappearing_listing(offline):
+    data = json.loads(offline["FL"])
+    data["advertisements"].append({"advertisementTitle": "Missing number"})
+    offline["FL"] = json.dumps(data)
+    result = sync("fl", now=NOW)
+    assert result["status"] == "partial" and result["inserted"] == 1
+    before = rows(db.opportunities)
+    offline["FL"] = '{"advertisements":[]}'
+    assert sync("fl", now=NOW)["status"] == "failed"
+    assert rows(db.opportunities) == before
+
+
+def test_nigp_and_profile_exclusion(offline):
+    offline["FL"] = json.dumps([
+        dict(number="10001", title="District equipment", nigp=["20600"]),
+        dict(number="10002", title="Hydrovac truck", nigp=["20600"]),
+    ])
+    assert sync("fl", now=NOW)["inserted"] == 1
+    assert rows(db.opportunities)[0].naics == "334111"
+
+
+def test_dynamic_listing_and_block(offline, monkeypatch):
+    from types import SimpleNamespace
+    from scanner.sled import listings
+
+    calls = []
+
+    def render(command, **kwargs):
+        calls.append(command[-1])
+        assert kwargs["timeout"] and "--headless" in command
+        return SimpleNamespace(stdout=PAGES["NC"])
+
+    monkeypatch.setattr(listings.shutil, "which", lambda name: "/browser")
+    monkeypatch.setattr(listings.subprocess, "run", render)
+    offline["NC"] = "<script src='app.js'></script>"
+    assert sync("nc", now=NOW)["inserted"] == 1
+    offline["NC"] = "<script></script>Verify you're not a robot"
+    assert sync("nc", now=NOW)["status"] == "failed"
+    assert calls == [SCRAPERS["NC"].url]
+
+
+def test_missing_score_on_existing_version(offline):
+    with db.engine.begin() as conn:
+        conn.execute(db.opportunities.insert().values(
+            notice_id="prior", source="nc_evp", solicitation_number="NC_100",
+            department="Wake Schools", version=7, response_deadline=NOW, type="Solicitation",
+            base_type="Solicitation", active="Yes", raw_json='{"prior":true}'))
+    assert sync("nc", now=NOW)["updated"] == 1
+    assert rows(db.opportunities)[0].raw_json == '{"prior":true}'
+    assert rows(db.scores)[0].notice_version == 7
