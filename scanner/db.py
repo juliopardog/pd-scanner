@@ -87,6 +87,15 @@ opportunities = Table(
     Column("amended_at", DateTime(timezone=True), nullable=True),
     Column("version", Integer, default=1),
     Column("alert_version", Integer, default=1),
+    # Attachment PDF trap pre-parser (scanner/attachments.py, additive only)
+    Column("pdf_traps_json", Text),
+    Column("pdf_brands_json", Text),
+    Column("pdf_td_synnex_tier", String(16)),
+    Column("pdf_attachments_parsed", Integer),
+    Column("pdf_parsed_at", DateTime(timezone=True)),
+    # Last time a fetch-attachments batch looked at this lead (even if it had no
+    # files): batches take never-checked leads first, then the longest unchecked.
+    Column("pdf_checked_at", DateTime(timezone=True)),
     Column("first_seen_at", DateTime(timezone=True), default=utcnow),
     Column("updated_at", DateTime(timezone=True), default=utcnow, index=True),
 )
@@ -1237,6 +1246,60 @@ recompete_sync_runs = Table(
 )
 
 
+# ------------------------------------------ attachment PDF trap pre-parser ---
+# scanner/attachments.py downloads SAM.gov / GPR attachments of promising leads,
+# extracts their text (scanner/pdf_traps.py) and records trap badges and TD
+# SYNNEX brand matches. New tables only; a lead is never deleted or rewritten
+# (only the nullable pdf_* columns on opportunities are filled in).
+lead_attachments = Table(
+    "lead_attachments", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), nullable=False, index=True),
+    Column("source", String(16)),                    # sam | gpr
+    Column("source_url", Text, nullable=False),
+    Column("filename", String(255)),
+    Column("local_path", Text),
+    Column("content_type", String(128)),
+    Column("size_bytes", Integer),
+    Column("sha256", String(64), index=True),
+    # downloaded | parsed | skipped_too_large | skipped_unsupported | failed
+    Column("status", String(32), nullable=False, index=True),
+    Column("error_message", Text),
+    Column("extractor_used", String(32)),            # pypdf | pdftotext | text | docx
+    Column("page_count", Integer),
+    Column("extracted_chars", Integer),
+    Column("truncated", Boolean, default=False),
+    # The page / character limits this extraction ran with (added later; null on
+    # older rows). A truncated result is only reused when a run asks for no more.
+    Column("max_pages_used", Integer),
+    Column("max_chars_used", Integer),
+    Column("extracted_text", Text),                  # bounded; agency text (untrusted)
+    Column("trap_badges_json", Text),                # JSON list of trap findings
+    Column("brand_matches_json", Text),              # JSON object incl. td_synnex_tier
+    Column("fetched_at", DateTime(timezone=True)),
+    Column("parsed_at", DateTime(timezone=True)),
+    Column("updated_at", DateTime(timezone=True)),
+    UniqueConstraint("notice_id", "source_url", name="uq_lead_attachment"),
+)
+
+attachment_sync_runs = Table(
+    "attachment_sync_runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("started_at", DateTime(timezone=True), nullable=False, index=True),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("source_filter", String(16)),
+    Column("notices_scanned", Integer, default=0),
+    Column("attachments_found", Integer, default=0),
+    Column("attachments_downloaded", Integer, default=0),
+    Column("attachments_parsed", Integer, default=0),
+    Column("attachments_skipped", Integer, default=0),
+    Column("attachments_failed", Integer, default=0),
+    Column("traps_detected", Integer, default=0),
+    Column("status", String(16), index=True),        # running | completed | failed
+    Column("error_message", Text),
+)
+
+
 engine = create_engine(settings.database_url, future=True)
 
 if engine.dialect.name == "sqlite":
@@ -1268,6 +1331,16 @@ def ensure_schema() -> None:
         if "pop_country" not in cols:   # intake widening (Gap 1): overseas filter
             conn.execute(text("ALTER TABLE opportunities ADD COLUMN pop_country VARCHAR(32)"))
         ts = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
+        for name, ddl in (
+            ("pdf_traps_json", "TEXT"),
+            ("pdf_brands_json", "TEXT"),
+            ("pdf_td_synnex_tier", "VARCHAR(16)"),
+            ("pdf_attachments_parsed", "INTEGER"),
+            ("pdf_parsed_at", ts),
+            ("pdf_checked_at", ts),
+        ):
+            if name not in cols:
+                conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
         for name, ddl in (("award_date", ts), ("amendment_status", "VARCHAR(16)"),   # Gap 6 / Gap 2
                           ("awardee", "VARCHAR(255)"), ("awardee_uei", "VARCHAR(32)"),   # Award watch
                           ("award_number", "VARCHAR(64)")):
@@ -1426,6 +1499,15 @@ def ensure_schema() -> None:
         for t in (opportunity_readiness, opportunity_hygiene_audit):
             if t.name not in have:
                 t.create(conn)
+        # Attachment PDF trap pre-parser: new tables only; leads are not altered.
+        for t in (lead_attachments, attachment_sync_runs):
+            if t.name not in have:
+                t.create(conn)
+        if "lead_attachments" in have:
+            la_cols = {c["name"] for c in inspect(conn).get_columns("lead_attachments")}
+            for name in ("max_pages_used", "max_chars_used"):
+                if name not in la_cols:
+                    conn.execute(text(f"ALTER TABLE lead_attachments ADD COLUMN {name} INTEGER"))
 
 
 def init_db() -> None:

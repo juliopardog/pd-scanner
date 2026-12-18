@@ -22,6 +22,8 @@
                     [--min-amount 10000] [--max-amount 150000] [--dry-run]
                     expiring federal contracts from USAspending (Georgia + VISN 7)
   scan-gpr [--dry-run] [--from-db]   put IT, AV, and flooring GPR bids on the main board
+  fetch-attachments [--notice-id ID] [--source all|sam|gpr] [--min-score N] [--status bid,review]
+                    [--active-only] [--limit 50] [--force]   download attachments, pre-parse PDF traps
   calendar-token            make the deadlines-calendar token line for .env
   bakeoff --notice ID | --folder DIR [--key FILE] [--out DIR]   compare Gemini models on one bid package
   bakeoff --summaries (--notice ID ... | --recent N) [--out DIR]   Gemini 4 Neon next to Claude on summaries
@@ -172,6 +174,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--max-amount", type=float, default=150000, help="maximum award amount (default 150000)")
     p.add_argument("--dry-run", action="store_true", help="report what would be saved; write nothing")
     # ---- end GPR ----
+    # ---- attachment PDF trap pre-parser (scanner/attachments.py) ----
+    from .attachments import add_arguments as _attachment_args
+    p = sub.add_parser("fetch-attachments",
+                       help="download SAM.gov / GPR attachments of strong leads and pre-parse PDF traps")
+    _attachment_args(p)
     # ---- shared bid record (docs/bots.md) ----
     p = sub.add_parser("credentials", help="per-bot API tokens: create | list | revoke")
     p.add_argument("action", choices=["create", "list", "revoke"])
@@ -298,6 +305,11 @@ def main(argv: list[str] | None = None) -> None:
         _print(result)
         if result.get("status") in ("failed", "error"):
             raise SystemExit(1)
+    elif a.cmd == "fetch-attachments":
+        from . import attachments
+        code = attachments.cli(a)
+        if code:
+            raise SystemExit(code)
     elif a.cmd == "credentials":
         from . import credentials
         if a.action == "list":

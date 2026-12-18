@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 import yaml
 
@@ -146,6 +147,12 @@ class Settings:
     # (visible on the dashboard); it never re-sends the channel that worked.
     alert_max_attempts: int = int(os.getenv("SCANNER_ALERT_MAX_ATTEMPTS", "5") or 5)
     alert_retry_minutes: float = float(os.getenv("SCANNER_ALERT_RETRY_MINUTES", "15") or 15)
+    # Attachment PDF trap pre-parser (`python -m scanner fetch-attachments`).
+    # Blank dir = <data_dir>/attachments (set in __post_init__).
+    attachments_dir: Optional[Path] = (Path(os.environ["SCANNER_ATTACHMENTS_DIR"])
+                                       if os.getenv("SCANNER_ATTACHMENTS_DIR", "").strip() else None)
+    attachments_max_size_mb: float = float(os.getenv("SCANNER_ATTACHMENTS_MAX_SIZE_MB", "25") or 25)
+    attachments_max_pages: int = int(os.getenv("SCANNER_ATTACHMENTS_MAX_PAGES", "60") or 60)
 
     def __post_init__(self) -> None:
         raw = os.getenv("SCANNER_API_TOKENS", "")
@@ -157,6 +164,8 @@ class Settings:
                 if role.strip().lower() == "owner":
                     self.owner_tokens.add(token)
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        if self.attachments_dir is None:
+            self.attachments_dir = self.data_dir / "attachments"   # created on first download
 
 
 settings = Settings()
