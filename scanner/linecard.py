@@ -1050,26 +1050,44 @@ def for_notice(notice_id: str, fresh: bool = True) -> dict:
     return for_notices([notice_id]).get(notice_id) or item(None)
 
 
-def ensure_tagged(ids: list[str], limit: int = 2000) -> int:
-    """Store tags for notices that have none yet, or no tier yet (filtered lists).
+# How many notice ids are looked up and refreshed at a time. The opportunities
+# filter has to finish every candidate before it applies line_card_tier, so this
+# is a batch size, not a cap on the total.
+TIER_BACKFILL_BATCH = 500
 
-    Recomputes a row whose `line_card_tier` is still null so a database tagged
-    before the March 2026 tiers can be filtered. Never rewrites the lead.
+
+def ensure_tagged(ids: list[str], limit: Optional[int] = None) -> int:
+    """Store tags for every notice in `ids` that has none yet, or no tier yet.
+
+    A tier filter calls this with no limit, in batches, so a database tagged
+    before `line_card_tier` existed is fully backfilled before the filter runs.
+    Passing `limit` stops after that many writes for a caller that will continue
+    later. Never rewrites the lead.
     """
     cfg = config_from(None)
     if cfg is None or not ids:
         return 0
-    with engine.connect() as conn:
-        have = dict(conn.execute(
-            select(notice_linecard_tags.c.notice_id, notice_linecard_tags.c.line_card_tier)
-            .where(notice_linecard_tags.c.notice_id.in_(list(ids)))).all())
-    todo = [i for i in ids if have.get(i) not in TIERS][:limit]
     vcfg = value_config()
-    for nid in todo:
-        # force: a row tagged before this column existed can share a hash once
-        # the matcher is current and still have a null tier. Leads are not touched.
-        refresh(nid, cfg, force=True, vcfg=vcfg)
-    return len(todo)
+    pending = list(dict.fromkeys(ids))
+    done = 0
+    while pending:
+        if limit is not None and done >= limit:
+            break
+        chunk = pending[:TIER_BACKFILL_BATCH]
+        pending = pending[TIER_BACKFILL_BATCH:]
+        with engine.connect() as conn:
+            have = dict(conn.execute(
+                select(notice_linecard_tags.c.notice_id, notice_linecard_tags.c.line_card_tier)
+                .where(notice_linecard_tags.c.notice_id.in_(chunk))).all())
+        todo = [i for i in chunk if have.get(i) not in TIERS]
+        if limit is not None:
+            todo = todo[:max(0, limit - done)]
+        for nid in todo:
+            # force: a row tagged before this column existed can share a hash once
+            # the matcher is current and still have a null tier. Leads are not touched.
+            refresh(nid, cfg, force=True, vcfg=vcfg)
+        done += len(todo)
+    return done
 
 
 def summary_line(b: dict) -> str:

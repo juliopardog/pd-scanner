@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from scanner import linecard, nmr, traps
@@ -256,6 +256,50 @@ def test_trap_detector_is_conservative_about_future_prebids():
     assert traps.detect(f"Mandatory site visit on {today.strftime('%B')} {today.day}, {today.year}.") == []
 
 
+def test_prebid_date_stays_with_the_visit_not_an_earlier_issue_date():
+    issued = _when(-40)
+    future = _when(30)
+    past_visit = _when(-12)
+    # The issue date is in the past. The visit itself is still ahead.
+    ahead = traps.detect(f"Issued {issued}. Mandatory site visit on {future}.")
+    assert ahead == [], ahead
+    missed = traps.detect(f"Issued {issued}. Mandatory site visit on {past_visit}.")
+    assert [t["code"] for t in missed] == ["prebid_passed"]
+    # Same clause, comma only: the date after the visit phrase is the one that counts.
+    same = traps.detect(f"Issued {issued}, mandatory site visit on {future}.")
+    assert same == []
+
+
+def test_optional_and_negated_visits_are_not_mandatory_passed():
+    past = _when(-20)
+    for text in (
+        f"A non-mandatory site visit was held on {past}.",
+        f"A site visit is not mandatory and was held on {past}.",
+        f"Optional pre-bid conference on {past}.",
+        f"The pre-bid is not required. It was held on {past}.",
+        f"Site visit is not mandatory.",
+    ):
+        assert traps.detect(text) == [], text
+    still = traps.detect(f"Attendance at the mandatory pre-bid conference on {past} is required.")
+    assert [t["code"] for t in still] == ["prebid_passed"]
+
+
+def test_explicit_bond_waivers_are_not_a_required_bond():
+    for text in (
+        "No performance bond is required.",
+        "Performance bond is not required.",
+        "The performance bond is waived.",
+        "Performance bond: N/A.",
+        "Bonding requirement waived.",
+        "Miller Act: N/A.",
+    ):
+        assert traps.detect(text) == [], text
+    required = traps.detect("No performance bond is required. A bid bond is required.")
+    assert [t["code"] for t in required] == ["performance_bond"]
+    both = traps.detect("A bid bond and a performance bond are required under the Miller Act.")
+    assert [t["code"] for t in both] == ["performance_bond"]
+
+
 def test_traps_read_attachment_names_and_text_without_changing_the_lead(fresh_db):
     _seed("T-FILE", "Network switches", doc_name="Miller_Act_Bond.pdf", doc_text="")
     _seed("T-TEXT", "Office supplies", doc_name="specs.pdf", doc_text="See Form 470 for the E-Rate SPIN.")
@@ -357,6 +401,88 @@ def test_api_filters_badges_and_untrusted_evidence(fresh_db):
     assert bogus.status_code == 422
 
     assert _snapshot() == before
+
+
+def _null_tier(notice_id: str):
+    """A tag row from before line_card_tier existed: the column is null."""
+    with engine.begin() as conn:
+        conn.execute(insert(notice_linecard_tags).values(
+            notice_id=notice_id, linecard_match=False, has_gap=False,
+            matched_vendors=[], non_linecard_gaps=[], credit_fit_status="unknown",
+            credit_fit={}, input_hash="stale-before-tier", computed_at=utcnow(),
+            line_card_tier=None,
+        ))
+
+
+def test_tier_filter_backfills_every_null_row_past_one_batch(fresh_db, monkeypatch):
+    """A tier filter must classify every candidate, not the first batch only."""
+    monkeypatch.setattr(linecard, "TIER_BACKFILL_BATCH", 2)
+    for i in range(5):
+        _seed(f"N-{i}", "Commercial carpet tile replacement")
+        _null_tier(f"N-{i}")
+    _seed("N-DELL", "Dell PowerEdge servers")
+    _null_tier("N-DELL")
+
+    client = TestClient(app)
+    none = client.get("/opportunities", headers=HDR, params={"line_card_tier": "none"})
+    direct = client.get("/opportunities", headers=HDR, params={"line_card_tier": "direct"})
+    assert none.status_code == 200 and direct.status_code == 200
+    assert none.json()["total"] == 5
+    assert direct.json()["total"] == 1
+    assert {i["notice_id"] for i in none.json()["items"]} == {f"N-{i}" for i in range(5)}
+    with engine.connect() as conn:
+        left = conn.execute(select(func.count()).select_from(notice_linecard_tags)
+                            .where(notice_linecard_tags.c.line_card_tier.is_(None))).scalar()
+    assert left == 0
+
+
+def test_tier_backfill_is_not_capped_at_2000(fresh_db, monkeypatch):
+    """More than 2,000 null-tier rows are all refreshed before a tier filter."""
+    n = 2001
+    now = utcnow()
+    opp_rows, score_rows, tag_rows = [], [], []
+    for i in range(n):
+        nid = f"C-{i:04d}"
+        opp_rows.append({
+            "notice_id": nid, "title": "Commercial carpet tile", "description": "",
+            "solicitation_number": f"SOL-{nid}", "type": "Solicitation", "base_type": "Solicitation",
+            "naics": "238330", "set_aside_code": "SDVOSBC", "set_aside": "SDVOSBC",
+            "response_deadline": now + timedelta(days=21), "posted_at": now, "updated_at": now,
+            "content_hash": f"h-{nid}", "version": 1,
+        })
+        score_rows.append({
+            "notice_id": nid, "profile_id": "pardo-digital", "score": 40, "bucket": "maybe",
+            "track": "flooring", "lane": "A", "pursuit": "bid", "reasons": [], "flags": [],
+            "scored_at": now,
+        })
+        tag_rows.append({
+            "notice_id": nid, "linecard_match": False, "has_gap": False,
+            "matched_vendors": [], "non_linecard_gaps": [], "credit_fit_status": "unknown",
+            "credit_fit": {}, "input_hash": "stale", "computed_at": now, "line_card_tier": None,
+        })
+    with engine.begin() as conn:
+        conn.execute(insert(opportunities), opp_rows)
+        conn.execute(insert(scores), score_rows)
+        conn.execute(insert(notice_linecard_tags), tag_rows)
+
+    refreshed = []
+    real_begin = engine.begin
+
+    def mark(notice_id, cfg=None, force=False, vcfg="load"):
+        refreshed.append(notice_id)
+        with real_begin() as conn:
+            conn.execute(update(notice_linecard_tags)
+                         .where(notice_linecard_tags.c.notice_id == notice_id)
+                         .values(line_card_tier="none"))
+        return {"line_card_tier": "none"}
+
+    monkeypatch.setattr(linecard, "refresh", mark)
+    assert linecard.ensure_tagged([r["notice_id"] for r in opp_rows]) == n
+    assert len(refreshed) == n
+    with engine.connect() as conn:
+        left = conn.execute(select(func.count()).select_from(notice_linecard_tags)
+                            .where(notice_linecard_tags.c.line_card_tier.is_(None))).scalar()
+    assert left == 0
 
 
 def _snapshot():
