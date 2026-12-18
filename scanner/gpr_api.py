@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 from . import gpr_run
 from .leads import promote_gpr
@@ -51,5 +52,27 @@ def make_router(caller: Callable) -> APIRouter:
     @router.get("/status")
     def gpr_status(who: str = Depends(caller)) -> dict:
         return gpr_run.system_status()
+
+    return router
+
+
+def make_board_router(caller: Callable) -> APIRouter:
+    """On-demand copy of IT / AV / flooring GPR bids onto the main board.
+
+    GET /gpr/status stays the daily event-check status. These two routes are
+    the board ingest: POST /api/gpr/sync and GET /api/gpr/status.
+    """
+    router = APIRouter(prefix="/api/gpr", tags=["gpr"])
+
+    @router.post("/sync")
+    def gpr_board_sync(who: str = Depends(caller)):
+        from . import gpr_scraper
+        result = gpr_scraper.sync(trigger="api")
+        return JSONResponse(result, status_code=200 if result.get("ok") else 502)
+
+    @router.get("/status")
+    def gpr_board_status(who: str = Depends(caller)) -> dict:
+        from . import gpr_scraper
+        return gpr_scraper.status()
 
     return router

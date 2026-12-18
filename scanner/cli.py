@@ -18,6 +18,7 @@
   dashboard-password [--write-env FILE]   make the dashboard login hash for .env
   check-profile [FILE ...]  validate config/profiles/*.yaml (exit 1 on errors)
   gpr [--dry-run] [--force] [--prebids]   Georgia Procurement Registry check now (or list pre-bids)
+  scan-gpr [--dry-run] [--from-db]   put IT, AV, and flooring GPR bids on the main board
   calendar-token            make the deadlines-calendar token line for .env
   bakeoff --notice ID | --folder DIR [--key FILE] [--out DIR]   compare Gemini models on one bid package
   bakeoff --summaries (--notice ID ... | --recent N) [--out DIR]   Gemini 4 Neon next to Claude on summaries
@@ -155,6 +156,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--dry-run", action="store_true", help="read GPR and update the database, send nothing")
     p.add_argument("--force", action="store_true", help="run even if gpr.enabled is false")
     p.add_argument("--prebids", action="store_true", help="only list conferences in the pre-bid window")
+    p = sub.add_parser("scan-gpr", help="ingest Georgia IT, AV, and flooring bids onto the board")
+    p.add_argument("--dry-run", action="store_true", help="report what would be added; write nothing")
+    p.add_argument("--from-db", action="store_true",
+                   help="use events already stored by the daily GPR check; do not call the portal")
     # ---- end GPR ----
     # ---- shared bid record (docs/bots.md) ----
     p = sub.add_parser("credentials", help="per-bot API tokens: create | list | revoke")
@@ -263,6 +268,12 @@ def main(argv: list[str] | None = None) -> None:
             _print(gpr_run.cli_prebids())
         else:
             _print(gpr_run.run(dry_run=a.dry_run, force=a.force, echo=print, trigger="cli"))
+    elif a.cmd == "scan-gpr":
+        from . import gpr_scraper
+        result = gpr_scraper.sync(trigger="cli", dry_run=a.dry_run, fetch=not a.from_db)
+        _print(result)
+        if result.get("status") == "failed":
+            raise SystemExit(1)
     elif a.cmd == "credentials":
         from . import credentials
         if a.action == "list":

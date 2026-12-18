@@ -1,7 +1,7 @@
 import { api, get, patch, post, put } from "../api.js";
 import {
   creditFitBadge, linecardBadges,
-  agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
+  agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS, sourceBadge,
   labelBadge, fitStaleBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, samCancelledBadge, scoreRing,
   setAsideBadge, skeleton, staleNoteBadge, toast, trackName, TZ,
 } from "../ui.js";
@@ -102,7 +102,7 @@ function valueCard(v) {
 }
 
 const DL_KINDS = ["DUE", "QUESTIONS", "SITE_VISIT", "AMENDMENT_ACK", "ORAL", "OTHER"];
-const DL_SOURCE = { sam: "SAM.gov", watch: "SAM.gov (watcher)", gate: "document text", text: "document text", manual: "yours" };
+const DL_SOURCE = { sam: "SAM.gov", gpr: "Georgia GPR", watch: "SAM.gov (watcher)", gate: "document text", text: "document text", manual: "yours" };
 
 function leftText(iso) {
   const ms = new Date(iso) - Date.now();
@@ -226,10 +226,14 @@ const DOC_STATUS = {
   error: ["fail", "Couldn't read"], link: ["muted", "Link"],
 };
 
-function documentsCard(docs, check) {
+function documentsCard(docs, check, source) {
   const read = docs.filter((x) => x.status === "ok");
   const head = html`<div class="section-head"><h2>Documents</h2><span class="label">${check
     ? `${read.length} of ${docs.length} read · ${fmtWhen(check.checked_at)}` : "not read yet"}</span></div>`;
+  if (!check && source === "gpr") {
+    return html`<section class="card">${head}${empty("GPR files are not downloaded.",
+      "Open the registry page for the file list. Many packages live on another portal. The scanner records that link and does not log in.")}</section>`;
+  }
   if (!check) {
     return html`<section class="card">${head}${empty("Attachments not read yet.",
       "Each scan reads the attachments of likely matches (statement of work, drawings, Q&A) and scores their text. Open it on SAM.gov meanwhile.")}</section>`;
@@ -573,6 +577,12 @@ export async function render(el, { arg, ctx, isCurrent }) {
   // Outreach & Quotes goes on top once anything is logged; until then it sits lower down.
   const hasOutreach = !!(d.outreach && ((d.outreach.contacts || []).length || d.outreach.gate));
   const placeTxt = [o.pop_city, stateTxt].filter(Boolean).join(", ") || (s.location_basis === "remote" ? "Remote / nationwide" : "Not stated");
+  const sourceTxt = o.source === "gpr" ? "Georgia GPR / SLED"
+    : o.source === "api" ? "SAM.gov API"
+    : o.source === "manual" ? "Added by hand"
+    : o.source === "pardo" ? "Imported lead"
+    : "SAM.gov daily file";
+  const openTxt = o.source === "gpr" ? "Open on Georgia GPR" : "Open on SAM.gov";
 
   mount(el, html`
     <a href="#/opportunities" class="small" data-back>${icon("back")} Back</a>
@@ -583,7 +593,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
         <h1 style="margin-top:6px">${o.title}</h1>
         <div class="muted" style="margin-top:6px">${agency(o)}</div>
         <div class="row" style="margin-top:12px">
-          ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
+          ${sourceBadge(o)} ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
           ${laneBadge(s.lane)} ${captureBadge(s.pursuit)}
           ${bucketBadge(s.bucket)} ${due(o.response_deadline, { long: true })}
         </div>
@@ -593,7 +603,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
       </div>
       <div class="stack" style="align-items:flex-end">
 
-        <a class="btn primary" href="${o.link}" target="_blank" rel="noopener noreferrer">Open on SAM.gov ${icon("ext")}</a>
+        <a class="btn primary" href="${o.link}" target="_blank" rel="noopener noreferrer">${openTxt} ${icon("ext")}</a>
       </div>
     </div>
 
@@ -621,7 +631,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         ${hasOutreach ? "" : outreachCard(d.outreach, d.outreach_summary, o.notice_id)}
 
-        ${watchCard(d.watch, o.notice_id)}
+        ${o.source === "gpr" ? "" : watchCard(d.watch, o.notice_id)}
 
         <section class="card"><div class="section-head"><h2>Why it scored ${Math.round(s.score)}</h2><span class="label">${s.reasons.length} rules applied</span></div>${breakdown(s)}</section>
 
@@ -630,7 +640,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
           ${o.description ? html`<div class="desc" id="desc">${o.description}</div>` : empty("No description text.", "SAM.gov didn't include text for this notice. See Documents for its attachments.")}
         </section>
 
-        ${documentsCard(d.documents || [], d.document_check)}
+        ${documentsCard(d.documents || [], d.document_check, o.source)}
 
         <section class="card"><div class="section-head"><h2>Version history</h2><span class="label">now v${o.version}</span></div>
           <ol class="timeline">${d.versions.map((v) => html`<li><span class="node ${v.changes.length ? "amber" : "muted"}"></span>
@@ -691,7 +701,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
             <div><dt>NAICS / PSC</dt><dd class="tabular">${o.naics || "—"} / ${o.psc || "—"}</dd></div>
             <div><dt>Solicitation #</dt><dd class="tabular">${o.solicitation_number || "—"}</dd></div>
             <div><dt>Contact</dt><dd>${o.contact_name || "—"}${o.contact_email ? html`<br><a href="mailto:${o.contact_email}">${o.contact_email}</a>` : ""}${o.contact_phone ? html`<br><a href="tel:${o.contact_phone}">${o.contact_phone}</a>` : ""}</dd></div>
-            <div><dt>Tracked since</dt><dd>${fmtWhen(o.first_seen_at)} · ${o.source === "api" ? "SAM.gov API" : "SAM.gov daily file"}</dd></div>
+            <div><dt>Tracked since</dt><dd>${fmtWhen(o.first_seen_at)} · ${sourceTxt}</dd></div>
           </dl>
         </section>
 

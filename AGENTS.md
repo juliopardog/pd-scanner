@@ -15,7 +15,8 @@ per bid that the bots and the dashboard read and write.
 - **Code:** Python 3.12, FastAPI (`scanner/api.py`, `scanner/record_api.py`), SQLAlchemy Core
   (`scanner/db.py`). Postgres 16 in production, SQLite for local dev and tests.
 - **Worker:** `scanner/scheduler.py` (a scan cycle every 3 h, the 7 AM Eastern digest,
-  deadline alerts every 15 min, GPR on weekday mornings).
+  deadline alerts every 15 min, GPR on weekday mornings). IT hardware, AV, and
+  flooring GPR bids are also placed on the main board.
 - **Dashboard:** plain HTML, CSS and ES modules in `scanner/static/` (a PWA). **No build
   step and no npm.** Brand tokens live at the top of `scanner/static/css/app.css`.
 - **Bots:** `bidsculper`, `bid-writer`, `board-keeper`, `partner-finder`. Their contract is
@@ -89,3 +90,4 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Bot webhooks and subscriptions | `scanner/subscriptions.py` |
 | Login and sessions | `scanner/auth.py`, `_authenticate` in `scanner/api.py` |
 | Backups | `ops/backup.sh`, `ops/restore.sh`, README "Monitoring & backups" |
+| Georgia GPR on the main board | `scanner/gpr_scraper.py` (`python -m scanner scan-gpr`, `POST /api/gpr/sync`) |

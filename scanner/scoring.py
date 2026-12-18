@@ -579,12 +579,15 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     promote = promote_at is not None and jev_fit is not None and jev_fit >= promote_at
     text = f"{title}\n{body}"
     best, cands = None, {}
+    # Georgia SLED bids have no FAR set-aside. The flooring track's
+    # no_set_aside: false rule is for federal notices; it must not drop a GPR lead.
+    sled = (opp.get("source") or "") == "gpr"
     for track_id, track in (profile.get("tracks") or {}).items():
         rel, why = _score_track(opp, track, title, body, docs, doc_cfg)
         lane = lane_for(opp, track_id, profile)
         lane_cfg = lanes_cfg.get(lane) or {}
         block = None
-        if code is None and not track.get("no_set_aside"):
+        if code is None and not track.get("no_set_aside") and not sled:
             block = ("set_aside", f"no set-aside, and the '{track_id}' track only takes set-asides "
                                   f"(tracks.{track_id}.no_set_aside)")
         elif code is None and naics in excluded_naics:
@@ -673,6 +676,8 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
         reasons.append(f"+0 set-aside {code} (not certified)")
     else:
         total += set_asides[code]; reasons.append(f"+{set_asides[code]} set-aside {code}")
+    if (opp.get("source") or "") == "gpr":
+        reasons.append("Georgia GPR / SLED: state, school, or local bid (no federal set-aside)")
     total += types[base_type]; reasons.append(f"+{types[base_type]} {base_type}")
     if pursuit == "capture":
         reasons.append("capture lead: not a bid yet")
@@ -763,8 +768,10 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
             # every notice's attachment text in memory at once
             return document_text(conn, notice_id) if notice_id in with_docs else ""
 
-        # Hand-added and GPR leads are not SAM notices. Leave their score and
-        # label alone, and don't let their solicitation number win a SAM duplicate.
+        # Hand-added and GPR leads are not SAM notices. A full rescore leaves
+        # their score, label, and row alone (GPR bids are scored once, when
+        # scanner.gpr_scraper ingests them) and their solicitation number must
+        # not win a SAM duplicate.
         from .leads import LEAD_SOURCES
         sam_opps = [o for o in opps if (o.get("source") or "") not in LEAD_SOURCES]
         # Agencies often post one solicitation as several notices (pre-sol,

@@ -71,14 +71,30 @@ def check_health() -> None:
 
 # ---- GPR source (scanner/gpr_run.py): weekdays ~7:40 AM ET ----
 def gpr_tick() -> None:
-    """Run the Georgia Procurement Registry check when it is due (once a weekday)."""
+    """Run the Georgia Procurement Registry check when it is due (once a weekday).
+
+    After a check that actually reached the registry, copy IT / AV / flooring
+    events onto the main board. That step reads the rows just saved. It does
+    not call the portal again, and a failure there does not undo the check.
+    """
     try:
         from . import gpr_run
-        if gpr_run.due():
-            print(f"[{datetime.now(TZ):%Y-%m-%d %H:%M %Z}] GPR check", flush=True)
-            res = gpr_run.run(trigger="worker", echo=lambda m: print("  " + m, flush=True))
-            print("  gpr:", {k: res.get(k) for k in ("open_events", "new", "dropped", "open_fit", "report")},
-                  flush=True)
+        if not gpr_run.due():
+            return
+        print(f"[{datetime.now(TZ):%Y-%m-%d %H:%M %Z}] GPR check", flush=True)
+        res = gpr_run.run(trigger="worker", echo=lambda m: print("  " + m, flush=True))
+        print("  gpr:", {k: res.get(k) for k in ("open_events", "new", "dropped", "open_fit", "report")},
+              flush=True)
+    except Exception:
+        traceback.print_exc()
+        return
+    if res.get("skipped"):
+        return
+    try:
+        from . import gpr_scraper
+        board = gpr_scraper.sync(trigger="worker", fetch=False)
+        print("  gpr board:", {k: board.get(k) for k in (
+            "status", "in_scope", "created", "updated", "scored", "tagged")}, flush=True)
     except Exception:
         traceback.print_exc()
 # ---- end GPR ----

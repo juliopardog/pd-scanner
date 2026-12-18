@@ -213,6 +213,12 @@ export function linecardBadges(lc, { showUnknown = false } = {}) {
   return out.length ? html`${out.map((c) => html`${c} `)}` : "";
 }
 
+/** Georgia Procurement Registry bids sit on the same board as SAM.gov notices. */
+export function sourceBadge(o) {
+  if (!o || o.source !== "gpr") return "";
+  return html`<span class="badge" title="Georgia Procurement Registry: a state, university, K-12, or local government bid. Not a federal SAM.gov notice.">Georgia GPR</span>`;
+}
+
 export function agency(o) {
   const parts = [o.department, o.subtier, o.office].filter(Boolean);
   const uniq = parts.filter((p, i) => parts.indexOf(p) === i);

@@ -126,7 +126,8 @@ def _due(conn, opp: dict) -> Optional[dict]:
     w = conn.execute(select(notice_watch).where(notice_watch.c.notice_id == opp["notice_id"])).first()
     w = dict(w._mapping) if w else {}
     snap = w.get("snapshot") or {}
-    at, conf, note, source = as_utc(opp.get("response_deadline")), "HIGH", None, "sam"
+    origin = "gpr" if (opp.get("source") or "") == "gpr" else "sam"
+    at, conf, note, source = as_utc(opp.get("response_deadline")), "HIGH", None, origin
     sam_at = snap.get("response_deadline")
     if sam_at and (at is None or (as_utc(w.get("last_ok_at")) or datetime.min.replace(tzinfo=timezone.utc))
                    >= (as_utc(opp.get("updated_at")) or datetime.min.replace(tzinfo=timezone.utc))):

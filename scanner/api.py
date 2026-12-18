@@ -2062,8 +2062,10 @@ def _require_notice(notice_id: str) -> str:
 
 
 # ---- GPR source: /gpr/* (scanner/gpr_api.py) ----
+from .gpr_api import make_board_router as _gpr_board_router  # noqa: E402
 from .gpr_api import make_router as _gpr_router  # noqa: E402
 app.include_router(_gpr_router(caller))
+app.include_router(_gpr_board_router(caller))
 # ---- end GPR ----
 
 # ---- Shared bid record: facts, brief, status proposals, subscriptions (docs/bots.md) ----
