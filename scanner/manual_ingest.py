@@ -10,6 +10,7 @@ rewrites an existing notice, its score, or anyone's bid / no-bid.
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import re
 from datetime import datetime, timedelta, timezone
@@ -60,6 +61,8 @@ _MERGE_FIELDS = (
     "type", "base_type", "set_aside_code", "set_aside", "naics", "psc",
     "pop_city", "pop_state", "pop_zip", "pop_country", "response_deadline", "posted_at",
     "link", "active", "contact_name", "contact_email", "contact_phone",
+    # An award date makes score_notice reject the notice as already awarded.
+    "award_date", "award_amount", "awardee", "awardee_uei", "award_number",
 )
 
 
@@ -189,6 +192,9 @@ def from_keyless_detail(body: dict) -> dict | None:
         "contact_email": ingest._clean(poc.get("email")),
         "contact_phone": ingest._clean(poc.get("phone")),
         "link": f"https://sam.gov/opp/{notice_id}/view",
+        "award_date": ingest._api_award_date(d2),
+        "award_amount": ingest.parse_award(ingest._api_award(d2)),
+        **ingest._api_awardee(d2),
         "source": "api",
     }
 
@@ -363,12 +369,18 @@ def find_existing(conn, notice_ids: list[str], solicitation_numbers: list[str]) 
 
 
 def _choose_notice_id(origin: str, caller_id: str | None, sam_id: str | None, solicitation: str | None) -> str:
-    if sam_id:
+    if sam_id and sam_id.strip():
         return sam_id.strip()[:64]
-    if caller_id:
+    if caller_id and caller_id.strip():
         return caller_id.strip()[:64]
-    key = solicitation_number_key(solicitation) or re.sub(r"\s+", "", solicitation or "")[:40]
-    return f"{origin}-{key}"[:64]
+    key = solicitation_number_key(solicitation) or re.sub(r"\s+", "", solicitation or "")
+    raw = f"{origin}-{key}"
+    if len(raw) <= 64:
+        return raw
+    # A plain clip would make two long solicitation numbers that share a prefix
+    # the same id, and the second would be reported as a duplicate.
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    return f"{raw[:64 - len(digest) - 1]}-{digest}"
 
 
 def _pipeline_source(origin: str, enriched: bool) -> str:
@@ -520,6 +532,15 @@ def ingest_lead(payload: dict, actor: str) -> tuple[int, dict]:
     caller_sol = _clip(payload.get("solicitation_number"), 128)
     if not caller_notice and not caller_sol:
         raise IngestError(422, "Send a notice_id or a solicitation_number so this lead can be stored and recognized next time.")
+    # A lead we already have must not spend a SAM.gov search (the daily key
+    # allowance is small). Enrichment runs only for a notice that is new.
+    with engine.connect() as conn:
+        already = find_existing(conn, [caller_notice or ""], [caller_sol or ""])
+    if already:
+        with engine.connect() as conn:
+            dup = _duplicate(conn, already[0], already[1], "skipped",
+                             "Already in the scanner, so SAM.gov was not queried.")
+        return 200, _with_linecard(dup, already[0], store=False)
     want = _want_lookup(origin, payload.get("lookup"))
     try:
         looked = lookup_sam(caller_notice, caller_sol, want=want)
@@ -541,8 +562,9 @@ def ingest_lead(payload: dict, actor: str) -> tuple[int, dict]:
     if not merged.get("active"):
         merged["active"] = "Yes"
     now = utcnow()
-    if not merged.get("posted_at"):
-        merged["posted_at"] = now
+    # Leave an unknown posted date empty. Stamping "now" makes a later SAM
+    # file look older (ingest.is_older_posting) and the real notice id is never
+    # adopted.
     if not merged.get("link") and origin == "sam":
         merged["link"] = f"https://sam.gov/opp/{notice_id}/view"
     enriched = looked.get("status") == "enriched"
