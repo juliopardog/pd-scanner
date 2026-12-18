@@ -9,6 +9,7 @@ const NAV = [
   ["pipeline", "Pipeline", "pipeline"],
   ["readiness", "Readiness", "clock", "Ready"],
   ["distributors", "Distributors", "dist", "Dist"],
+  ["portals", "Portals & Accounts", "portals", "Portals"],
   ["expiring", "Re-Competes", "radar", "Radar"],
   ["recompetes", "Recompetes", "recompete", "Recomp"],
   ["activity", "Activity", "activity"],
@@ -24,6 +25,7 @@ const VIEWS = {
   needs: "./views/needs.js",
   recompetes: "./views/recompetes.js",
   distributors: "./views/distributors.js",
+  portals: "./views/portals.js",
   expiring: "./views/expiring.js",
   readiness: "./views/readiness.js",
 };
