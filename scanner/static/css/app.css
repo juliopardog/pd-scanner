@@ -689,3 +689,17 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
   .rd-when { text-align: left; }
   .rd-score { margin-left: 0; }
 }
+
+/* Portals & Accounts */
+.portal-view, .portal-view form { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.portal-warning { margin: 0; padding: 12px; background: var(--primary-soft); border-left: 3px solid var(--primary); }
+.portal-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); }
+.portal-grid article { overflow-wrap: anywhere; }
+.portal-grid dd { margin: 2px 0 10px; white-space: pre-wrap; }
+.portal-approved { color: var(--primary); }
+.portal-pending { color: var(--chart-4); }
+.portal-action_needed, .portal-view [role="alert"] { color: oklch(80% .15 25); }
+.portal-view dialog { width: min(94vw, 540px); color: var(--foreground); max-height: 90dvh; overflow: auto; }
+.portal-view dialog::backdrop { background: #000a; }
+.portal-view label { display: grid; gap: 4px; }
+.portal-view :is(input, select, textarea) { width: 100%; min-width: 0; }
