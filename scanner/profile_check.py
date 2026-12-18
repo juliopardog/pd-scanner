@@ -21,11 +21,9 @@ TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
     "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts", "value_ladder",
-    "deadlines", "discovery", "award_intel", "line_card",
+    "deadlines", "discovery", "award_intel", "linecard",
     "gpr",   # Georgia Procurement Registry source (scanner/gpr_fit.py validates it)
 }
-LINE_CARD_KEYS = {"distributor", "items"}
-LINE_CARD_ITEM_KEYS = {"name", "aliases"}
 # reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these
 GATE_CODES = {
     "SITE_VISIT_CONFLICT", "SITE_VISIT_MISSED", "SITE_VISIT_MULTIPLE_DATES", "SITE_VISIT_MANDATORY",
@@ -44,7 +42,8 @@ GATE_SECTIONS = {
 }
 GATE_KEYS = set(GATE_SECTIONS) | {"enabled", "questions", "flags", "fail", "review", "jev_second_opinion"}
 SV_ALERT_KEYS = {"enabled", "business_days", "optional"}
-WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "grace_days", "max_notices"}
+WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "sync_labels", "sync_interval_hours", "grace_days",
+              "max_notices"}
 VALUE_KEYS = {"enabled", "max_spread_ratio", "office_min_awards", "office_medium_awards", "agency_min_awards",
               "predecessor_from_likely_current", "resell_lanes", "resell_tracks", "resell_note", "needed"}
 VALUE_NEEDED = {"capture", "bid", "resell"}
@@ -55,7 +54,8 @@ RECOMPETE_KEYS = {"enabled", "min_months", "max_months", "naics", "sweep_pages",
 SUBAWARD_KEYS = {"enabled", "per_award_limit", "search_limit", "max_primes", "max_subs_per_prime"}
 DEADLINE_KEYS = {"enabled", "alert_labels", "thresholds", "date_only_time", "extract_chars", "extract"}
 DEADLINE_EXTRACT = {"ORAL", "AMENDMENT_ACK"}
-WATCH_LABELS = {"interested", "not_interested", "bid", "no_bid", "won", "lost"}
+LINECARD_KEYS = {"enabled", "credit_threshold", "max_per_cycle", "include_attachment_text", "extra_gaps", "extra_aliases"}
+WATCH_LABELS = {"interested", "not_interested", "research", "bid", "no_bid", "won", "lost", "cancelled"}
 REQUIRED = ("id", "tracks", "thresholds")
 TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
 POINT_MAPS = ("naics", "psc_prefixes", "keywords", "negative_keywords")
@@ -228,12 +228,12 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
         errors += _check_deadlines(profile["deadlines"])
     if profile.get("discovery") is not None:
         errors += _check_discovery(profile, profile["discovery"])
-    if profile.get("line_card") is not None:
-        errors += _check_line_card(profile["line_card"])
     if profile.get("value_ladder") is not None:
         errors += _check_value_ladder(profile, profile["value_ladder"])
     if profile.get("award_intel") is not None:
         errors += _check_award_intel(profile["award_intel"])
+    if profile.get("linecard") is not None:
+        errors += _check_linecard(profile["linecard"])
     if profile.get("site_visit_alerts") is not None:
         e, w = _check_site_visit_alerts(profile["site_visit_alerts"])
         errors += e
@@ -743,12 +743,13 @@ def _check_value_ladder(profile: dict, v: Any) -> list[str]:
 def _check_watch(w: Any) -> list[str]:
     """The SAM amendment watcher block (Gap 2)."""
     if not isinstance(w, dict):
-        return ["'watch' must be a mapping (enabled, track_labels, alert_labels, grace_days, max_notices)"]
+        return ["'watch' must be a mapping (enabled, track_labels, alert_labels, sync_labels, "
+                "sync_interval_hours, grace_days, max_notices)"]
     errors = [f"watch: unknown key '{k}' (known: {', '.join(sorted(WATCH_KEYS))})"
               for k in w if k not in WATCH_KEYS]
     if "enabled" in w and not isinstance(w["enabled"], bool):
         errors.append("watch.enabled must be true or false")
-    for key in ("track_labels", "alert_labels"):
+    for key in ("track_labels", "alert_labels", "sync_labels"):
         v = w.get(key)
         if v is None:
             continue
@@ -762,37 +763,9 @@ def _check_watch(w: Any) -> list[str]:
         v = w.get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < lo):
             errors.append(f"watch.{key} must be a whole number >= {lo}")
-    return errors
-
-
-def _check_line_card(card: Any) -> list[str]:
-    """TD SYNNEX (or another distributor) brands shown as badges. Not score points."""
-    if not isinstance(card, dict):
-        return ["'line_card' must be a mapping (distributor, items)"]
-    errors = [f"line_card: unknown key '{k}' (known: {', '.join(sorted(LINE_CARD_KEYS))})"
-              for k in card if k not in LINE_CARD_KEYS]
-    distributor = card.get("distributor")
-    if not isinstance(distributor, str) or not distributor.strip():
-        errors.append("line_card.distributor must be the distributor's name, e.g. TD SYNNEX")
-    items = card.get("items")
-    if not isinstance(items, list) or not items:
-        errors.append("line_card.items must be a list of {name, aliases}")
-        return errors
-    for i, item in enumerate(items):
-        where = f"line_card.items[{i}]"
-        if not isinstance(item, dict):
-            errors.append(f"{where} must be a mapping with a name")
-            continue
-        extra = [k for k in item if k not in LINE_CARD_ITEM_KEYS]
-        if extra:
-            errors.append(f"{where}: unknown key '{extra[0]}' (known: name, aliases)")
-        name = item.get("name")
-        if not isinstance(name, str) or not name.strip():
-            errors.append(f"{where}.name is required")
-        aliases = item.get("aliases")
-        if aliases is not None and (not isinstance(aliases, list) or not all(
-                isinstance(a, str) and a.strip() for a in aliases)):
-            errors.append(f"{where}.aliases must be a list of words to match (the name is always included)")
+    v = w.get("sync_interval_hours")
+    if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool) or v < 0):
+        errors.append("watch.sync_interval_hours must be a number of hours >= 0 (0 = every scan)")
     return errors
 
 
@@ -913,4 +886,33 @@ def _check_award_intel(v: Any) -> list[str]:
                               ("max_subs_per_prime", 1, 50)):
                 if key in sa and not _whole(sa[key], a, b):
                     errors.append(f"award_intel.subawards.{key} must be a whole number from {a} to {b}")
+    return errors
+
+
+def _check_linecard(v: Any) -> list[str]:
+    """TD SYNNEX line card tagging and $25K credit fit settings (scanner/linecard.py)."""
+    if not isinstance(v, dict):
+        return ["'linecard' must be a mapping (enabled, credit_threshold, max_per_cycle, ...)"]
+    errors = [f"linecard: unknown key '{k}' (known: {', '.join(sorted(LINECARD_KEYS))})"
+              for k in v if k not in LINECARD_KEYS]
+    for key in ("enabled", "include_attachment_text"):
+        if key in v and not isinstance(v[key], bool):
+            errors.append(f"linecard.{key} must be true or false")
+    thr = v.get("credit_threshold")
+    if thr is not None and (not _num(thr) or thr <= 0):
+        errors.append(f"linecard.credit_threshold must be a positive number, got {thr!r}")
+    cap = v.get("max_per_cycle")
+    if cap is not None and (not isinstance(cap, int) or isinstance(cap, bool) or cap < 0):
+        errors.append(f"linecard.max_per_cycle must be a whole number >= 0, got {cap!r}")
+    eg = v.get("extra_gaps")
+    if eg is not None:
+        if not isinstance(eg, list) or not all(isinstance(g, dict) and g.get("key") for g in eg):
+            errors.append("linecard.extra_gaps must be a list of mappings each with a 'key'")
+    ea = v.get("extra_aliases")
+    if ea is not None:
+        if not isinstance(ea, dict) or not all(
+            isinstance(k, str) and isinstance(val, list) and all(isinstance(x, str) for x in val)
+            for k, val in ea.items()
+        ):
+            errors.append("linecard.extra_aliases must be a mapping of vendor name -> list of alias strings")
     return errors

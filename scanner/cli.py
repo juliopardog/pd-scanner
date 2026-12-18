@@ -8,7 +8,7 @@
   top [--profile ID] [-n 20] [--bucket maybe]   print best matches
   explain NOTICE_ID         show every scoring reason for one notice
   documents [--limit 60] [--notice ID]   read attachments of promising notices, then rescore
-  watch [--notice ID] [--unknown]   check tracked notices on SAM.gov for amendments (keyless)
+  watch [--notice ID] [--unknown] [--sync]   check tracked notices on SAM.gov for amendments (keyless)
   gate [--notice ID] [--force]      run the solicitation-document gate (PASS/REVIEW/FAIL)
   site-visits [--dry-run]           alert on mandatory site visits within 3 business days
   value [--notice ID] [--force]     contract value scoping ladder (est. value or 'unknown' + what's needed)
@@ -128,12 +128,17 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("watch", help="check tracked notices on SAM.gov for amendments/cancellations now")
     p.add_argument("--notice", action="append", help="check just this notice (repeatable)")
     p.add_argument("--unknown", action="store_true", help="only re-try notices whose state is UNKNOWN")
+    p.add_argument("--sync", action="store_true",
+                   help="cancellation & amendment sync: labelled open bid/research/interested notices due now")
     p = sub.add_parser("gate", help="run the solicitation-document gate now")
     p.add_argument("--notice", action="append"); p.add_argument("--force", action="store_true")
     p = sub.add_parser("site-visits", help="send site-visit alerts now (deduped per day)")
     p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("value", help="contract value scoping ladder (local data only)")
     p.add_argument("--notice", action="append"); p.add_argument("--force", action="store_true")
+    p = sub.add_parser("tag-linecard", help="tag notices against the TD SYNNEX line card and $25K credit fit (local only)")
+    p.add_argument("--notice", action="append"); p.add_argument("--force", action="store_true")
+    p.add_argument("--limit", type=int, default=0, help="max notices to update (0 = all)")
     p = sub.add_parser("deadlines", help="sync deadlines and send the alerts that are due")
     p.add_argument("--notice", action="append"); p.add_argument("--dry-run", action="store_true")
     p = sub.add_parser("jev"); p.add_argument("--notice", action="append")
@@ -219,7 +224,7 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "watch":
         from . import watcher
         profiles = load_profiles()
-        stats = watcher.run(profiles, notice_ids=a.notice, only_unknown=a.unknown, echo=print)
+        stats = watcher.run(profiles, notice_ids=a.notice, only_unknown=a.unknown, sync=a.sync, echo=print)
         if stats.get("rescore"):
             stats["rescore_result"] = scoring.score_all(profiles)
         _print(stats)
@@ -240,6 +245,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "value":
         from . import value
         _print(value.run(load_profiles(), notice_ids=a.notice, force=a.force, echo=print))
+    elif a.cmd == "tag-linecard":
+        from . import linecard
+        _print(linecard.run(load_profiles(), notice_ids=a.notice, force=a.force, limit=a.limit, echo=print))
     elif a.cmd == "bakeoff":
         _bakeoff(a)
     elif a.cmd == "jev":

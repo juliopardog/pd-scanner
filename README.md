@@ -141,6 +141,25 @@ SAM.gov API ──────┴─> ingest ─> opportunities ─> score (per 
     (2/4/8 s or Retry-After). Never the SAM.gov key or quota. Failures are stored per
     part and retried after 12 h. They never block scoring, alerts or the cycle, and no
     lead, label, status or score is ever changed.
+- **Pricing comps on every notice card (same lookup, no extra request):** each row of
+  the Opportunities list, the Brief's cards and the Pipeline cards show one muted line,
+  e.g. "Comps PEACH FLOORS LLC $180K · Jan 2023 · SDVOSB +5 more" (hover for the rest
+  and why each is a comp). The lead page's "Who won this before" card opens with a
+  **Recent comps** table (winner, amount, date, set-aside, why it's a comp, USAspending
+  link). Comps are real past awards from the stored lookup, deduplicated by contract
+  number, most specific first: a contract the notice cites as current/previous, then the
+  possibly-current contract, then the same buying office + NAICS, the same office +
+  PSC, the same NAICS (state or agency), the same agency + PSC; newest first within
+  each. The date is the date the award was signed ("Base Obligation Date"); lookups
+  made before this field was stored show the start date until their next refresh. The
+  set-aside comes only from an award detail page already cached (likely incumbents,
+  recompete sweep); otherwise it shows "—" (unknown, never guessed). States: *Comps
+  pending* (not looked up yet), *No comps found*, *Comps unavailable* (last lookup
+  failed); state/local leads show no line. Never looked-up notices are looked up first
+  each cycle (Bid, then Research, then Interested labels, then matches by score), within
+  the same 20-notice / 400-request limits. API: `comps` on every `GET /opportunities`
+  item (top 3, one batched read per page), on `GET /opportunities/{id}` and
+  `GET/POST /opportunities/{id}/awards` (top 5), and `awards.comps` in the bot brief.
 - **Versions:** an amended notice gets a new version and is re-scored. A material
   change (due date, set-aside, award value, location, …) re-alerts as
   `opportunity.updated` with `alert_label` set to `Amendment to <solicitation number>`.
@@ -175,16 +194,26 @@ Commands: `init`, `ingest [--force] [--file PATH] [--api] [--retry-key]`, `score
 
 **SAM amendment watcher.** Once a day (first scan after midnight ET) every tracked notice is
 re-checked on SAM.gov's public, keyless detail / history / attachment endpoints. Tracked means
-labelled Interested or Bid, or unlabelled and scoring Interested, and no more than a day past
-its deadline (`watch:` in the profile). It looks for:
+labelled Interested, Research or Bid, or unlabelled and scoring Interested, and no more than a day past
+its deadline (`watch:` in the profile). Between the daily runs, every scan also re-checks the
+notices labelled in `watch.sync_labels` (Interested, Research, Bid) that were not checked in the
+last `sync_interval_hours` (2), so a cancellation shows within one scan. It looks for:
 - new versions;
 - deadline changes, compared as instants;
 - set-aside, title or description changes;
 - attachments added, resized or removed (keyed by resourceId);
 - new links;
-- cancellation.
+- cancellation (`cancelled: true`, a cancellation notice, or a cancelled status/type; archived
+  alone is recorded but is not a cancellation).
 
-Changed attachments are read again. On notices you labelled Interested/Bid it emails and
+A notice SAM.gov cancels is never deleted or hidden: it gets `sam_cancelled_at`, a
+**Cancelled on SAM.gov** badge and banner in the dashboard, a `notice.cancelled` bot event, and
+no more deadline or site-visit reminders. It stops being re-checked. Julio (or a bot) then sets
+the status **Cancelled**, which is not a no-bid and is never held. When SAM posts an amendment,
+bot fit notes written before it show as stale ("Fit note stale — amended") until a bot posts a
+new one, and bots get a `notice.amended` event.
+
+Changed attachments are read again. On notices you labelled Interested/Research/Bid it emails and
 webhooks **RE-VALIDATION REQUIRED** (`opportunity.updated`, `alert_label: "Amendment to <sol#>"`,
 plus the change list). Other changes are only logged. The amendment number comes from attachment
 names or the title. If neither has one, SAM's `modify` versions are counted and marked *verify*.
@@ -192,7 +221,8 @@ Your own due date and amendment number (the notice page, "Your own values") are 
 
 If SAM's history or attachment list fails or 404s, the notice becomes **UNKNOWN** ("not 'no
 change'"), keeps its last good snapshot, and is retried every scan. /system, the Brief and the
-digest show the count. Run it now with `python -m scanner watch [--notice ID] [--unknown]`.
+digest show the count. Run it now with `python -m scanner watch [--notice ID] [--unknown] [--sync]`, or press
+**Check SAM.gov now** on a notice (`POST /opportunities/{id}/watch/check`, signed-in person only).
 
 **SAM API key and scan health.** The daily CSV is the backbone; the keyed search only adds
 same-day postings. A personal key gets 10 calls a day (resets 00:00 UTC). The scanner counts
@@ -497,7 +527,7 @@ the public URL.
 | `GET /opportunities?...&set_aside=SDVOSBC&due_within_days=7&sort=deadline&labels=bid` | Extra filters; each item now also carries `label`, `annotation_count` and the latest `fit_score` |
 | `GET /proposals?status=pending` / `PATCH /proposals/{id}` `{status, note}` | List proposals with the YAML edit; accept/reject is **human only** (bots get 403) |
 | `GET /bots`, `GET /settings` | Per-author activity; read-only setup (no secrets) |
-| `GET /opportunities/{id}/awards` | Award history + award intel (USAspending): `intel.incumbent` (candidates with `confidence` HIGH/MEDIUM/LOW + `reason`, or "no incumbent found"), `intel.top_recipients` (SDVOSB/VOSB/small true/false/null), `intel.subcontracting` (incumbents' subs, primes that subcontract + their subs), `intel.recompete_watch`. `status: "not applicable"` for state/local leads. `POST` refreshes now |
+| `GET /opportunities/{id}/awards` | Award history + award intel (USAspending): `intel.incumbent` (candidates with `confidence` HIGH/MEDIUM/LOW + `reason`, or "no incumbent found"), `intel.top_recipients` (SDVOSB/VOSB/small true/false/null), `intel.subcontracting` (incumbents' subs, primes that subcontract + their subs), `intel.recompete_watch`, and `comps` (pricing comps, see below). `status: "not applicable"` for state/local leads. `POST` refreshes now |
 | `GET /recompete-watch[?naics=541512]` | Cached federal awards under Pardo's NAICS whose potential end date is 6–18 months out, soonest first, with the notices whose likely incumbent they are. Read-only, no USAspending request |
 | `GET /command-center?needs_limit=25&bids_limit=25&research_limit=10` | One read-only call for a command-center page: Needs Julio (pending proposals, open questions), open bids he marked bid (soonest deadline first), newest award/competitor/partner facts and award lookups. Limits capped at 100/100/50. Writes nothing, not even the token's last-used time |
 | `GET`/`POST /opportunities/{id}/outreach` | Outreach & Quotes: list contacts (each with its email trail, oldest first), the kill gate and the summary / add a contact `{company, role, status, contact_name?, email?, ask?, quote_price?, net_terms?, flags?, waiting_on?, next_step?, follow_up?}` |

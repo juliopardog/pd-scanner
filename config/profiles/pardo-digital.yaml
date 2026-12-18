@@ -481,58 +481,22 @@ discovery:
     tracks: [resell_supply, cloud_it]
     partners_on_file: []
 
-# Brands and products Pardo can quote through TD SYNNEX. A notice that names one
-# gets a badge on the board. These do not add or subtract fit points; scoring
-# still uses the track keywords above. Match is a whole word, any case.
-line_card:
-  distributor: TD SYNNEX
-  items:
-    - name: Aruba
-      aliases: [aruba, "aruba networks"]
-    - name: Cisco
-      aliases: [cisco]
-    - name: Dell
-      aliases: [dell]
-    - name: Lenovo
-      aliases: [lenovo]
-    - name: HPE
-      aliases: [hpe, "hewlett packard enterprise"]
-    - name: HP
-      aliases: [hp]
-    - name: Microsoft
-      aliases: [microsoft]
-    - name: Adobe
-      aliases: [adobe]
-    - name: VMware
-      aliases: [vmware]
-    - name: Webex
-      aliases: [webex]
-    - name: Bitwarden
-      aliases: [bitwarden]
-    - name: APC
-      aliases: [apc]
-    - name: Fortinet
-      aliases: [fortinet]
-    - name: Juniper
-      aliases: [juniper]
-    - name: Poly
-      aliases: [poly]
-    - name: Logitech
-      aliases: [logitech]
-    - name: Video wall
-      aliases: ["video wall", videowall]
-
 # ---- SAM amendment / cancellation watcher (Gap 2) ----------------------------
 # Once a day, re-checks every tracked notice on SAM.gov's public (keyless)
 # detail / history / attachment endpoints: new versions, deadline, set-aside,
 # title, description, attachments, links, cancellation. Tracked = your latest
 # label is in track_labels, or (no label) it scores "interested". Notices more
-# than grace_days past their deadline drop off.
+# than grace_days past their deadline drop off. Between the daily runs, every
+# scan also re-checks the notices labelled in sync_labels (cancellation &
+# amendment sync). A notice cancelled on SAM.gov stays listed, flagged
+# "Cancelled on SAM.gov", and is no longer re-checked.
 watch:
   enabled: true
-  track_labels: [interested, bid]     # labels that keep a notice watched
-  alert_labels: [interested, bid]     # changes on these send RE-VALIDATION REQUIRED (email + webhook);
-                                      # changes on unlabelled notices are only logged
+  track_labels: [interested, research, bid]   # labels that keep a notice watched
+  alert_labels: [interested, research, bid]   # changes on these send RE-VALIDATION REQUIRED (email + webhook);
+                                              # changes on unlabelled notices are only logged
+  sync_labels: [interested, research, bid]    # re-checked on every scan, not just once a day
+  sync_interval_hours: 2              # skip a notice checked less than this long ago (0 = every scan)
   grace_days: 1                       # keep watching this many days past the deadline
   max_notices: 150                    # per run (3 calls each, >= 1 s apart)
 
@@ -847,3 +811,14 @@ gpr:
     max_files: 3
     max_mb: 8
   keep_html_days: 45         # raw event pages kept for audit (data/gpr/html/<date>/)
+
+# ---- TD SYNNEX line card & $25K credit fit -----------------------------------
+# Derived sourcing tags only (config/td_synnex_linecard.json): never hides,
+# rejects or alters a lead. Flags OEMs on the TD SYNNEX March 2026 line card,
+# known non-line-card gaps (Zebra, Bogen), and whether the known value fits
+# the $25,000 TD SYNNEX credit line.
+linecard:
+  enabled: true
+  credit_threshold: 25000
+  max_per_cycle: 500
+  include_attachment_text: false

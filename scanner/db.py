@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
-    Text, UniqueConstraint, create_engine, event,
+    Text, UniqueConstraint, create_engine, event, select,
 )
 
 from .config import settings
@@ -67,16 +67,24 @@ opportunities = Table(
     # Manual ingest (POST /opportunities/ingest). All nullable: rows from the
     # daily SAM file stay null. manual_ingest is true only when a bot or Julio
     # pushed the lead. ingest_origin is sam | fedconnect | gpr | dibbs | other.
-    # line_card_tags is [{"distributor": "TD SYNNEX", "brand": "Aruba"}, ...].
+    # Line-card badges live in notice_linecard_tags, not on this row.
     Column("manual_ingest", Boolean, nullable=True),
     Column("ingested_by", String(64), nullable=True),
     Column("ingested_at", DateTime(timezone=True), nullable=True),
     Column("ingest_origin", String(32), nullable=True),
     Column("ingest_portal", String(64), nullable=True),
-    Column("line_card_tags", JSON, nullable=True),
-    # Keyless amendment watcher (Gap 2): OK | CHANGED | UNKNOWN (SAM history
-    # could not be read: never report "no change"). Null = not watched yet.
+    # Keyless amendment watcher (Gap 2): OK | CHANGED | CANCELLED | UNKNOWN (SAM
+    # history could not be read: never report "no change"). Null = not watched yet.
     Column("amendment_status", String(16), index=True),
+    # SAM.gov cancellation sync (watcher.py). Added later; ensure_schema adds them.
+    # The lead is never deleted or hidden: these only flag it. `sam_cancel_reason`
+    # is our own plain-English note on which SAM signal said so, never agency text.
+    Column("sam_cancelled_at", DateTime(timezone=True), nullable=True),
+    Column("sam_archived_at", DateTime(timezone=True), nullable=True),   # archived alone is not cancelled
+    Column("sam_cancel_reason", String(255), nullable=True),
+    # Last time SAM posted an amendment or a new version (ingest version bump or a
+    # material watcher change). Fit notes written before it are stale.
+    Column("amended_at", DateTime(timezone=True), nullable=True),
     Column("version", Integer, default=1),
     Column("alert_version", Integer, default=1),
     Column("first_seen_at", DateTime(timezone=True), default=utcnow),
@@ -153,7 +161,7 @@ feedback = Table(
     Column("id", Integer, primary_key=True, autoincrement=True),
     Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
     Column("profile_id", String(64), index=True),
-    Column("label", String(32)),        # interested|not_interested|bid|no_bid|won|lost
+    Column("label", String(32)),        # interested|not_interested|research|bid|no_bid|won|lost|not_useful|cancelled
     Column("note", Text),
     Column("author", String(64)),       # token name, e.g. "bidsculper" or "julio"
     # A bot that set this on Julio's say-so: author is the bot, this is "julio",
@@ -180,6 +188,9 @@ annotations = Table(
     Column("body", Text),
     Column("data", JSON, nullable=True),
     Column("created_at", DateTime(timezone=True), default=utcnow),
+    # The notice version the note was written on (stale after an amendment).
+    # Added later; ensure_schema adds it. Older notes have NULL and use created_at.
+    Column("notice_version", Integer, nullable=True),
 )
 
 # Profile changes suggested by bots; a human reviews and edits the YAML.
@@ -547,6 +558,10 @@ notice_watch = Table(
     Column("first_checked_at", DateTime(timezone=True)),
     Column("last_checked_at", DateTime(timezone=True), index=True),
     Column("last_ok_at", DateTime(timezone=True)),
+    # When the watcher first saw SAM.gov report the notice cancelled / archived.
+    # Added later; ensure_schema adds them.
+    Column("cancelled_at", DateTime(timezone=True), nullable=True),
+    Column("archived_at", DateTime(timezone=True), nullable=True),
 )
 
 # Every check that found changes (and what was sent about it).
@@ -691,11 +706,34 @@ deadline_alerts = Table(
 )
 
 
+# TD SYNNEX line card tags and the $25K credit fit (scanner/linecard.py): one row
+# per notice, recomputed when the notice text, its attachments' names, its value
+# estimate or its award amount change (input_hash). A derived label only: it
+# never changes a lead's status, score, bucket or labels.
+notice_linecard_tags = Table(
+    "notice_linecard_tags", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("linecard_match", Boolean, nullable=False, default=False, index=True),
+    Column("has_gap", Boolean, nullable=False, default=False, index=True),
+    Column("matched_vendors", JSON),                # [{name, display, channel, matched_as, sources}, ...]
+    Column("non_linecard_gaps", JSON),              # [{key, name, note, matched_as, sources}, ...]
+    Column("credit_fit_status", String(16), index=True),   # fits | borderline | over | unknown
+    Column("credit_fit", JSON),                     # threshold, label, value_low/high, basis, confidence, display
+    Column("input_hash", String(64)),
+    Column("computed_at", DateTime(timezone=True)),
+)
+
 def as_utc(dt: datetime | None) -> datetime | None:
     """SQLite hands datetimes back without tzinfo; everything stored is UTC."""
     if dt is None:
         return None
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def sam_cancelled_ids(conn) -> set[str]:
+    """Notices SAM.gov cancelled (watcher.py). Still listed; reminders stop."""
+    return {nid for (nid,) in conn.execute(
+        select(opportunities.c.notice_id).where(opportunities.c.sam_cancelled_at.isnot(None)))}
 
 
 # ------------------------------------------------ shared bid record (bots) ---
@@ -1080,7 +1118,6 @@ def ensure_schema() -> None:
             ("ingested_at", ts),
             ("ingest_origin", "VARCHAR(32)"),
             ("ingest_portal", "VARCHAR(64)"),
-            ("line_card_tags", "JSON"),
         ):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
@@ -1143,8 +1180,8 @@ def ensure_schema() -> None:
         for t in (outreach_contacts, outreach_messages, outreach_gates):
             if t.name not in have:
                 t.create(conn)
-        # Award intelligence caches (USAspending): new tables only.
-        for t in (award_details, usaspending_cache):
+        # Award intelligence caches (USAspending) and line card tags: new tables only.
+        for t in (award_details, usaspending_cache, notice_linecard_tags):
             if t.name not in have:
                 t.create(conn)
         # Alert dedupe / per-channel retries (additive, nullable; nothing is rewritten).
@@ -1176,6 +1213,21 @@ def ensure_schema() -> None:
                 c["name"] for c in inspect(conn).get_columns("submitted_bids")}:
             conn.execute(text("ALTER TABLE submitted_bids ADD COLUMN before_bot " +
                               ("JSONB" if conn.dialect.name == "postgresql" else "JSON")))
+        # SAM.gov cancellation & amendment sync, fit-note staleness (additive, nullable).
+        sync_cols = {
+            "opportunities": (("sam_cancelled_at", ts), ("sam_archived_at", ts),
+                              ("sam_cancel_reason", "VARCHAR(255)"), ("amended_at", ts)),
+            "notice_watch": (("cancelled_at", ts), ("archived_at", ts)),
+            "annotations": (("notice_version", "INTEGER"),),
+        }
+        tables = set(inspect(conn).get_table_names())
+        for table, extra in sync_cols.items():
+            if table not in tables:
+                continue
+            have = {c["name"] for c in inspect(conn).get_columns(table)}
+            for name, ddl in extra:
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
         if "notification_failures" in inspect(conn).get_table_names() and "alert_version" not in {
                 c["name"] for c in inspect(conn).get_columns("notification_failures")}:
             conn.execute(text("ALTER TABLE notification_failures ADD COLUMN alert_version INTEGER"))

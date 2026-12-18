@@ -23,7 +23,6 @@ from . import ingest, samcalls, watcher
 from .config import SAM_API_URL, load_profiles, settings
 from .db import engine, notice_aliases, opportunities, scores, utcnow
 from .identity import solicitation_number_key
-from .linecard import match_tags
 from .merge import remember_alias
 from .scoring import normalize_set_aside, score_notice, store_score
 from .untrusted import label
@@ -437,7 +436,6 @@ def _flag(value) -> bool | None:
 
 
 def _notice_view(row: dict) -> dict:
-    tags = row.get("line_card_tags") or []
     return {
         "notice_id": row.get("notice_id"),
         "solicitation_number": row.get("solicitation_number"),
@@ -454,7 +452,6 @@ def _notice_view(row: dict) -> dict:
         "manual_ingest": _flag(row.get("manual_ingest")),
         "ingested_by": row.get("ingested_by"),
         "ingested_at": _iso(row.get("ingested_at")),
-        "line_card_tags": list(tags) if isinstance(tags, list) else [],
     }
 
 
@@ -476,9 +473,6 @@ def _load(conn, notice_id: str) -> dict | None:
 
 def _payload(row: dict, score: dict | None, *, created: bool, matched_on: str | None,
              sam_lookup: str, sam_detail: str) -> dict:
-    tags = row.get("line_card_tags") or []
-    if not isinstance(tags, list):
-        tags = []
     body = {
         "ok": True,
         "created": created,
@@ -492,7 +486,6 @@ def _payload(row: dict, score: dict | None, *, created: bool, matched_on: str | 
         "ingested_by": row.get("ingested_by"),
         "sam_lookup": sam_lookup,
         "sam_lookup_detail": sam_detail,
-        "line_card": list(tags),
         "score": score,
         "notice": _notice_view(row),
     }
@@ -555,7 +548,6 @@ def ingest_lead(payload: dict, actor: str) -> tuple[int, dict]:
     enriched = looked.get("status") == "enriched"
     portal = _clip(payload.get("portal"), 64) or _PORTAL_LABEL[origin]
     pid, profile = _profile()
-    tags = match_tags(merged.get("title"), merged.get("description"), profile)
     sam_lookup = looked.get("status") or "unavailable"
     sam_detail = looked.get("detail") or ""
 
@@ -567,41 +559,58 @@ def ingest_lead(payload: dict, actor: str) -> tuple[int, dict]:
         )
         if found:
             # Read-only. A second push must not touch the row, the score, or a label.
-            return 200, _duplicate(conn, found[0], found[1], sam_lookup, sam_detail)
-        row = {
-            "notice_id": notice_id,
-            "sam_notice_id": (sam_id or notice_id)[:64],
-            "source": _pipeline_source(origin, enriched),
-            "version": 1,
-            "alert_version": 1,
-            "first_seen_at": now,
-            "updated_at": now,
-            "manual_ingest": True,
-            "ingested_by": (actor or "")[:64] or None,
-            "ingested_at": now,
-            "ingest_origin": origin,
-            "ingest_portal": portal,
-            "line_card_tags": tags,
-            **merged,
-        }
-        row = ingest._fit(row)
-        row["content_hash"] = ingest.content_hash(row)
-        try:
-            with conn.begin_nested():
-                conn.execute(opportunities.insert().values(**{k: v for k, v in row.items()
-                                                              if k in opportunities.c}))
-        except IntegrityError:
-            again = find_existing(conn, [notice_id, caller_notice or "", sam_id or ""],
-                                  [row.get("solicitation_number") or ""])
-            if again:
-                return 200, _duplicate(conn, again[0], again[1], sam_lookup, sam_detail)
-            raise
-        if caller_notice and caller_notice != notice_id:
-            remember_alias(conn, caller_notice, notice_id)
-        if sam_id and sam_id != notice_id:
-            remember_alias(conn, sam_id, notice_id)
-        scored = score_notice(row, profile)
-        score = store_score(conn, row, profile, pid, scored)
-        stored = _load(conn, notice_id) or row
-    return 201, _payload(stored, score, created=True, matched_on=None,
-                         sam_lookup=sam_lookup, sam_detail=sam_detail)
+            dup_id, dup = found[0], _duplicate(conn, found[0], found[1], sam_lookup, sam_detail)
+            created_payload = None
+        else:
+            dup_id, dup = None, None
+            row = {
+                "notice_id": notice_id,
+                "sam_notice_id": (sam_id or notice_id)[:64],
+                "source": _pipeline_source(origin, enriched),
+                "version": 1,
+                "alert_version": 1,
+                "first_seen_at": now,
+                "updated_at": now,
+                "manual_ingest": True,
+                "ingested_by": (actor or "")[:64] or None,
+                "ingested_at": now,
+                "ingest_origin": origin,
+                "ingest_portal": portal,
+                **merged,
+            }
+            row = ingest._fit(row)
+            row["content_hash"] = ingest.content_hash(row)
+            try:
+                with conn.begin_nested():
+                    conn.execute(opportunities.insert().values(**{k: v for k, v in row.items()
+                                                                  if k in opportunities.c}))
+            except IntegrityError:
+                again = find_existing(conn, [notice_id, caller_notice or "", sam_id or ""],
+                                      [row.get("solicitation_number") or ""])
+                if not again:
+                    raise
+                dup_id, dup = again[0], _duplicate(conn, again[0], again[1], sam_lookup, sam_detail)
+                created_payload = None
+            else:
+                if caller_notice and caller_notice != notice_id:
+                    remember_alias(conn, caller_notice, notice_id)
+                if sam_id and sam_id != notice_id:
+                    remember_alias(conn, sam_id, notice_id)
+                scored = score_notice(row, profile)
+                score = store_score(conn, row, profile, pid, scored)
+                stored = _load(conn, notice_id) or row
+                created_payload = _payload(stored, score, created=True, matched_on=None,
+                                           sam_lookup=sam_lookup, sam_detail=sam_detail)
+    if dup is not None:
+        return 200, _with_linecard(dup, dup_id, store=False)
+    return 201, _with_linecard(created_payload, notice_id, store=True)
+
+
+def _with_linecard(payload: dict, notice_id: str, *, store: bool) -> dict:
+    """Run the existing TD SYNNEX line-card tagger. A duplicate only reads it."""
+    from . import linecard
+    if store:
+        payload["linecard"] = linecard.refresh(notice_id, force=True)
+    else:
+        payload["linecard"] = linecard.for_notice(notice_id, fresh=False)
+    return payload

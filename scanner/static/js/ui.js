@@ -93,7 +93,7 @@ export const TRACKS = {
 export const trackName = (t) => TRACKS[t] || (t ? t.replace(/_/g, " ") : "—");
 export const LABELS = {
   interested: "Interested", research: "Research", bid: "Bid", won: "Won", lost: "Lost", no_bid: "No-bid",
-  not_interested: "Not interested", not_useful: "Not useful",
+  not_interested: "Not interested", not_useful: "Not useful", cancelled: "Cancelled",
 };
 /** Julio's own rejections. Not useful sits with the older pass labels. */
 export const REJECT_REASONS = [
@@ -152,6 +152,16 @@ export function setAsideBadge(code) {
   return html`<span class="badge">${code}</span>`;
 }
 export const labelBadge = (l) => (l ? html`<span class="badge label-${l}">${LABELS[l] || l}</span>` : "");
+/** SAM.gov cancelled the solicitation (amendment watcher). Shown even before anyone sets the Cancelled status. */
+export const samCancelledBadge = (o) => (o && o.sam_cancelled_at
+  ? html`<span class="badge sam-cancelled" title="SAM.gov cancelled this solicitation on ${fmtWhen(o.sam_cancelled_at)}. The lead is kept here for your records.">Cancelled on SAM.gov</span>`
+  : "");
+/** The latest fit note was written before SAM.gov's latest amendment. */
+export const fitStaleBadge = (why) => html`<span class="badge fit-stale" title="${why || "A new amendment was posted after this note. Ask the bot to assess it again."}">Fit note stale — amended</span>`;
+/** One bot note (annotation) written before the latest amendment. */
+export const staleNoteBadge = (n) => (n && n.stale
+  ? html`<span class="badge fit-stale" title="${n.stale_why || ""}">Stale — new amendment posted</span>`
+  : "");
 // Intake widening (Gap 1): lane, capture lead ("not a bid yet") and review flags.
 export const LANES = {
   A: "Flooring & finishes", "A*": "Construction NAICS, flooring dominant", "A+": "Construction notice, flooring title",
@@ -187,6 +197,36 @@ export function originBadge(o) {
 export const captureBadge = (p) => (p === "capture" ? html`<span class="badge side research" title="Market research: sources sought, RFI, presolicitation, special notice, or a white-paper call. No award comes from this notice.">Market research</span>` : "");
 export const flagBadges = (flags) => (flags || []).map((f) => html`<span class="badge muted" title="${FLAGS[f] || f}">⚑ ${f.replace(/_/g, " ").toLowerCase()}</span> `);
 export const bucketBadge = (b) => html`<span class="badge bucket-${b}">${b === "not_useful" ? "not useful" : b}</span>`;
+
+export function creditFitBadge(fit, { showUnknown = false } = {}) {
+  if (!fit || !fit.status) return "";
+  if (fit.status === "unknown" && !showUnknown) return "";
+  const cls = fit.status === "fits" ? "okb" : fit.status === "borderline" ? "warnb" : fit.status === "over" ? "lc-over" : "muted";
+  const tip = [fit.summary, fit.basis ? `Basis: ${fit.basis}` : ""].filter(Boolean).join(" · ");
+  return html`<span class="badge ${cls} lc-fit-chip" title="${tip}">${fit.label || "Credit Fit"}</span>`;
+}
+
+export function linecardBadges(lc, { showUnknown = false } = {}) {
+  if (!lc) return "";
+  const out = [];
+  const vendors = lc.vendors || [];
+  if (vendors.length) {
+    const names = vendors.slice(0, 2).map((v) => v.display || v.name);
+    const more = vendors.length > 2 ? ` +${vendors.length - 2}` : "";
+    const tip = "TD SYNNEX March 2026 line card: " + vendors.map((v) => `${v.display || v.name} (${v.channel_label || v.channel})`).join(", ");
+    out.push(html`<span class="badge okb lc-chip" title="${tip}">TD SYNNEX: ${names.join(", ")}${more}</span>`);
+  }
+  const gaps = lc.gaps || [];
+  if (gaps.length) {
+    const names = gaps.slice(0, 2).map((g) => g.name || g.key);
+    const more = gaps.length > 2 ? ` +${gaps.length - 2}` : "";
+    const tip = gaps.map((g) => `${g.name}: ${g.note || "Not on TD SYNNEX line card"}`).join(" · ");
+    out.push(html`<span class="badge fail lc-gap-chip" title="${tip}">Not on TD SYNNEX: ${names.join(", ")}${more}</span>`);
+  }
+  const fitChip = creditFitBadge(lc.credit_fit, { showUnknown });
+  if (fitChip) out.push(fitChip);
+  return out.length ? html`${out.map((c) => html`${c} `)}` : "";
+}
 
 export function agency(o) {
   const parts = [o.department, o.subtier, o.office].filter(Boolean);

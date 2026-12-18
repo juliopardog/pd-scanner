@@ -1,9 +1,11 @@
 import { api, get, patch, post, put } from "../api.js";
 import {
-  agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, lineCardBadges, originBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
-  labelBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName, TZ,
+  creditFitBadge, linecardBadges, originBadge,
+  agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
+  labelBadge, fitStaleBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, samCancelledBadge, scoreRing,
+  setAsideBadge, skeleton, staleNoteBadge, toast, trackName, TZ,
 } from "../ui.js";
-import { intelSection, recompeteBadge } from "./awardintel.js";
+import { compsTable, intelSection, recompeteBadge } from "./awardintel.js";
 
 const WATCH_STATUS = {
   OK: "no change since the last check", CHANGED: "changed on SAM.gov: re-validate", CANCELLED: "CANCELLED on SAM.gov",
@@ -52,6 +54,34 @@ function gateCard(g) {
 const VALUE_CLASS = { HIGH: "", MEDIUM: "", LOW: "warn", UNKNOWN: "muted" };
 const RUNG = { stated: "stated magnitude", predecessor: "linked predecessor award", office_psc: "this office, same PSC",
   agency_psc: "agency-wide proxy, not this office", unknown: "unknown" };
+
+/** TD SYNNEX line card vendor matches, non-line-card gaps (e.g. Zebra, Bogen), and $25K credit fit. */
+function linecardCard(lc, noticeId) {
+  const head = (r) => html`<div class="section-head"><h2>TD SYNNEX line card &amp; credit fit</h2>${r}</div>`;
+  if (!lc) return html`<section class="card">${head("")}<p class="muted small" style="margin:0">Not checked yet.</p></section>`;
+  const vendors = lc.vendors || [];
+  const gaps = lc.gaps || [];
+  const fit = lc.credit_fit || {};
+  return html`<section class="card lc-card">${head(html`<button class="btn ghost small" data-linecard="${noticeId}">Re-check</button>`)}
+    <div class="stack small" style="gap:10px">
+      <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
+        ${creditFitBadge(fit, { showUnknown: true })}
+        <span>${fit.summary || "Credit fit unknown."}</span>
+      </div>
+      ${fit.basis ? html`<div class="muted"><span class="label">Value basis</span> ${fit.basis}${fit.confidence && fit.confidence !== "UNKNOWN" ? ` (${fit.confidence})` : ""}</div>` : ""}
+      ${vendors.length ? html`<div><div class="label" style="margin-bottom:6px">Matched on TD SYNNEX March 2026 line card</div>
+        <ul class="reasons">${vendors.map((v) => html`<li>
+          <span class="badge okb">${v.channel_label || v.channel}</span>
+          <span><strong>${v.display || v.name}</strong> <span class="muted">(${v.name}${(v.sources || []).length ? ` · in ${v.sources.join(", ")}` : ""})</span></span>
+        </li>`)}</ul></div>`
+        : html`<div class="muted">No TD SYNNEX line-card OEMs detected in this notice's title, description or document names.</div>`}
+      ${gaps.length ? html`<div><div class="label" style="margin-bottom:6px">Not on TD SYNNEX line card</div>
+        <ul class="reasons">${gaps.map((g) => html`<li>
+          <span class="badge fail">Gap</span>
+          <span><strong>${g.name}</strong>${g.note ? ` — ${g.note}` : ""}${(g.sources || []).length ? html` <span class="muted">(in ${g.sources.join(", ")})</span>` : ""}</span>
+        </li>`)}</ul></div>` : ""}
+    </div></section>`;
+}
 
 /** Contract value scoping ladder (Gap 5): an estimate only when a rung matches, never a made-up number. */
 function valueCard(v) {
@@ -110,7 +140,8 @@ function deadlinesCard(dl, noticeId) {
 
 /** SAM amendment / cancellation watch (Gap 2) + your hand-entered due date / amendment number. */
 function watchCard(w, noticeId) {
-  const head = html`<div class="section-head"><h2>SAM.gov changes</h2>${w && w.last_checked_at ? html`<span class="label">checked ${fmtWhen(w.last_checked_at)}</span>` : ""}</div>`;
+  const head = html`<div class="section-head"><h2>SAM.gov changes</h2><span class="row" style="gap:8px">${w && w.last_checked_at ? html`<span class="label">checked ${fmtWhen(w.last_checked_at)}</span>` : ""}
+    <button class="btn ghost sm" type="button" data-watch-check="${noticeId}" title="Checks SAM.gov for a cancellation, amendment or new files now (about 3 requests)">Check SAM.gov now</button></span></div>`;
   const form = (w) => html`
     <details style="margin-top:10px"><summary class="small">Your own values (the watcher never overwrites these)</summary>
       <form class="stack small" data-manual="${noticeId}" style="margin-top:8px;gap:8px">
@@ -119,7 +150,7 @@ function watchCard(w, noticeId) {
         <div><button class="btn sm" type="submit">Save</button> <button class="btn ghost sm" type="button" data-manual-clear>Clear mine</button></div>
       </form></details>`;
   if (!w || !w.status) {
-    return html`<section class="card">${head}<p class="muted small" style="margin:0">Not checked yet. Notices you label Interested or Bid, and ones scoring Interested, are checked once a day.</p>${form(w)}</section>`;
+    return html`<section class="card">${head}<p class="muted small" style="margin:0">Not checked yet. Notices you label Interested, Research or Bid are checked on every scan; ones scoring Interested once a day.</p>${form(w)}</section>`;
   }
   const a = w.amendment || {};
   const cls = w.status === "UNKNOWN" || w.status === "CANCELLED" ? "danger" : w.status === "CHANGED" ? "warn" : "muted";
@@ -128,6 +159,8 @@ function watchCard(w, noticeId) {
     <div class="stack small" style="gap:6px">
       <div class="${cls}"><strong>${w.status}</strong> · ${WATCH_STATUS[w.status] || ""}</div>
       ${w.status === "UNKNOWN" ? html`<div class="danger">${w.status_detail}</div>` : ""}
+      ${w.status === "CANCELLED" && w.cancelled_at ? html`<div class="danger">First seen cancelled ${fmtWhen(w.cancelled_at)}${w.cancel_reason ? ` · ${w.cancel_reason}` : ""}</div>` : ""}
+      ${w.archived ? html`<div class="muted">Archived on SAM.gov${w.archived_at ? ` (seen ${fmtWhen(w.archived_at)})` : ""}. Archived alone does not mean cancelled.</div>` : ""}
       <div><span class="label">Amendment</span> ${a.number != null ? num(a.number) : "—"}
         ${a.source === "manual" ? `(yours; SAM shows ${a.sam_number ?? "—"})` : a.verify ? `(${num(a.number)} SAM modify versions counted, no numbered amendment seen: verify)` : a.source ? `(from ${a.source === "attachment" ? "attachment names" : "the title"})` : ""}</div>
       <div><span class="label">SAM due date</span> ${w.sam_deadline ? fmtFull(w.sam_deadline) : "—"}${w.deadline_confidence === "LOW" ? html` <span class="warn">(${w.deadline_note})</span>` : ""}
@@ -267,7 +300,7 @@ function awardRow(a) {
     ${a.description ? html`<div class="small muted award-desc">${a.description}</div>` : ""}</span></li>`;
 }
 
-function awardsCard(aw, noticeId, intel) {
+function awardsCard(aw, noticeId, intel, comps) {
   const btn = (label) => html`<button class="btn ghost sm" data-awards="${noticeId}">${label}</button>`;
   const head = (extra = "") => html`<div class="section-head"><h2>Who won this before</h2>${extra}</div>`;
   if (intel && intel.status === "not applicable") {
@@ -284,6 +317,7 @@ function awardsCard(aw, noticeId, intel) {
   const range = (st) => (st ? html`typical <strong>${money(st.median)}</strong>${st.n >= 4 ? html` <span class="muted">(middle half ${money(st.p25)}–${money(st.p75)})</span>` : ""}` : "");
   const pct = sim && sim.count ? Math.round((100 * sim.sdvosb_count) / sim.count) : 0;
   return html`<section class="card awards-card">${head(html`<span class="row" style="gap:8px">${recompeteBadge(intel && intel.recompete_watch)}${btn("Refresh")}</span>`)}
+    ${compsTable(comps)}
     ${intelSection(intel)}
     ${cur ? html`<div class="note incumbent"><div class="label primary">Possibly the current contract <span class="muted">(confidence not rated yet — press Refresh)</span></div>
       <div style="margin-top:6px"><strong>${cur.recipient}</strong> · ${money(cur.amount)} · ${awardYears(cur)}
@@ -550,17 +584,24 @@ export async function render(el, { arg, ctx, isCurrent }) {
         <div class="muted" style="margin-top:6px">${agency(o)}</div>
         <div class="row" style="margin-top:12px">
           ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
-          ${laneBadge(s.lane)} ${captureBadge(s.pursuit)}
-          ${originBadge(o)} ${lineCardBadges(o.line_card_tags)}
+          ${laneBadge(s.lane)} ${captureBadge(s.pursuit)} ${originBadge(o)}
           ${bucketBadge(s.bucket)} ${due(o.response_deadline, { long: true })}
         </div>
         ${(s.flags || []).length ? html`<div class="row" style="margin-top:8px">${flagBadges(s.flags)}</div>` : ""}
+        ${o.sam_cancelled_at ? html`<div class="row" style="margin-top:8px">${samCancelledBadge(o)}</div>` : ""}
+        ${d.linecard && ((d.linecard.vendors || []).length || (d.linecard.gaps || []).length || (d.linecard.credit_fit && d.linecard.credit_fit.status !== "unknown")) ? html`<div class="row" style="margin-top:8px">${linecardBadges(d.linecard)}</div>` : ""}
       </div>
       <div class="stack" style="align-items:flex-end">
 
         <a class="btn primary" href="${o.link}" target="_blank" rel="noopener noreferrer">Open on SAM.gov ${icon("ext")}</a>
       </div>
     </div>
+
+    ${o.sam_cancelled_at ? html`<div class="sam-cancel-banner section" role="alert">
+      <strong>Cancelled on SAM.gov</strong>
+      <span>SAM.gov cancelled this solicitation (first seen ${fmtWhen(o.sam_cancelled_at)}). The lead and its history are kept here; nothing was deleted.
+      ${latest && latest.label === "cancelled" ? "It is marked Cancelled." : "Press Cancelled under Your decision to close it. It is not counted as a no-bid."}</span>
+    </div>` : ""}
 
     <div class="grid-2 section detail-grid">
       <div class="stack" style="gap:24px">
@@ -570,7 +611,9 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         ${valueCard(d.value)}
 
-        ${awardsCard(d.awards, o.notice_id, d.award_intel)}
+        ${linecardCard(d.linecard, o.notice_id)}
+
+        ${awardsCard(d.awards, o.notice_id, d.award_intel, d.comps)}
 
         ${gateCard(d.gate)}
 
@@ -603,11 +646,13 @@ export async function render(el, { arg, ctx, isCurrent }) {
             : empty("No score changes recorded yet.", `Scored ${Math.round(s.score)} on ${fmtWhen(s.scored_at)}. Changes are kept from now on.`)}
         </section>
 
-        <section class="card"><div class="section-head"><h2>Bot notes</h2><span class="label">${d.annotations.length} total</span></div>
+        <section class="card"><div class="section-head"><h2>Bot notes</h2><span class="row" style="gap:8px">${d.fit_stale ? fitStaleBadge(d.fit_stale_why) : ""}<span class="label">${d.annotations.length} total</span></span></div>
+          ${d.fit_stale ? html`<p class="small warn" style="margin:0 0 10px">SAM.gov posted a new amendment after the latest fit note. Ask the bot to assess it again.</p>` : ""}
           ${d.annotations.length ? Object.entries(byBot).map(([bot, list]) => html`
             <div class="label primary" style="margin:6px 0 8px">${bot}</div>
-            <div class="stack">${list.slice().reverse().map((a) => html`<div class="fit">
-              <div class="label">${noteLabel(a, { when: true })}</div>
+            <div class="stack">${list.slice().reverse().map((a) => html`<div class="fit${a.stale ? " is-stale" : ""}">
+              <div class="label">${noteLabel(a, { when: true })} ${staleNoteBadge(a)}</div>
+              ${a.stale && a.stale_why ? html`<div class="small muted">${a.stale_why}</div>` : ""}
               <div class="desc" style="max-height:none">${noteBody(a)}</div></div>`)}</div>`)
             : empty("No bot notes yet.", "bidsculper posts fit assessments here after a webhook alert; bid-writer, board-keeper and partner-finder add theirs as they work the bid.")}
         </section>
@@ -700,6 +745,19 @@ export async function render(el, { arg, ctx, isCurrent }) {
     } catch (err) { toast(err.message, { error: true }); }
   }));
 
+  const wc = el.querySelector("[data-watch-check]");
+  if (wc) wc.addEventListener("click", async () => {
+    wc.disabled = true; wc.textContent = "Checking SAM.gov…";
+    try {
+      const r = await post(`/opportunities/${encodeURIComponent(o.notice_id)}/watch/check`, {});
+      const st = r.item && r.item.status;
+      toast(st === "CANCELLED" ? "SAM.gov shows this notice as cancelled." : st === "UNKNOWN"
+        ? "Could not reach SAM.gov. Try again later." : st === "CHANGED" ? "SAM.gov changed this notice. See the list below."
+        : "No change on SAM.gov.");
+      if (isCurrent()) render(el, { arg, ctx, isCurrent });
+    } catch (err) { toast(err.message, { error: true }); wc.disabled = false; wc.textContent = "Check SAM.gov now"; }
+  });
+
   const mf = el.querySelector("[data-manual]");
   if (mf) {
     const save = async (body) => {
@@ -720,6 +778,18 @@ export async function render(el, { arg, ctx, isCurrent }) {
     });
     mf.querySelector("[data-manual-clear]").addEventListener("click", () => save({ clear: ["response_deadline", "amendment_number"] }));
   }
+
+  const lcb = el.querySelector("[data-linecard]");
+  if (lcb) lcb.addEventListener("click", async () => {
+    lcb.disabled = true; lcb.textContent = "Checking…";
+    try {
+      await post(`/opportunities/${encodeURIComponent(o.notice_id)}/linecard/refresh`);
+      if (isCurrent()) render(el, { arg, ctx, isCurrent });
+    } catch (err) {
+      toast(err.message, { error: true });
+      lcb.disabled = false; lcb.textContent = "Try again";
+    }
+  });
 
   const ab = el.querySelector("[data-awards]");
   if (ab) ab.addEventListener("click", async () => {

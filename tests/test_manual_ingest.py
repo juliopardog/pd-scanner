@@ -73,8 +73,11 @@ def seed_sam(sol=SOL, notice_id="sam-existing", title="Original NOAA Video Wall"
     scoring.score_all(load_profiles())
 
 
-def brands(tags):
-    return [t.get("brand") if isinstance(t, dict) else t for t in (tags or [])]
+def brands(body):
+    """Display names from the real TD SYNNEX line-card block."""
+    lc = body.get("linecard") if isinstance(body, dict) and "linecard" in body else body
+    vendors = (lc or {}).get("vendors") if isinstance(lc, dict) else lc
+    return [v.get("display") or v.get("name") for v in (vendors or []) if isinstance(v, dict)]
 
 
 # ----------------------------------------------------------------- auth ---
@@ -115,14 +118,13 @@ def test_fedconnect_lead_is_scored_and_tagged():
         assert body["ingested_by"] == "grok-test"
         assert body["manual_ingest"] is True
         assert body["sam_lookup"] == "skipped"
-        assert "Dell" in brands(body["line_card"]) and "Aruba" in brands(body["line_card"])
-        assert any(t.get("distributor") == "TD SYNNEX" for t in body["line_card"])
-        assert "Video wall" in brands(body["line_card"])
+        assert "Dell" in brands(body)
+        assert any(v.get("channel_label") == "TD SYNNEX" for v in body["linecard"]["vendors"])
         listed = c.get("/opportunities", headers=BOT, params={"q": SOL}).json()
     assert listed["total"] == 1
     item = listed["items"][0]
     assert item["notice_id"] == nid
-    assert "Dell" in brands(item["line_card_tags"])
+    assert "Dell" in brands(item)
     assert item["bucket"] in ("interested", "maybe")
     with engine.connect() as conn:
         opp = dict(conn.execute(select(opportunities).where(opportunities.c.notice_id == nid)).one()._mapping)
@@ -268,7 +270,7 @@ def test_sam_notice_id_reads_the_public_detail_page(monkeypatch):
     assert body["notice"]["title"] == "Dell laptops"
     assert body["notice"]["solicitation_number"] == "NOAA-VW-1001"
     assert body["notice"]["source"] == "api"
-    assert "Dell" in brands(body["line_card"]) and "Video wall" in brands(body["line_card"])
+    assert "Dell" in brands(body)
     assert notice in captured["url"]
     assert "api_key" not in captured["url"]
     assert body["score"]["lane"] == "C"
@@ -352,7 +354,7 @@ def test_solicitation_search_uses_the_keyed_api_and_not_the_response(monkeypatch
     assert body["sam_lookup"] == "enriched"
     assert body["notice_id"] == "b" * 32
     assert body["notice"]["solicitation_number"] == ARMY
-    assert "Aruba" in brands(body["line_card"])
+    assert isinstance(body.get("linecard"), dict)
     assert "super-secret-key" not in r.text
     assert captured["params"]["solnum"] == ARMY
     assert captured["params"]["api_key"] == "super-secret-key"
@@ -444,21 +446,17 @@ def test_ensure_schema_adds_ingest_columns_without_dropping_rows():
         conn.execute(insert(opportunities).values(
             notice_id="keep-me", title="Stay", solicitation_number="KEEP-1001",
             source="bulk_csv", active="Yes", type="Solicitation", base_type="Solicitation"))
-        for col in ("ingested_by", "ingested_at", "ingest_origin", "ingest_portal",
-                    "manual_ingest", "line_card_tags"):
+        for col in ("ingested_by", "ingested_at", "ingest_origin", "ingest_portal", "manual_ingest"):
             conn.execute(text(f"ALTER TABLE opportunities DROP COLUMN {col}"))
     from scanner.db import ensure_schema
     ensure_schema()
     cols = {c["name"] for c in __import__("sqlalchemy").inspect(engine).get_columns("opportunities")}
-    assert {"ingested_by", "ingested_at", "ingest_origin", "ingest_portal",
-            "manual_ingest", "line_card_tags"} <= cols
+    assert {"ingested_by", "ingested_at", "ingest_origin", "ingest_portal", "manual_ingest"} <= cols
     with engine.connect() as conn:
-        row = conn.execute(select(opportunities.c.title, opportunities.c.manual_ingest,
-                                  opportunities.c.line_card_tags)
+        row = conn.execute(select(opportunities.c.title, opportunities.c.manual_ingest)
                            .where(opportunities.c.notice_id == "keep-me")).one()
     assert row.title == "Stay"
     assert row.manual_ingest is None
-    assert row.line_card_tags is None
 
 
 def test_lookup_sam_reports_unavailable_when_sam_cannot_be_reached():
@@ -469,22 +467,9 @@ def test_lookup_sam_reports_unavailable_when_sam_cannot_be_reached():
     assert "sam.gov" in out["detail"].lower()
 
 
-def test_line_card_matches_whole_words_only():
-    from scanner.linecard import match_tags
-    profile = load_profiles()["pardo-digital"]
-    hits = match_tags("Dell laptops and an Aruba video wall", "Not an Ardella product", profile)
-    assert brands(hits) == ["Aruba", "Dell", "Video wall"] or set(brands(hits)) == {"Aruba", "Dell", "Video wall"}
-    assert match_tags("Ardella catering", "", profile) == []
-
-
-def test_line_card_profile_rejects_a_nameless_item():
-    profile = load_profiles()["pardo-digital"]
-    errors, _warnings = check(profile)
+def test_profile_still_checks_clean():
+    errors, _warnings = check(load_profiles()["pardo-digital"])
     assert errors == []
-    broken = dict(profile)
-    broken["line_card"] = {"distributor": "TD SYNNEX", "items": [{"aliases": ["mystery"]}]}
-    errors, _warnings = check(broken)
-    assert any("name" in e for e in errors)
 
 
 @pytest.mark.parametrize("raw,canon", [

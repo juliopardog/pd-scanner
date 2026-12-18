@@ -42,6 +42,8 @@ from .untrusted import NOTICE as UNTRUSTED_NOTICE  # noqa: E402
 EVENTS = ("fact.added", "fact.superseded", "question.answered",
           "status.proposed", "status.decided", "status.changed",
           "decision.stale",     # scanner/recheck.py: an amendment made a bot's held status or proposal stale
+          "notice.cancelled",   # scanner/watcher.py: SAM.gov cancelled a tracked notice (the lead stays listed)
+          "notice.amended",     # scanner/watcher.py: SAM.gov posted an amendment / new version; fit notes are stale
           "outreach.updated")   # scanner/outreach.py: contact added/changed, email logged, kill gate set
 MAX_ATTEMPTS = 6
 SECRET_MIN, SECRET_MAX = 16, 256

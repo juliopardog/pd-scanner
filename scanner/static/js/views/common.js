@@ -1,9 +1,10 @@
 // Pieces shared by several screens.
 import { post } from "../api.js";
 import {
-  agency, bidCallTag, CHANNEL, describeCycle, due, fmtWhen, html, LABELS, labelBadge, place, plural, reasonList,
-  REJECT_REASONS, scoreRing, setAsideBadge, toast, topReasons, trackName,
+  agency, bidCallTag, CHANNEL, describeCycle, due, fitStaleBadge, fmtWhen, html, LABELS, labelBadge, place, plural,
+  reasonList, REJECT_REASONS, samCancelledBadge, scoreRing, setAsideBadge, toast, topReasons, trackName,
 } from "../ui.js";
+import { compsLine } from "./awardintel.js";
 
 /** Revenue (a real solicitation) or market research (no award comes from it). */
 export const isResearch = (o) => o.pursuit === "capture";
@@ -18,9 +19,10 @@ export function pickCard(o, { actions = true, pursuing = false } = {}) {
   const score = `fit ${o.fit_score != null ? Math.round(o.fit_score) : "—"}`;
   const head = tag ? `${tag} · ${score} · ${o.fit_author || "bot"}` : `${o.fit_author || "bot"} · ${score}`;
   const fitText = o.fit_body && o.fit_body.length > 240 ? o.fit_body.slice(0, 240) + "…" : (o.fit_body || "");
-  const fit = o.fit_body ? html`<div class="fit"><div class="label">${head}</div>${fitText}</div>` : "";
+  const stale = o.fit_stale ? html` ${fitStaleBadge(o.fit_stale_why)}` : "";
+  const fit = o.fit_body ? html`<div class="fit${o.fit_stale ? " is-stale" : ""}"><div class="label">${head}${stale}</div>${fitText}</div>` : "";
   return html`
-  <article class="card pick ${isResearch(o) ? "is-research" : "is-revenue"}" data-notice="${o.notice_id}">
+  <article class="card pick ${isResearch(o) ? "is-research" : "is-revenue"}${o.sam_cancelled_at ? " is-sam-cancelled" : ""}" data-notice="${o.notice_id}">
     ${scoreRing(o.score, { bucket: o.bucket })}
     <div>
       <a class="title" href="#/opp/${encodeURIComponent(o.notice_id)}">${o.title}</a>
@@ -32,7 +34,9 @@ export function pickCard(o, { actions = true, pursuing = false } = {}) {
         <span class="badge">${place(o)}</span>
         ${due(o.response_deadline, { long: true })}
         <span data-label-slot>${labelBadge(o.label)}</span>
+        ${samCancelledBadge(o)}
       </div>
+      ${compsLine(o.comps)}
       ${reasonList(topReasons(o.reasons, 3))}
       ${fit}
       ${actions ? (pursuing ? pursuingActions(o) : isResearch(o) ? researchActions(o) : quickActions(o)) : ""}
@@ -45,6 +49,7 @@ export function pursuingActions(o) {
   return html`<div class="actions" role="group" aria-label="Outcome">
     ${o.label === "won" ? "" : html`<button class="btn sm primary" data-quick="won" data-id="${o.notice_id}">Won</button>`}
     ${o.label === "bid" ? html`<a class="btn sm" href="#/opp/${encodeURIComponent(o.notice_id)}" title="Opens the bid; Mark submitted is on its page">Mark submitted</a>` : ""}
+    ${cancelledAction(o)}
     <button class="btn sm ghost" type="button" data-reject="${o.notice_id}">Lost / drop it</button>
   </div>
   <form class="reject-box" hidden data-reject-form="${o.notice_id}">
@@ -63,6 +68,7 @@ export function pursuingActions(o) {
 export function researchActions(o) {
   return html`<div class="actions" role="group" aria-label="Decision">
     ${o.label === "research" ? "" : html`<button class="btn sm primary" data-quick="research" data-id="${o.notice_id}">Track</button>`}
+    ${cancelledAction(o)}
     <button class="btn sm ghost" type="button" data-reject="${o.notice_id}">Reject</button>
   </div>
   ${rejectForm(o)}`;
@@ -84,9 +90,17 @@ export function quickActions(o) {
   return html`<div class="actions" role="group" aria-label="Decision">
     <button class="btn sm" data-quick="interested" data-id="${o.notice_id}">Interested</button>
     <button class="btn sm primary" data-quick="bid" data-id="${o.notice_id}">Bid</button>
+    ${cancelledAction(o)}
     <button class="btn sm ghost" type="button" data-reject="${o.notice_id}">Reject</button>
   </div>
   ${rejectForm(o)}`;
+}
+
+/** SAM.gov cancelled it but nobody set the status yet: one tap closes it as Cancelled (not a no-bid). */
+function cancelledAction(o) {
+  return o.sam_cancelled_at && o.label !== "cancelled"
+    ? html`<button class="btn sm" data-quick="cancelled" data-id="${o.notice_id}" title="SAM.gov cancelled this solicitation. Closes it as Cancelled, not as a no-bid.">Mark cancelled</button>`
+    : "";
 }
 
 /** Wire up [data-quick] buttons inside `el`. */
