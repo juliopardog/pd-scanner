@@ -22,7 +22,7 @@ from .scoring import profile_hash
 # pushed from somewhere other than SAM.gov (POST /opportunities/ingest).
 # bulk_csv, api, and an unenriched "sam" row are SAM: a later scan may adopt
 # them. A blank source is an older SAM row from before the column existed.
-LEAD_SOURCES = ("gpr", "manual", "pardo", "fedconnect", "dibbs", "portal")
+LEAD_SOURCES = ("gpr", "manual", "pardo", "fedconnect", "dibbs", "portal", "portal_email")
 
 
 def is_lead_source(source: Optional[str]) -> bool:

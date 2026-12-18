@@ -339,7 +339,8 @@ def apply(events: list[dict], *, now: datetime, dry_run: bool = False) -> dict:
     tag_ids: list[str] = []
     with engine.begin() as conn:
         stored = list(conn.execute(select(
-            opportunities.c.notice_id, opportunities.c.source, opportunities.c.solicitation_number,
+            opportunities.c.notice_id, opportunities.c.source, opportunities.c.ingest_portal,
+            opportunities.c.solicitation_number,
             opportunities.c.first_seen_at, opportunities.c.content_hash, opportunities.c.posted_at)))
         by_id = {row.notice_id: row for row in stored}
         by_sol: dict[str, list] = {}
@@ -372,7 +373,8 @@ def apply(events: list[dict], *, now: datetime, dry_run: bool = False) -> dict:
             for row in by_sol.get(sol_key or "", []):
                 if all(row.notice_id != item.notice_id for item in matches):
                     matches.append(row)
-            gpr_rows = [row for row in matches if (row.source or "") == "gpr"]
+            gpr_rows = [row for row in matches if row.source == "gpr"
+                        or (row.source == "portal_email" and row.ingest_portal == "gpr")]
             if event.get("detail_incomplete") and gpr_rows:
                 # A failed detail page is not a blank solicitation. Keep the
                 # description, NIGP, contact, and score already stored.

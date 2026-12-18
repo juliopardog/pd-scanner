@@ -581,7 +581,7 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     best, cands = None, {}
     # Georgia SLED bids have no FAR set-aside. The flooring track's
     # no_set_aside: false rule is for federal notices; it must not drop a GPR lead.
-    sled = (opp.get("source") or "") == "gpr"
+    sled = (opp.get("source") or "") in ("gpr", "portal_email")
     for track_id, track in (profile.get("tracks") or {}).items():
         rel, why = _score_track(opp, track, title, body, docs, doc_cfg)
         lane = lane_for(opp, track_id, profile)
@@ -678,6 +678,8 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
         total += set_asides[code]; reasons.append(f"+{set_asides[code]} set-aside {code}")
     if (opp.get("source") or "") == "gpr":
         reasons.append("Georgia GPR / SLED: state, school, or local bid (no federal set-aside)")
+    elif sled:
+        reasons.append("SLED: state, school, or local bid (no federal set-aside)")
     total += types[base_type]; reasons.append(f"+{types[base_type]} {base_type}")
     if pursuit == "capture":
         reasons.append("capture lead: not a bid yet")
