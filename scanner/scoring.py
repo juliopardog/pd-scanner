@@ -748,6 +748,45 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     return result
 
 
+def store_score(conn, opp: dict, profile: dict, pid: str, result: dict) -> dict:
+    """Insert the normal score for one notice.
+
+    If a score row is already there, return it and leave it alone. Manual ingest
+    uses this so a repeat call cannot rewrite a score Julio or a later scan wrote.
+    """
+    existing = conn.execute(select(scores.c.score, scores.c.bucket, scores.c.track, scores.c.lane,
+                                   scores.c.pursuit, scores.c.flags, scores.c.rejected_by)
+                            .where(scores.c.notice_id == opp["notice_id"],
+                                   scores.c.profile_id == pid)).first()
+    if existing is not None:
+        return {"score": existing.score, "bucket": existing.bucket, "track": existing.track,
+                "lane": existing.lane, "pursuit": existing.pursuit,
+                "flags": list(existing.flags or []), "rejected_by": existing.rejected_by}
+    now = utcnow()
+    note = result.get("location_note") or ""
+    row = {
+        "notice_id": opp["notice_id"], "profile_id": pid, "score": result["score"],
+        "bucket": result["bucket"], "track": result["track"],
+        "resolved_state": result["resolved_state"], "location_basis": result["location_basis"],
+        "reasons": list(result.get("reasons") or []),
+        "lane": result.get("lane"), "pursuit": result.get("pursuit"),
+        "flags": list(result.get("flags") or []),
+        "location_confidence": result.get("location_confidence"),
+        "location_note": (note[:128] or None),
+        "rejected_by": result.get("rejected_by"), "notice_version": opp.get("version") or 1,
+        "profile_hash": profile_hash(profile), "scored_at": now,
+    }
+    conn.execute(insert(scores).values(**row))
+    if row["bucket"] != "not_useful":
+        conn.execute(insert(score_history).values(
+            notice_id=row["notice_id"], profile_id=pid, notice_version=row["notice_version"],
+            score=row["score"], bucket=row["bucket"], prev_score=None, prev_bucket=None,
+            rejected_by=row["rejected_by"], scored_at=now))
+    return {"score": row["score"], "bucket": row["bucket"], "track": row["track"],
+            "lane": row["lane"], "pursuit": row["pursuit"], "flags": row["flags"],
+            "rejected_by": row["rejected_by"]}
+
+
 def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
     """Score every stored notice for every profile; skip ones already current."""
     from .documents import document_text  # local: documents imports db only

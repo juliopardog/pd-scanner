@@ -48,8 +48,9 @@ export async function render(el, { isCurrent }) {
     const id = b.dataset.pipeline;
     b.disabled = true;
     try {
-      await post(`/gpr/events/${encodeURIComponent(id)}/promote`);
-      await post(`/opportunities/${encodeURIComponent(id)}/feedback`, { label: "bid" });
+      const added = await post(`/gpr/events/${encodeURIComponent(id)}/promote`);
+      const noticeId = (added && added.notice_id) || id;
+      await post(`/opportunities/${encodeURIComponent(noticeId)}/feedback`, { label: "bid" });
       b.textContent = "On pipeline";
       toast("Added to the bid pipeline.");
     } catch (err) {

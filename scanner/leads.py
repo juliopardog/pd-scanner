@@ -9,7 +9,7 @@ these rows so it cannot drop a bid Julio already chose or delete the lead.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from sqlalchemy import insert, select, update
@@ -18,9 +18,11 @@ from .config import load_profiles
 from .db import engine, gpr_events, opportunities, scores, utcnow
 from .scoring import profile_hash
 
-LEAD_SOURCES = ("gpr", "manual", "pardo")   # pardo = imported from pardo.db
-# bulk_csv and api are SAM. A blank source is an older SAM row from before the
-# column existed, so it stays in the SAM checks.
+# pardo = imported from pardo.db. fedconnect, dibbs and portal are leads a bot
+# pushed from somewhere other than SAM.gov (POST /opportunities/ingest).
+# bulk_csv, api, and an unenriched "sam" row are SAM: a later scan may adopt
+# them. A blank source is an older SAM row from before the column existed.
+LEAD_SOURCES = ("gpr", "manual", "pardo", "fedconnect", "dibbs", "portal")
 
 
 def is_lead_source(source: Optional[str]) -> bool:
@@ -105,16 +107,57 @@ def _upsert(conn, notice_id: str, source: str, pid: str, now, fields: dict, scor
     return {"notice_id": notice_id, "source": source, "created": created}
 
 
+def gpr_notice_id(conn, esource_number: str) -> str:
+    """The board id for one GPR event.
+
+    The same id the daily board ingest uses (`gpr-` plus the normalized
+    solicitation). If a lead for this event is already stored under an older
+    id, that id wins so feedback stays on the row Julio already has.
+    """
+    from .gpr_scraper import notice_id_for
+    from .identity import solicitation_number_key
+    preferred = notice_id_for(esource_number)
+    key = solicitation_number_key(esource_number)
+    rows = conn.execute(select(
+        opportunities.c.notice_id, opportunities.c.solicitation_number,
+        opportunities.c.first_seen_at, opportunities.c.source)
+        .where(opportunities.c.source == "gpr")).all()
+    hits = []
+    for row in rows:
+        if row.notice_id in (esource_number, preferred):
+            hits.append(row)
+            continue
+        if key and solicitation_number_key(row.solicitation_number) == key:
+            hits.append(row)
+    if not hits:
+        return preferred
+
+    def _when(row):
+        value = row.first_seen_at
+        if value is None:
+            return datetime.min.replace(tzinfo=timezone.utc)
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+
+    return min(hits, key=lambda row: (_when(row), row.notice_id)).notice_id
+
+
 def promote_gpr(esource_number: str) -> dict:
-    """Upsert the pipeline row for one stored GPR event. Missing event → KeyError."""
+    """Upsert the pipeline row for one stored GPR event. Missing event → KeyError.
+
+    Uses the same notice id as the board ingest, or the id already on the board
+    for this event, so "Add to pipeline" cannot create a second lead.
+    """
     esource_number = (esource_number or "").strip()
     with engine.connect() as conn:
         row = conn.execute(select(gpr_events).where(gpr_events.c.esource_number == esource_number)).first()
-    if row is None:
-        raise KeyError(esource_number)
+        if row is None:
+            raise KeyError(esource_number)
+        notice_id = gpr_notice_id(conn, esource_number)
     e = row._mapping
     return upsert_lead(
-        esource_number, title=e["title"] or esource_number, source="gpr",
+        notice_id, title=e["title"] or esource_number, source="gpr",
         department=e["agency_name"], deadline=e["closing_at"], url=e["url"],
         notice_type=e["event_type"] or "GPR", solicitation_number=esource_number,
         description=e["description"], posted_at=e["posting_at"],

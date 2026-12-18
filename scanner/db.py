@@ -53,7 +53,7 @@ opportunities = Table(
     Column("contact_phone", String(64)),
     Column("link", Text),
     Column("description", Text),
-    Column("source", String(16)),           # bulk_csv | api | gpr | manual | pardo
+    Column("source", String(16)),           # bulk_csv | api | sam | fedconnect | gpr | dibbs | portal | manual | pardo
     Column("content_hash", String(64)),
     Column("award_amount", String(32)),    # SAM Award$; empty until an award is posted
     # SAM AwardDate. Awarded notices keep their original Type in the CSV, so a
@@ -64,6 +64,15 @@ opportunities = Table(
     Column("awardee", String(255)),
     Column("awardee_uei", String(32)),
     Column("award_number", String(64)),
+    # Manual ingest (POST /opportunities/ingest). All nullable: rows from the
+    # daily SAM file stay null. manual_ingest is true only when a bot or Julio
+    # pushed the lead. ingest_origin is sam | fedconnect | gpr | dibbs | other.
+    # Line-card badges live in notice_linecard_tags, not on this row.
+    Column("manual_ingest", Boolean, nullable=True),
+    Column("ingested_by", String(64), nullable=True),
+    Column("ingested_at", DateTime(timezone=True), nullable=True),
+    Column("ingest_origin", String(32), nullable=True),
+    Column("ingest_portal", String(64), nullable=True),
     # Keyless amendment watcher (Gap 2): OK | CHANGED | CANCELLED | UNKNOWN (SAM
     # history could not be read: never report "no change"). Null = not watched yet.
     Column("amendment_status", String(16), index=True),
@@ -1122,6 +1131,16 @@ def ensure_schema() -> None:
         for name, ddl in (("award_date", ts), ("amendment_status", "VARCHAR(16)"),   # Gap 6 / Gap 2
                           ("awardee", "VARCHAR(255)"), ("awardee_uei", "VARCHAR(32)"),   # Award watch
                           ("award_number", "VARCHAR(64)")):
+            if name not in cols:
+                conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
+        # Manual ingest provenance and TD SYNNEX line-card tags (nullable; nothing rewritten).
+        for name, ddl in (
+            ("manual_ingest", "BOOLEAN"),
+            ("ingested_by", "VARCHAR(64)"),
+            ("ingested_at", ts),
+            ("ingest_origin", "VARCHAR(32)"),
+            ("ingest_portal", "VARCHAR(64)"),
+        ):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_opportunities_amendment_status "

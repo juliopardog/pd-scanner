@@ -333,7 +333,7 @@ def apply(events: list[dict], *, now: datetime, dry_run: bool = False) -> dict:
     profile = next(iter(profiles.values()))
     stats = {
         "seen": 0, "in_scope": 0, "filtered_out": 0, "created": 0, "updated": 0,
-        "unchanged": 0, "skipped_existing": 0, "scored": 0, "tagged": 0,
+        "unchanged": 0, "skipped_existing": 0, "detail_kept": 0, "scored": 0, "tagged": 0,
         "lanes": {name: 0 for name in LANE_ORDER}, "notice_ids": [],
     }
     tag_ids: list[str] = []
@@ -373,6 +373,14 @@ def apply(events: list[dict], *, now: datetime, dry_run: bool = False) -> dict:
                 if all(row.notice_id != item.notice_id for item in matches):
                     matches.append(row)
             gpr_rows = [row for row in matches if (row.source or "") == "gpr"]
+            if event.get("detail_incomplete") and gpr_rows:
+                # A failed detail page is not a blank solicitation. Keep the
+                # description, NIGP, contact, and score already stored.
+                target = min(gpr_rows, key=lambda row: (_when(row.first_seen_at), row.notice_id))
+                stats["unchanged"] += 1
+                stats["detail_kept"] += 1
+                stats["notice_ids"].append(target.notice_id)
+                continue
             if gpr_rows:
                 target = min(gpr_rows, key=lambda row: (_when(row.first_seen_at), row.notice_id))
                 kept_id = target.notice_id
@@ -485,7 +493,9 @@ def fetch_open(client: Optional[gpr.GprClient] = None, timeout: float = 45.0) ->
                 events.append(merge_event(parsed, gpr.parse_detail(html)))
             except gpr.GprError as exc:
                 errors.append({"esource_number": esource, "error": str(exc)[:200]})
-                events.append(merge_event(parsed, None))
+                listing_only = merge_event(parsed, None)
+                listing_only["detail_incomplete"] = True
+                events.append(listing_only)
         info = dict(info)
         info["detail_error_count"] = len(errors)
         info["detail_errors"] = errors[:50]
@@ -499,7 +509,7 @@ def _blank(status: str, error: str = "") -> dict:
     return {
         "ok": status != "failed", "status": status, "error": error or None,
         "seen": 0, "in_scope": 0, "filtered_out": 0, "created": 0, "updated": 0,
-        "unchanged": 0, "skipped_existing": 0, "scored": 0, "tagged": 0,
+        "unchanged": 0, "skipped_existing": 0, "detail_kept": 0, "scored": 0, "tagged": 0,
         "lanes": {name: 0 for name in LANE_ORDER}, "notice_ids": [],
     }
 

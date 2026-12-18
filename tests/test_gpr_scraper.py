@@ -479,3 +479,36 @@ def test_worker_ingests_after_a_successful_check_and_survives_an_outage(monkeypa
     monkeypatch.setattr(gpr_run, "run", lambda **k: {"open_events": 0})
     scheduler.gpr_tick()
     assert calls == []
+
+
+def test_promote_and_board_ingest_are_one_lead(fresh):
+    from scanner.leads import promote_gpr
+    es = "PE-100-LAPTOPS"
+    gpr_scraper.sync(trigger="cli", events=[laptop(es)], now=NOW)
+    board_id = _gpr_rows()[0]["notice_id"]
+    with engine.begin() as conn:
+        conn.execute(insert(gpr_events).values(
+            esource_number=es, title="Dell laptops for the media center",
+            agency_name="Fulton County Schools", fit_points=40))
+        conn.execute(insert(feedback).values(
+            notice_id=board_id, profile_id="pardo-digital", label="bid",
+            author="julio", created_at=NOW))
+    promoted = promote_gpr(es)
+    assert promoted["created"] is False and promoted["notice_id"] == board_id
+    assert len(_gpr_rows()) == 1
+    with engine.connect() as conn:
+        assert conn.execute(select(feedback.c.notice_id).where(feedback.c.label == "bid")).scalar() == board_id
+
+
+def test_failed_detail_does_not_wipe_a_saved_lead(fresh):
+    full = laptop()
+    gpr_scraper.sync(trigger="cli", events=[full], now=NOW)
+    saved = _gpr_rows()[0]
+    thin = dict(full)
+    thin.update(description="", nigp=[], buyer={}, detail_incomplete=True)
+    result = gpr_scraper.sync(trigger="cli", events=[thin], now=NOW)
+    kept = _opp(saved["notice_id"])
+    assert result["updated"] == 0 and result["detail_kept"] == 1
+    assert kept["description"] == saved["description"]
+    assert kept["naics"] == saved["naics"]
+    assert kept["contact_email"] == saved["contact_email"]
