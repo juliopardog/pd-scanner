@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from conftest import BOT_TOKEN, OWNER_TOKEN
 from scanner.api import app
-from scanner.db import engine, ensure_schema, init_db, metadata, opportunities, portals
+from scanner.db import audit_log, engine, ensure_schema, init_db, metadata, opportunities, portals
 
 URL = "/api/portals"
 BASE = {"name": " Atlanta ", "category": "Local"}
@@ -106,3 +106,25 @@ def test_dashboard():
     assert "Julio’s Vault" in view and view.count("${notice}") == 2
     assert 'target="_blank" rel="noopener noreferrer"' in view
     assert "innerHTML" not in view and "confirm(" in view
+
+
+def test_rejected_secrets_never_reach_audit_log(client):
+    portal_id = client.post(URL, json=BASE).json()["id"]
+    cases = [
+        ("notes", "password: super-secret-notes-123", "super-secret-notes-123"),
+        ("portal_url", "https://user:super-secret-url-pass@portal.example.gov", "super-secret-url-pass"),
+        ("portal_url", "https://portal.example.gov/bids?api_key=super-secret-qparam", "super-secret-qparam"),
+        ("portal_url", "https://portal.example.gov/#sig=hidden-signature", "hidden-signature"),
+        ("pwd", "super-secret-pwd", "super-secret-pwd"),
+        ("ssn", "123-45-6789", "123-45-6789"),
+    ]
+    for method, path in (("POST", URL), ("PATCH", f"{URL}/{portal_id}")):
+        for field, value, secret in cases:
+            response = client.request(method, path, json={**BASE, field: value})
+            assert response.status_code == 400
+            with engine.connect() as conn:
+                row = conn.execute(select(audit_log).order_by(audit_log.c.id.desc()).limit(1)).one()
+            assert (row.method, row.path, row.status) == (method, path, 400)
+            assert row.request[field] == "[redacted]"
+            assert row.request["name"] == BASE["name"]
+            assert secret not in str((row.request, row.response, row.error))

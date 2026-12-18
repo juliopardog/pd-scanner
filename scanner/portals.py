@@ -1,11 +1,12 @@
 """Non-sensitive registration details, independent of leads and credit lines."""
 import re
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import urlsplit
 
 from pydantic import HttpUrl
 from sqlalchemy import select
 
 from .db import engine, portals, utcnow
+from .sensitive import FORBIDDEN, SENSITIVE as SENSITIVE, contains_secret, has_secret_params
 
 CATEGORIES = ("federal", "state", "local", "distributor", "oem")
 STATUSES = ("approved", "pending", "action_needed")
@@ -13,14 +14,6 @@ LIMITS = {"name": 200, "category": 20, "state_region": 100, "status": 20,
           "supplier_account_id": 200, "naics_nigp_loaded": 2000,
           "email_alert_status": 100, "portal_url": 2048, "notes": 4000}
 SEARCH = ("name", "state_region", "supplier_account_id", "naics_nigp_loaded", "notes", "portal_url")
-FORBIDDEN = re.compile(
-    r"password|passwd|pwd|secret|token|api[ _-]?key|credential|private[ _-]?key|"
-    r"ssn|access[ _-]?key|auth[ _-]?key|passphrase|pin|cvv", re.I)
-SENSITIVE = re.compile(
-    rf"(?:{FORBIDDEN.pattern})\b[\s\"']*[:=]|\bbearer\s+\S+|-----BEGIN .*PRIVATE KEY|"
-    rf"\b(?:{FORBIDDEN.pattern})\s+(?:is\s+|[0-9]{{3,}})|"
-    r"\b\d{3}-\d{2}-\d{4}\b|\b(?:AKIA[A-Z0-9]{16}|gh[pousr]_\w{20,}|sk-[\w-]{20,})|"
-    r"\beyJ[\w-]+\.[\w-]+\.[\w-]+|https?://[^/\s?#]*@", re.I)
 POLICY = "Zero-secrets policy: keep credentials in Julio’s Vault. Use only non-sensitive portal fields."
 
 
@@ -34,9 +27,7 @@ def enum(value, field, choices):
 def validate_url(value):
     try:
         parts = urlsplit(value)
-        params = parse_qsl(parts.query) + parse_qsl(parts.fragment)
-        if any(FORBIDDEN.search(key) or key.lower() in {"sig", "signature", "x-amz-signature"}
-               for key, _ in params):
+        if has_secret_params(value):
             raise ValueError
         if (re.match(r"^https?://", value, re.I) and parts.hostname and "@" not in parts.netloc
                 and not re.search(r"[\s\\]", value) and HttpUrl(value).host):
@@ -63,7 +54,7 @@ def validate(data, create=False):
         if value:
             if len(value) > LIMITS[key] or "\x00" in value:
                 raise ValueError(f"Use up to {LIMITS[key]} text characters for {key}.")
-            if SENSITIVE.search(unquote(value)):
+            if contains_secret(value):
                 raise ValueError(POLICY)
         values[key] = value
     if "name" in values and not values["name"]:
