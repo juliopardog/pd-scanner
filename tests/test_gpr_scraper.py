@@ -494,6 +494,7 @@ def test_promote_and_board_ingest_are_one_lead(fresh):
             notice_id=board_id, profile_id="pardo-digital", label="bid",
             author="julio", created_at=NOW))
     promoted = promote_gpr(es)
+    assert board_id.startswith("gpr-") and board_id != es
     assert promoted["created"] is False and promoted["notice_id"] == board_id
     assert len(_gpr_rows()) == 1
     with engine.connect() as conn:
@@ -504,11 +505,18 @@ def test_failed_detail_does_not_wipe_a_saved_lead(fresh):
     full = laptop()
     gpr_scraper.sync(trigger="cli", events=[full], now=NOW)
     saved = _gpr_rows()[0]
+    with engine.begin() as conn:
+        conn.execute(update(scores).where(scores.c.notice_id == saved["notice_id"]).values(
+            score=12.3, bucket="maybe"))
     thin = dict(full)
     thin.update(description="", nigp=[], buyer={}, detail_incomplete=True)
     result = gpr_scraper.sync(trigger="cli", events=[thin], now=NOW)
     kept = _opp(saved["notice_id"])
-    assert result["updated"] == 0 and result["detail_kept"] == 1
+    assert result["updated"] == 0 and result["detail_kept"] == 1 and result["scored"] == 0
     assert kept["description"] == saved["description"]
     assert kept["naics"] == saved["naics"]
     assert kept["contact_email"] == saved["contact_email"]
+    with engine.connect() as conn:
+        score = conn.execute(select(scores.c.score, scores.c.bucket).where(
+            scores.c.notice_id == saved["notice_id"])).one()
+    assert score.score == 12.3 and score.bucket == "maybe"
