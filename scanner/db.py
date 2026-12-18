@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from sqlalchemy import (
-    JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, String, Table,
-    Text, UniqueConstraint, create_engine, event, select,
+    JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, Numeric, String,
+    Table, Text, UniqueConstraint, create_engine, event, select,
 )
 
 from .config import settings
@@ -1066,6 +1066,48 @@ outreach_gates = Table(
 )
 
 
+# --------------------------------------- distributor credit lines (Net-30) ---
+# Pardo's distributor accounts and the quote requests logged against them.
+# New tables only (scanner/distributors.py). A quote never changes a lead's
+# status, score or bucket, and nothing here is deleted: a line is edited, a
+# quote moves to canceled or declined.
+
+distributor_lines = Table(
+    "distributor_lines", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("slug", String(64), nullable=False, unique=True),
+    Column("name", String(255), nullable=False),
+    Column("credit_limit", Numeric(14, 2), nullable=False),
+    Column("terms", String(32), nullable=False),
+    Column("status", String(16), nullable=False, index=True),   # active | pending | inactive
+    Column("account_ref", String(128), nullable=True),
+    Column("rep_name", String(255), nullable=True),
+    Column("rep_email", String(320), nullable=True),
+    Column("notes", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+distributor_quotes = Table(
+    "distributor_quotes", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), nullable=False, index=True),
+    Column("distributor_id", Integer, ForeignKey("distributor_lines.id"), nullable=False, index=True),
+    Column("status", String(16), nullable=False, index=True),
+    # requested | quoted | committed | ordered | paid | expired | declined | canceled
+    Column("quote_amount", Numeric(14, 2), nullable=True),
+    Column("terms", String(32), nullable=True),
+    Column("quote_ref", String(128), nullable=True),
+    Column("requested_at", DateTime(timezone=True), nullable=True),
+    Column("quoted_at", DateTime(timezone=True), nullable=True),
+    Column("expires_at", DateTime(timezone=True), nullable=True),
+    Column("notes", Text, nullable=True),
+    Column("created_by", String(64), nullable=True),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+
 engine = create_engine(settings.database_url, future=True)
 
 if engine.dialect.name == "sqlite":
@@ -1161,6 +1203,11 @@ def ensure_schema() -> None:
         for t in (outreach_contacts, outreach_messages, outreach_gates):
             if t.name not in have:
                 t.create(conn)
+        # Distributor credit lines and quote requests: new tables only.
+        # Lines first; quotes reference them.
+        for t in (distributor_lines, distributor_quotes):
+            if t.name not in have:
+                t.create(conn)
         # Award intelligence caches (USAspending) and line card tags: new tables only.
         for t in (award_details, usaspending_cache, notice_linecard_tags):
             if t.name not in have:
@@ -1228,6 +1275,8 @@ def init_db() -> None:
         try:
             metadata.create_all(engine)
             ensure_schema()
+            from .distributors import seed_lines
+            seed_lines()
             from .merge import merge_duplicate_solicitations
             merge_duplicate_solicitations()
             return

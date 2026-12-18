@@ -87,5 +87,6 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Deadlines and alerts | `scanner/deadlines.py`, `scanner/alerting.py`, `scanner/notify.py` |
 | Attachments and the document gate | `scanner/documents.py`, `scanner/gate.py` |
 | Bot webhooks and subscriptions | `scanner/subscriptions.py` |
+| Distributor credit lines and quotes | `scanner/distributors.py`, `scanner/distributors_api.py` |
 | Login and sessions | `scanner/auth.py`, `_authenticate` in `scanner/api.py` |
 | Backups | `ops/backup.sh`, `ops/restore.sh`, README "Monitoring & backups" |

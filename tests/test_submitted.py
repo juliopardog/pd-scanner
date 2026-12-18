@@ -6,6 +6,7 @@ from datetime import date, timedelta
 from sqlalchemy import select
 
 from scanner.db import bid_facts, bot_events, engine, submitted_bids
+from scanner.deadlines import today_et
 from test_shared_record import BOT, OWNER, client, fresh_db, notice, seed  # noqa: F401  (fixtures too)
 
 BODY = {"submitted_on": (date.today() - timedelta(days=1)).isoformat(), "total_price": 48250.5,
@@ -158,7 +159,7 @@ def test_a_bot_can_add_a_bid_from_outside_sam_and_mark_it(client):
 def test_undoing_a_bot_update_puts_julios_record_back(client):
     seed(notice("n1"))
     mine = client.put("/opportunities/n1/submitted", headers=OWNER, json=BODY).json()
-    later = date.today().isoformat()
+    later = today_et().isoformat()   # Eastern, same clock as the submitted-date check
     r = client.put("/opportunities/n1/submitted", headers=BOT, json={"submitted_on": later,
                                                                      "contracting_officer": "Sam Ortiz"})
     assert r.status_code == 200 and "before_bot" not in r.json()

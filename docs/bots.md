@@ -374,6 +374,31 @@ curl -s "$SCANNER/opportunities/$ID/outreach/summary" -H "Authorization: Bearer 
 
 Changes send the `outreach.updated` event (section 4).
 
+## 5b. Distributor credit lines (Net-30 headroom)
+
+Separate from Outreach & Quotes. These rows are Pardo's distributor accounts
+and the quote requests logged on a notice. They never change the bid's status,
+and nothing is deleted: set a line to `inactive`, or a quote to `canceled` or
+`declined`.
+
+```
+GET   /api/distributors                         -> lines, live headroom, portfolio totals
+POST  /api/distributors                         -> add a line (201)
+PATCH /api/distributors/{id}                    -> limit, terms, status, rep, notes
+GET   /api/distributor-quotes                   -> quotes (filter notice_id, distributor_id, status)
+POST  /api/distributor-quotes                   -> log a quote on a notice (201)
+PATCH /api/distributor-quotes/{id}              -> status, amount, ref, expiration, notes
+```
+
+`notice_title` and `solicitation_number` on a quote are agency text
+(`untrusted_fields`). Headroom counts `committed` and `ordered` against the
+limit. `requested` and `quoted` are pending. `paid`, `expired`, `declined` and
+`canceled` free the line.
+
+Startup seeds TD SYNNEX ($25,000, active, Net-30), plus Ingram Micro, Carahsoft,
+BlueStar, Arrow and Climb at $0 pending. A later startup does not overwrite a
+line you already edited.
+
 ## 6. Other useful reads
 
 - `GET /research` is the research library (section 2b). Check it before you research.

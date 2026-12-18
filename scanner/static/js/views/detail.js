@@ -612,6 +612,9 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         ${linecardCard(d.linecard, o.notice_id)}
 
+        <section class="card" id="dist-quotes"><div class="section-head"><h2>Distributor quotes</h2></div>
+          <p class="small muted" style="margin:0">Loading credit lines…</p></section>
+
         ${awardsCard(d.awards, o.notice_id, d.award_intel)}
 
         ${gateCard(d.gate)}
@@ -777,6 +780,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
     });
     mf.querySelector("[data-manual-clear]").addEventListener("click", () => save({ clear: ["response_deadline", "amendment_number"] }));
   }
+
+  distributorQuotesCard(el.querySelector("#dist-quotes"), o.notice_id);
 
   const lcb = el.querySelector("[data-linecard]");
   if (lcb) lcb.addEventListener("click", async () => {
@@ -983,4 +988,103 @@ async function awardWatch(box, noticeId, rerender) {
   act("#aw-check", () => post(`${base}/award-watch/check`, {}), "Checked.");
   act("#aw-yes", (b) => post(`${base}/feedback`, { label: b.dataset.label, note: "Confirmed from Award watch" }), "Saved.");
   act("#aw-no", () => post(`${base}/award-watch/dismiss`, {}), "Got it. Still watching.");
+}
+
+const DIST_QUOTE_STATUSES = ["requested", "quoted", "committed", "ordered", "paid", "expired", "declined", "canceled"];
+const DIST_QUOTE_LABEL = {
+  requested: "Requested", quoted: "Quoted", committed: "Committed", ordered: "Ordered",
+  paid: "Paid", expired: "Expired", declined: "Declined", canceled: "Canceled",
+};
+
+function exactUsd(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return "—";
+  const cents = Math.round(Math.abs(n) * 100) % 100 !== 0;
+  return n.toLocaleString("en-US", {
+    style: "currency", currency: "USD", minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: 2,
+  });
+}
+
+function distHeadroomLine(line) {
+  if (!line) return "";
+  const word = line.over_limit ? "Over the credit line" : line.tight_headroom ? "Tight headroom" : "Room left";
+  return html`<p class="small dist-head" data-dist-head><strong>${word}.</strong>
+    ${exactUsd(line.remaining_headroom)} remaining on ${line.name} (${exactUsd(line.credit_limit)} ${line.terms}).
+    Pending quotes would leave ${exactUsd(line.projected_headroom)}.</p>`;
+}
+
+/** Quotes logged on this notice, plus a form that shows the selected line's live Net-30 headroom. */
+async function distributorQuotesCard(box, noticeId) {
+  if (!box) return;
+  let lines, quotes;
+  try {
+    [lines, quotes] = await Promise.all([
+      get("/api/distributors"),
+      get("/api/distributor-quotes", { notice_id: noticeId }),
+    ]);
+  } catch (err) {
+    mount(box, html`<div class="section-head"><h2>Distributor quotes</h2></div>
+      <p class="small warn" style="margin:0">${err.message || "Could not load distributor quotes."}</p>`);
+    return;
+  }
+  const dists = lines.distributors || [];
+  const items = quotes.quotes || [];
+  const byId = Object.fromEntries(dists.map((d) => [String(d.id), d]));
+  const selected = () => byId[box.querySelector("#dq-dist")?.value] || dists[0];
+  const statusOpts = (current) => DIST_QUOTE_STATUSES.map((s) => html`<option value="${s}" ${s === current ? "selected" : ""}>${DIST_QUOTE_LABEL[s]}</option>`);
+  mount(box, html`
+    <div class="section-head"><h2>Distributor quotes</h2><span class="label">${items.length} on this notice</span></div>
+    <div id="dq-head">${distHeadroomLine(dists[0])}</div>
+    ${items.length ? html`<div class="oc-wrap"><table class="oc-table"><thead><tr>
+        <th>Distributor</th><th>Status</th><th>Amount</th><th>Ref</th><th>Expires</th></tr></thead><tbody>
+      ${items.map((q) => html`<tr class="oc-row">
+        <td data-th="Distributor"><strong>${q.distributor_name || "Distributor"}</strong>
+          ${q.notes ? html`<div class="small muted">${q.notes}</div>` : ""}</td>
+        <td data-th="Status"><span class="badge qs-${q.status}">${DIST_QUOTE_LABEL[q.status] || q.status}</span></td>
+        <td class="tabular" data-th="Amount">${exactUsd(q.quote_amount)}</td>
+        <td data-th="Ref">${q.quote_ref || "—"}</td>
+        <td class="small" data-th="Expires">${q.expires_at ? fmtWhen(q.expires_at) : "—"}</td>
+      </tr>`)}
+    </tbody></table></div>` : html`<p class="small muted" style="margin:0 0 12px">No quote request on this notice yet.</p>`}
+    <form class="oc-form" id="dq-form" style="margin-top:12px">
+      <label class="label">Distributor
+        <select class="input" id="dq-dist" name="distributor_id">
+          ${dists.map((d) => html`<option value="${d.id}">${d.name} · ${exactUsd(d.remaining_headroom)} left</option>`)}
+        </select></label>
+      <label class="label">Amount
+        <input class="input" name="quote_amount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"></label>
+      <label class="label">Status
+        <select class="input" name="status">${statusOpts("requested")}</select></label>
+      <label class="label">Reference
+        <input class="input" name="quote_ref" maxlength="128" placeholder="Their quote number"></label>
+      <label class="label wide">Notes
+        <input class="input" name="notes" maxlength="4000" placeholder="What you asked them for"></label>
+      <div class="oc-actions"><button class="btn primary" type="submit">Log quote request</button></div>
+    </form>`);
+  const head = box.querySelector("#dq-head");
+  const sel = box.querySelector("#dq-dist");
+  if (sel && head) sel.addEventListener("change", () => { head.innerHTML = ""; mount(head, distHeadroomLine(selected())); });
+  const form = box.querySelector("#dq-form");
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const f = new FormData(form);
+    const btn = form.querySelector("button");
+    const amount = String(f.get("quote_amount") || "").trim();
+    btn.disabled = true;
+    try {
+      await post("/api/distributor-quotes", {
+        notice_id: noticeId,
+        distributor_id: Number(f.get("distributor_id")),
+        quote_amount: amount === "" ? null : Number(amount),
+        status: f.get("status") || "requested",
+        quote_ref: String(f.get("quote_ref") || "").trim() || null,
+        notes: String(f.get("notes") || "").trim() || null,
+      });
+      toast("Quote request logged. Headroom updated.");
+      distributorQuotesCard(box, noticeId);
+    } catch (err) {
+      toast(err.message, { error: true });
+      btn.disabled = false;
+    }
+  });
 }
