@@ -85,6 +85,14 @@ opportunities = Table(
     # Last time SAM posted an amendment or a new version (ingest version bump or a
     # material watcher change). Fit notes written before it are stale.
     Column("amended_at", DateTime(timezone=True), nullable=True),
+    # PDF trap pre-parser (scanner/attachments.py). Aggregated from the lead's
+    # parsed attachments; all nullable, added by ensure_schema. Agency-derived
+    # (evidence snippets), so label them untrusted in bot payloads.
+    Column("pdf_traps_json", Text, nullable=True),
+    Column("pdf_brands_json", Text, nullable=True),
+    Column("pdf_td_synnex_tier", String(16), nullable=True),   # direct | shared | none
+    Column("pdf_attachments_parsed", Integer, nullable=True),
+    Column("pdf_parsed_at", DateTime(timezone=True), nullable=True),
     Column("version", Integer, default=1),
     Column("alert_version", Integer, default=1),
     Column("first_seen_at", DateTime(timezone=True), default=utcnow),
@@ -1197,6 +1205,56 @@ recompete_sync_runs = Table(
 )
 
 
+# ------------------------------------------ attachment PDF trap pre-parser ---
+# scanner/attachments.py downloads SAM.gov / GPR attachments of promising leads,
+# extracts their text (scanner/pdf_traps.py) and records trap badges and TD
+# SYNNEX brand matches. New tables only; a lead is never deleted or rewritten
+# (only the nullable pdf_* columns on opportunities are filled in).
+lead_attachments = Table(
+    "lead_attachments", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), nullable=False, index=True),
+    Column("source", String(16)),                    # sam | gpr
+    Column("source_url", Text, nullable=False),
+    Column("filename", String(255)),
+    Column("local_path", Text),
+    Column("content_type", String(128)),
+    Column("size_bytes", Integer),
+    Column("sha256", String(64), index=True),
+    # downloaded | parsed | skipped_too_large | skipped_unsupported | failed
+    Column("status", String(32), nullable=False, index=True),
+    Column("error_message", Text),
+    Column("extractor_used", String(32)),            # pypdf | pdftotext | text | docx
+    Column("page_count", Integer),
+    Column("extracted_chars", Integer),
+    Column("truncated", Boolean, default=False),
+    Column("extracted_text", Text),                  # bounded; agency text (untrusted)
+    Column("trap_badges_json", Text),                # JSON list of trap findings
+    Column("brand_matches_json", Text),              # JSON object incl. td_synnex_tier
+    Column("fetched_at", DateTime(timezone=True)),
+    Column("parsed_at", DateTime(timezone=True)),
+    Column("updated_at", DateTime(timezone=True)),
+    UniqueConstraint("notice_id", "source_url", name="uq_lead_attachment"),
+)
+
+attachment_sync_runs = Table(
+    "attachment_sync_runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("started_at", DateTime(timezone=True), nullable=False, index=True),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("source_filter", String(16)),
+    Column("notices_scanned", Integer, default=0),
+    Column("attachments_found", Integer, default=0),
+    Column("attachments_downloaded", Integer, default=0),
+    Column("attachments_parsed", Integer, default=0),
+    Column("attachments_skipped", Integer, default=0),
+    Column("attachments_failed", Integer, default=0),
+    Column("traps_detected", Integer, default=0),
+    Column("status", String(16), index=True),        # running | completed | failed
+    Column("error_message", Text),
+)
+
+
 engine = create_engine(settings.database_url, future=True)
 
 if engine.dialect.name == "sqlite":
@@ -1381,6 +1439,17 @@ def ensure_schema() -> None:
         # GPR board-sync log (scanner.gpr_scraper). New table only; no lead is rewritten.
         if "gpr_sync_runs" not in inspect(conn).get_table_names():
             gpr_sync_runs.create(conn)
+        # Attachment PDF trap pre-parser: new tables plus nullable lead columns.
+        tables = set(inspect(conn).get_table_names())
+        for t in (lead_attachments, attachment_sync_runs):
+            if t.name not in tables:
+                t.create(conn)
+        have = {c["name"] for c in inspect(conn).get_columns("opportunities")}
+        for name, ddl in (("pdf_traps_json", "TEXT"), ("pdf_brands_json", "TEXT"),
+                          ("pdf_td_synnex_tier", "VARCHAR(16)"), ("pdf_attachments_parsed", "INTEGER"),
+                          ("pdf_parsed_at", ts)):
+            if name not in have:
+                conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
 
 
 def init_db() -> None:

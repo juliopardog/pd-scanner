@@ -1120,7 +1120,7 @@ OPPORTUNITY_UNTRUSTED_FIELDS = (
     "opportunity.subtier", "opportunity.office", "opportunity.contact_name", "opportunity.contact_email",
     "opportunity.contact_phone", "opportunity.award_amount", "annotations", "versions", "documents",
     "document_check", "jev", "summary", "awards", "award_intel", "comps", "watch", "gate", "value", "deadlines", "outreach",
-    "outreach_summary", "traps[].evidence")
+    "outreach_summary", "opportunity.pdf_traps_json", "opportunity.pdf_brands_json", "traps[].evidence")
 
 
 def _outreach_items(notice_id: str) -> dict:
@@ -2211,6 +2211,10 @@ app.include_router(_distributors_router(auth))
 # ---- Expiring-contract re-compete radar (scanner/recompetes.py) ----
 from .recompetes_api import make_router as _recompetes_router  # noqa: E402
 app.include_router(_recompetes_router(auth))
+
+# ---- Attachment PDF trap pre-parser (scanner/attachments.py) ----
+from .attachments_api import make_router as _attachments_router  # noqa: E402
+app.include_router(_attachments_router(auth))
 
 # The dashboard (installable web app). Mounted last so API routes win.
 if STATIC_DIR.is_dir():
