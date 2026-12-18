@@ -16,8 +16,12 @@ SOON = (TODAY + timedelta(days=60)).isoformat()
 VA = "Department of Veterans Affairs"
 
 
-def raw(pid, who, amount, end, desc, sub=VA, naics="238330", psc="Z2DA", uei=None, start="2023-01-10"):
+def raw(pid, who, amount, end, desc, sub=VA, naics="238330", psc="Z2DA", uei=None, start="2023-01-10", signed=None):
+    """One spending_by_award row. "Base Obligation Date" = the date the base award
+    was signed (defaults to a few days before the start)."""
+    signed = signed or (date.fromisoformat(start) - timedelta(days=5)).isoformat()
     return {"Award ID": pid, "Recipient Name": who, "Award Amount": amount, "Start Date": start, "End Date": end,
+            "Base Obligation Date": signed,
             "Awarding Agency": sub, "Awarding Sub Agency": sub, "Description": desc,
             "NAICS": {"code": naics, "description": "X"}, "PSC": {"code": psc}, "Place of Performance State Code": "GA",
             "recipient_id": f"{who[:4]}-id", "Recipient UEI": uei, "generated_internal_id": f"CONT_AWD_{pid}_3600"}

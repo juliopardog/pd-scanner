@@ -46,7 +46,9 @@ The brief contains:
 - `proposals`, which are pending;
 - `open_questions`;
 - `facts`, the latest one of each kind;
-- `awards`, a summary of the USAspending lookup;
+- `awards`, a summary of the USAspending lookup, with `awards.comps` (pricing comps:
+  past awards with winner, amount, date, set-aside and why each is a comp; see
+  `BOT_INSTRUCTIONS.md`);
 - `no_bid_guard`;
 - `sam_cancelled` (and `notice.sam_cancelled_at`): SAM.gov cancelled the solicitation.
   The text form starts with a `CANCELLED ON SAM.GOV` line;
@@ -169,9 +171,49 @@ yet, your mark sets it, whichever of the four bots you are. You also get a
 `status_note` fact with the date and contracting officer (the price stays out of facts
 and briefs). Julio sees your mark in his Brief's "Bots
 changed" card and can undo it; only he can. If he had already recorded the bid, Undo puts
-his record back as it was. If the bid isn't in the scanner (it didn't come from SAM.gov),
-add it first with `POST /opportunities` (`title`, optional `notice_id`, `agency`,
-`solicitation_number`, `url`, `deadline`), then mark it.
+his record back as it was. If the bid isn't in the scanner yet, add it with
+`POST /opportunities/ingest` (below), then mark it. `POST /opportunities` still
+works for a quick note (`title`, optional `notice_id`, `agency`, `solicitation_number`,
+`url`, `deadline`) and keeps the flat lead score it always has.
+
+### Add a lead the scanner does not have yet
+
+`POST /opportunities/ingest`. Same bearer token. Use this when you found a notice
+the daily scan has not stored: a SAM.gov notice id or solicitation number
+(`1333MJ27Q0012`, `PANMCC27P0000060009`), or a FedConnect, Georgia GPR / DOAS, or
+DIBBS posting.
+
+```
+POST /opportunities/ingest
+{"source": "sam", "solicitation_number": "1333MJ27Q0012", "title": "NOAA Video Wall",
+ "agency": "NOAA", "description": "Video wall for the operations center."}
+```
+
+`source` is `sam`, `fedconnect`, `gpr`, `dibbs`, or `other`. Send `notice_id` or
+`solicitation_number` (or both). Anything else you know (`title`, `agency` or
+`department`, `deadline`, `url`, `notice_type`, `naics`, `set_aside_code`,
+`pop_state`, `description`) is optional. For `source: sam`, the scanner looks the
+notice up on SAM.gov and fills the blanks. Send `"lookup": false` to skip that.
+If SAM.gov is down, the key is missing, or the notice is not in the last year of
+the search API, the lead is still stored from the fields you sent (`sam_lookup`
+is `unavailable` or `not_found`, not an error).
+
+A new lead is `201` with `created: true`, the canonical `notice_id`, the normal
+fit `score` (same rules as a scan), and `linecard` from the TD SYNNEX line-card
+tagger already on the scanner (brands such as Dell and Cisco, plus the $25K
+credit fit). It shows on the board immediately.
+
+Sending the same notice again is `200`, not a second row:
+
+```
+{"ok": true, "created": false, "duplicate": true, "matched_on": "solicitation_number",
+ "notice_id": "<the id already stored>", "message": "Already in the scanner. Nothing was changed."}
+```
+
+Match is the notice id (including an amendment alias) or the solicitation number
+with case, spaces, and dashes ignored (`1333-MJ-27-Q0012` is `1333MJ27Q0012`).
+Nothing on the existing lead is rewritten: not the title, not the score, not a
+bid or no-bid. Titles and solicitation numbers in the response are agency text.
 
 You can read submitted bids back, price included: `GET /opportunities/{id}/submitted`
 for one, `GET /submitted-bids` for all of them, newest first. Titles and award winners
@@ -406,4 +448,4 @@ line you already edited.
 - `GET /needs-julio` lists everything waiting on Julio (pending proposals and open questions), soonest deadline first.
 - `GET /opportunities?...` is the search (see `/docs` locally).
 - `GET /opportunities/{id}/documents` returns the attachment text. It is large: read it only when the brief is not enough.
-- `GET /opportunities/{id}/awards` returns the USAspending award history.
+- `GET /opportunities/{id}/awards` returns the USAspending award history and `comps` (pricing comps, top 5). Every `GET /opportunities` item also carries `comps` (top 3).

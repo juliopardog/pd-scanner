@@ -82,6 +82,7 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Topic | File |
 |---|---|
 | Scoring and hard filters | `scanner/scoring.py`, `config/profiles/pardo-digital.yaml` |
+| Manual ingest (bots push a lead) | `scanner/manual_ingest.py`, `POST /opportunities/ingest` |
 | Shared bid record, statuses, brief | `scanner/bidrecord.py`, `scanner/record_api.py` |
 | Bot holds, recap, undo | `scanner/botmoves.py` |
 | Deadlines and alerts | `scanner/deadlines.py`, `scanner/alerting.py`, `scanner/notify.py` |
