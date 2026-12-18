@@ -11,6 +11,8 @@
 - weekdays: the Georgia GPR check (gpr_tick) and the public NC / FL / PA / VA
   listings at SCANNER_SLED_HOUR (sled_tick; scanner/sled/schedule.py). Both read
   their own run tables, so a restart never runs either twice in a day.
+- once a day after ERATE_HOUR (8am local): open E-Rate Category 2 hardware
+  Form 470s from USAC Open Data (job "erate"; 3 failed tries end the day).
 
 Each cycle is logged in `runs` (job "cycle"); see scanner/cycle.py.
 
@@ -37,18 +39,24 @@ DIGEST_HOUR = settings.digest_hour
 TZ = ZoneInfo(settings.tz)
 TICK = 300  # seconds between checks of "is anything due?"
 DEADLINE_TICK = 900  # seconds between deadline-alert checks between scans
+ERATE_HOUR = 8  # local hour after which the daily E-Rate Form 470 check runs
 
 
-def digest_sent_today(now: datetime) -> bool:
-    """True once today's digest went out, or after 3 failed tries (no retry storm)."""
+def _runs_today(job: str, now: datetime) -> dict:
+    """{status: count} of today's runs of one job (since local midnight in TZ)."""
     local_midnight = now.astimezone(TZ).replace(hour=0, minute=0, second=0, microsecond=0)
     with engine.connect() as conn:
         rows = conn.execute(
             select(runs.c.status, func.count()).select_from(runs)
-            .where(runs.c.job == "digest", runs.c.started_at >= local_midnight.astimezone(timezone.utc))
+            .where(runs.c.job == job, runs.c.started_at >= local_midnight.astimezone(timezone.utc))
             .group_by(runs.c.status)
         ).all()
-    counts = dict(rows)
+    return dict(rows)
+
+
+def digest_sent_today(now: datetime) -> bool:
+    """True once today's digest went out, or after 3 failed tries (no retry storm)."""
+    counts = _runs_today("digest", now)
     return counts.get("ok", 0) > 0 or counts.get("failed", 0) >= 3
 
 
@@ -125,6 +133,30 @@ def sled_tick() -> None:
 # ---- end public state listings ----
 
 
+# ---- E-Rate Form 470s (scanner/erate/): once a day after ERATE_HOUR ----
+def erate_due(now: datetime) -> bool:
+    """Due after ERATE_HOUR until one run reached USAC today; 3 failed tries end the day."""
+    if now.astimezone(TZ).hour < ERATE_HOUR:
+        return False
+    counts = _runs_today("erate", now)
+    return not (counts.get("ok", 0) or counts.get("partial", 0)) and counts.get("failed", 0) < 3
+
+
+def erate_tick(now: datetime | None = None) -> None:
+    """Add open E-Rate Category 2 hardware Form 470s. A failure never stops the worker."""
+    try:
+        now = now or datetime.now(TZ)
+        if not erate_due(now):
+            return
+        print(f"[{now.astimezone(TZ):%Y-%m-%d %H:%M %Z}] E-Rate Form 470 check", flush=True)
+        from .erate.runner import sync as erate_sync
+        res = erate_sync(trigger="worker")
+        print("  erate:", {k: res.get(k) for k in (
+            "status", "matched", "inserted", "updated", "unchanged", "error")}, flush=True)
+    except Exception:
+        traceback.print_exc()
+
+
 def deadline_tick() -> None:
     """Deadline alerts between scans (the sync itself runs in each scan)."""
     try:
@@ -155,6 +187,7 @@ def main() -> None:
                 last_deadlines = time.monotonic()
             gpr_tick()
             sled_tick()
+            erate_tick()
         except Exception:
             traceback.print_exc()
         time.sleep(TICK)

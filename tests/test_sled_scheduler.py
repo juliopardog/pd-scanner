@@ -161,10 +161,11 @@ def test_main_loop_calls_sled_tick_after_gpr_tick(monkeypatch):
     monkeypatch.setattr(scheduler, "check_health", lambda: None)
     monkeypatch.setattr(scheduler, "gpr_tick", lambda: order.append("gpr"))
     monkeypatch.setattr(scheduler, "sled_tick", lambda: order.append("sled"))
+    monkeypatch.setattr(scheduler, "erate_tick", lambda: order.append("erate"))
     monkeypatch.setattr(scheduler.time, "sleep", sleep)
     with pytest.raises(Stop):
         scheduler.main()
-    assert order == ["cycle", "gpr", "sled"]
+    assert order == ["cycle", "gpr", "sled", "erate"]
 
 
 # ------------------------------------------------------------ next_run_at ---

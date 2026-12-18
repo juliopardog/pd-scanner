@@ -23,6 +23,8 @@
                     expiring federal contracts from USAspending (Georgia + VISN 7)
   scan-gpr [--dry-run] [--from-db]   put IT, AV, and flooring GPR bids on the main board
   scan-sled [--state nc|fl|pa|va]   scan public state procurement listings
+  scan-erate [--funding-year 2027] [--state XX] [--limit N] [--dry-run]
+                    open E-Rate Category 2 hardware Form 470s from USAC Open Data
   fetch-attachments [--notice-id ID] [--source all|sam|gpr] [--min-score N] [--status bid,review]
                     [--active-only] [--limit 50] [--force]   download attachments, pre-parse PDF traps
   calendar-token            make the deadlines-calendar token line for .env
@@ -175,6 +177,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--dry-run", action="store_true", help="report what would be added; write nothing")
     p.add_argument("--from-db", action="store_true",
                    help="use events already stored by the daily GPR check; do not call the portal")
+    p = sub.add_parser("scan-erate", help="add open E-Rate Category 2 hardware Form 470s from USAC")
+    p.add_argument("--funding-year", help="E-Rate funding year (default ERATE_FUNDING_YEAR or 2027)")
+    p.add_argument("--state", help="only this billed-entity state, e.g. GA (default all states)")
+    p.add_argument("--limit", type=int, help="add at most N Form 470s")
+    p.add_argument("--dry-run", action="store_true", help="report what would be added; write nothing")
     p = sub.add_parser("scan-recompetes",
                        help="pull expiring Georgia and VISN 7 contracts from USAspending")
     p.add_argument("--days", type=int, default=180, help="expiration window in days from today (default 180)")
@@ -307,6 +314,13 @@ def main(argv: list[str] | None = None) -> None:
         result = gpr_scraper.sync(trigger="cli", dry_run=a.dry_run, fetch=not a.from_db)
         _print(result)
         if result.get("status") == "failed":
+            raise SystemExit(1)
+    elif a.cmd == "scan-erate":
+        from .erate.runner import sync as erate_sync
+        result = erate_sync(funding_year=a.funding_year, state=a.state, limit=a.limit,
+                            dry_run=a.dry_run, trigger="cli")
+        _print(result)
+        if result["status"] == "failed":
             raise SystemExit(1)
     elif a.cmd == "scan-recompetes":
         from . import recompetes

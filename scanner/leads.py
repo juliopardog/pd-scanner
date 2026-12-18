@@ -16,6 +16,7 @@ from sqlalchemy import insert, select, update
 
 from .config import load_profiles
 from .db import engine, gpr_events, opportunities, scores, utcnow
+from .erate import SOURCE as ERATE_SOURCE
 from .scoring import profile_hash
 from .sled import PORTALS
 
@@ -23,7 +24,8 @@ from .sled import PORTALS
 # pushed from somewhere other than SAM.gov (POST /opportunities/ingest).
 # bulk_csv, api, and an unenriched "sam" row are SAM: a later scan may adopt
 # them. A blank source is an older SAM row from before the column existed.
-LEAD_SOURCES = ("gpr", "manual", "pardo", "fedconnect", "dibbs", "portal", "portal_email", *PORTALS)
+LEAD_SOURCES = ("gpr", "manual", "pardo", "fedconnect", "dibbs", "portal", "portal_email", ERATE_SOURCE,
+                *PORTALS)
 
 
 def is_lead_source(source: Optional[str]) -> bool:
