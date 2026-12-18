@@ -5,8 +5,12 @@ whole view fails to load (phase 4 shipped `const money` next to `function
 money` in detail.js: the Detail page went blank).
 """
 import re
+import shutil
+import subprocess
 from collections import Counter
 from pathlib import Path
+
+import pytest
 
 JS = Path(__file__).resolve().parent.parent / "scanner" / "static" / "js"
 DECL = re.compile(r"^(?:export\s+)?(?:async\s+)?(?:const|let|var|function\*?|class)\s+([A-Za-z_$][\w$]*)", re.M)
@@ -79,3 +83,69 @@ def test_brief_has_a_submitted_tab():
     assert "Watching for the award" in brief
     common = (JS / "views/common.js").read_text(encoding="utf-8")
     assert "Mark submitted" in common
+
+
+def test_recompetes_navigation():
+    app = (JS / "app.js").read_text()
+    nav = app.split("const NAV = [")[1].split("];")[0]
+    labels = re.findall(r'\["[^"]+",\s*"([^"]+)"', nav)
+    assert [s for s in labels if re.fullmatch("re-?competes", s, re.I)] == ["Re-Competes"]
+    assert '["expiring", "Re-Competes", "radar"' in nav
+    assert 'recompetes: "expiring"' in app.split("const NAV_OF = ")[1].split(";")[0]
+    assert "NAV_OF[r.name]" in app
+    assert 'a.setAttribute("aria-current", "page")' in app
+
+
+def test_recompetes_views():
+    app = (JS / "app.js").read_text()
+    hub = (JS / "views/recompetes_hub.js").read_text()
+    for route, label, renderer, endpoint in (
+        ("expiring", "Expiring contracts", "renderRadar", "/api/recompetes"),
+        ("recompetes", "Recompete watch", "renderWatch", "/recompete-watch"),
+    ):
+        assert f'{route}: "./views/{route}.js"' in app
+        assert re.search(fr'href="#/{route}"[^>]*>{label}</a>', hub)
+        assert f'"./{route}.js"' in hub
+        assert f'get("{endpoint}"' in (JS / f"views/{route}.js").read_text()
+    assert 'r.name === "expiring" || r.name === "recompetes" ? "./views/recompetes_hub.js"' in app
+    assert 'const watch = route.name === "recompetes"' in hub
+    assert 'import(watch ? "./recompetes.js" : "./expiring.js")' in hub
+
+
+def test_recompetes_hub_loads_only_the_selected_subtab():
+    """Codex P2 on PR #62: the hub must not eagerly import the watch (and its
+    awardintel.js dependency), or opening #/expiring offline fails when
+    awardintel.js was never cached."""
+    hub = (JS / "views/recompetes_hub.js").read_text()
+    static_imports = re.findall(r'^\s*import\b[^;]*?from\s+"([^"]+)"', hub, re.M)
+    assert static_imports == ["../ui.js"], static_imports
+    assert 'import "./recompetes.js"' not in hub and 'import "./expiring.js"' not in hub
+    sw = (JS.parent / "sw.js").read_text()
+    files = sw.split("const FILES = [")[1].split("];")[0]
+    for name in ("recompetes_hub.js", "recompetes.js", "awardintel.js", "expiring.js"):
+        assert f'"/app/js/views/{name}"' in files, name
+    # Every static import of a precached Re-Competes module is precached too.
+    for name in ("recompetes.js", "awardintel.js", "expiring.js", "recompetes_hub.js"):
+        src = (JS / "views" / name).read_text()
+        for dep in re.findall(r'^\s*import\b[^;]*?from\s+"(\./[^"]+)"', src, re.M):
+            dep_path = "/app/js/views/" + dep[2:]
+            assert f'"{dep_path}"' in files, f"{name} imports {dep}, which is not precached"
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node unavailable")
+def test_recompetes_hashes():
+    subprocess.run(["node", "--input-type=module", "-e", """
+        import assert from "node:assert/strict";
+        globalThis.window = { addEventListener() {} };
+        globalThis.document = { addEventListener() {}, getElementById() {} };
+        globalThis.location = { hash: "" };
+        if (!globalThis.navigator) globalThis.navigator = {};
+        globalThis.fetch = () => new Promise(() => {}); // pause startup at /auth/me
+        const { parseHash } = await import("./app.js");
+        for (const slug of ["expiring", "re-competes", "recompetes"]) {
+            location.hash = "#/" + slug + "?agency=Air+Force";
+            const route = parseHash();
+            assert.equal(route.name, slug === "recompetes" ? slug : "expiring");
+            assert.equal(route.params.agency, "Air Force");
+        }
+    """], cwd=JS, check=True)
