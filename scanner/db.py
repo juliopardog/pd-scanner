@@ -53,7 +53,7 @@ opportunities = Table(
     Column("contact_phone", String(64)),
     Column("link", Text),
     Column("description", Text),
-    Column("source", String(16)),           # bulk_csv | api | sam | fedconnect | gpr | dibbs | portal
+    Column("source", String(16)),           # bulk_csv | api | sam | fedconnect | gpr | dibbs | portal | manual | pardo
     Column("content_hash", String(64)),
     Column("award_amount", String(32)),    # SAM Award$; empty until an award is posted
     # SAM AwardDate. Awarded notices keep their original Type in the CSV, so a
@@ -505,6 +505,28 @@ gpr_alerts = Table(
     Column("detail", Text),
     Column("sent_at", DateTime(timezone=True), default=utcnow),
     UniqueConstraint("esource_number", "kind", "day", "channel", name="uq_gpr_alert"),
+)
+
+# One row per board ingest (scanner.gpr_scraper). Additive: a missing table is
+# created in ensure_schema. Nothing here points at a lead, so dropping a run
+# log would not be required to keep a bid.
+gpr_sync_runs = Table(
+    "gpr_sync_runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("started_at", DateTime(timezone=True), nullable=False, index=True),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("status", String(16), nullable=False, index=True),  # ok | partial | failed
+    Column("trigger", String(16)),                             # cli | api | worker
+    Column("seen", Integer),
+    Column("in_scope", Integer),
+    Column("created", Integer),
+    Column("updated", Integer),
+    Column("unchanged", Integer),
+    Column("skipped_existing", Integer),
+    Column("scored", Integer),
+    Column("tagged", Integer),
+    Column("error", Text),
+    Column("detail", JSON),
 )
 # ---- end GPR -----------------------------------------------------------------
 # SAM.gov calls per UTC day, counted locally (scanner.samcalls). source:
@@ -1284,6 +1306,9 @@ def ensure_schema() -> None:
             conn.execute(text(
                 "UPDATE deadline_alerts SET slot = COALESCE((SELECT nd.slot FROM notice_deadlines nd "
                 "WHERE nd.id = deadline_alerts.deadline_id), '') WHERE slot IS NULL"))
+        # GPR board-sync log (scanner.gpr_scraper). New table only; no lead is rewritten.
+        if "gpr_sync_runs" not in inspect(conn).get_table_names():
+            gpr_sync_runs.create(conn)
 
 
 def init_db() -> None:
