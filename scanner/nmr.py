@@ -32,7 +32,7 @@ SBA_TEXT = (
 # Hardware, product, IT and AV NAICS called out for the sweet spot.
 HARDWARE_NAICS = frozenset({
     "334111", "334112", "334118", "334210", "334220", "334310",
-    "335311", "339940", "423430", "541519",
+    "335311", "339940", "423430",
 })
 
 # A product buy filed under some other NAICS. Ordinary words like "equipment"
@@ -72,13 +72,51 @@ def is_total_small_business(code: Optional[str], text: Optional[str] = None) -> 
     return any(p in blob for p in SBA_TEXT)
 
 
+# 541519 covers both reseller purchases and services. A product mentioned
+# in a labor scope needs evidence that the buyer is acquiring it.
+_PRODUCT = re.compile(
+    r"\b(?:printers?|ups|kvms?|monitors?|workstations?|laptops?|servers?|switch(?:es)?|"
+    r"scanners?|barcodes?|projectors?|displays?|docking|toners?)\b", re.I)
+_SERVICE = re.compile(
+    r"\b(?:staff(?:ing)?|augmentation|help[- ]?desk|labor|ftes?|consult(?:ing|ants?)|"
+    r"development|services?|support|administration|maintenance|repair|monitoring|"
+    r"manage(?:d|ment)?|troubleshooting|migration|training|monitor (?:network|system|server)|"
+    r"technicians?|administrators?|existing|software|licenses?)\b", re.I)
+_DELIVERY = re.compile(
+    r"\b(?:deliver(?:y|ing)?|supply|furnish|purchase|procure(?:ment)?|acquire|"
+    r"provide|new|replacement|buy)\b(?:[ -]+[\w-]+){0,5}[ -]+$", re.I)
+_SERVICE_SUFFIX = re.compile(
+    r"[ -]+(?:support|maintenance|administration|services?|repair|monitoring|management|labor|staff)\b", re.I)
+
+
+def reseller_product(title: Optional[str], description: Optional[str]) -> bool:
+    text = f"{title or ''} {description or ''}"
+    service = _SERVICE.search(text)
+    for product in _PRODUCT.finditer(text):
+        if not service:
+            return True
+        # Bound the context so repeated product mentions stay cheap on long notices.
+        prefix = text[max(0, product.start() - 100):product.start()]
+        delivery = _DELIVERY.search(prefix)
+        if not delivery or _SERVICE.search(delivery.group()):
+            continue
+        if not _SERVICE_SUFFIX.match(text, product.end()):
+            return True
+    return False
+
+
 def is_hardware(naics: Optional[str], title: Optional[str] = None,
                 description: Optional[str] = None, notice_type: Optional[str] = None) -> bool:
     code = (naics or "").strip()
+    if code == "541519":
+        return reseller_product(title, description)
     if code in HARDWARE_NAICS:
         return True
     blob = " ".join(x or "" for x in (title, description, notice_type))
-    return bool(_HARDWARE.search(blob))
+    # Outside product NAICS, "desktop support" alone is not a delivery.
+    if _HARDWARE.search(blob) and not _SERVICE.search(blob):
+        return True
+    return reseller_product(title, description)
 
 
 def _known_amount(est: Optional[dict], award_amount: Any) -> Optional[float]:

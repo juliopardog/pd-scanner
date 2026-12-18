@@ -64,7 +64,7 @@ JEV_KEYS = {"enabled", "mode", "promote_at", "drop_below", "max_per_cycle", "rem
 MENU_KEYS = {"enabled", "mode", "lanes", "abstain_below", "abstain_margin"}
 DOC_KEYS = {"enabled", "weight", "min_mentions", "max_points", "negative_weight"}
 THRESHOLD_KEYS = {"interested", "maybe", "instant_alert"}
-INTAKE_KEYS = {"uncertified_set_asides", "capture_types", "capture_phrases",
+INTAKE_KEYS = {"hardware_only_541519", "sba_hardware_points", "uncertified_set_asides", "capture_types", "capture_phrases",
                "capture_phrase_opening_chars", "lanes", "naics_lanes", "excluded_naics",
                "flooring_rule", "review_flags", "out_of_capability"}
 LANE_KEYS = {"label", "track", "geography", "flooring_dominant", "never_no_bid", "remote_regex",
@@ -368,6 +368,11 @@ def _check_intake(profile: dict, intake: Any, warnings: list[str]) -> list[str]:
     set_asides = profile.get("set_asides") if isinstance(profile.get("set_asides"), dict) else {}
     types = profile.get("notice_types") if isinstance(profile.get("notice_types"), dict) else {}
 
+    if not isinstance(intake.get("hardware_only_541519", False), bool):
+        errors.append("intake.hardware_only_541519 must be true or false")
+    points = intake.get("sba_hardware_points", 0)
+    if not _num(points) or not 0 <= points <= 50:
+        errors.append("intake.sba_hardware_points must be a number from 0 to 50")
     unc = intake.get("uncertified_set_asides")
     if unc is not None:
         errors += _str_list("intake.uncertified_set_asides", unc)
@@ -498,8 +503,9 @@ def _smoke(profile: dict) -> list[str]:
         naics = max(t.get("naics") or {"": 0}, key=lambda k: (t.get("naics") or {}).get(k, 0))
         psc = max(t.get("psc_prefixes") or {"": 0}, key=lambda k: (t.get("psc_prefixes") or {}).get(k, 0))
         kw = max(t.get("keywords") or {"": 0}, key=lambda k: (t.get("keywords") or {}).get(k, 0))
-        opp = {"notice_id": f"check-{tid}", "title": f"{kw} services".strip(),
-               "description": f"The contractor shall provide {kw} services.", "type": "Solicitation",
+        sample = f"Deliver new {kw}" if tid == "resell_supply" else f"{kw} services".strip()
+        opp = {"notice_id": f"check-{tid}", "title": sample,
+               "description": sample if tid == "resell_supply" else f"The contractor shall provide {kw} services.", "type": "Solicitation",
                "base_type": "Solicitation", "set_aside_code": set_aside, "naics": str(naics) or None,
                "psc": str(psc) or None, "pop_state": state, "office_state": state, "active": "Yes",
                "response_deadline": now + timedelta(days=30)}

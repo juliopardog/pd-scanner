@@ -106,10 +106,10 @@ def _state(v) -> str | None:
     return v.upper()
 
 
-def _set_aside(v) -> str | None:
+def _set_aside(v, description=None) -> str | None:
     """'["SBA"]' -> 'SBA'; blank, NONE and '[""]' -> None (no set-aside)."""
     from .scoring import normalize_set_aside
-    return normalize_set_aside(_clean(v))
+    return normalize_set_aside(_clean(v), _clean(description))
 
 
 def content_hash(row: dict) -> str:
@@ -131,7 +131,7 @@ def normalize_csv_row(r: dict) -> dict:
         "posted_at": parse_dt(r.get("PostedDate")),
         "type": _clean(r.get("Type")),
         "base_type": _clean(r.get("BaseType")) or _clean(r.get("Type")),
-        "set_aside_code": _set_aside(r.get("SetASideCode")),
+        "set_aside_code": _set_aside(r.get("SetASideCode"), r.get("SetASide")),
         "set_aside": _clean(r.get("SetASide")),
         "response_deadline": parse_dt(r.get("ResponseDeadLine")),
         "naics": _clean(r.get("NaicsCode")),
@@ -190,7 +190,8 @@ def normalize_api_row(r: dict) -> dict:
         "posted_at": parse_dt(r.get("postedDate")),
         "type": _clean(r.get("type")),
         "base_type": _clean(r.get("baseType")) or _clean(r.get("type")),
-        "set_aside_code": _set_aside(r.get("typeOfSetAside") or r.get("setAsideCode")),
+        "set_aside_code": _set_aside(_clean(r.get("typeOfSetAside")) or r.get("setAsideCode"),
+                                     r.get("typeOfSetAsideDescription") or r.get("setAside")),
         "set_aside": _clean(r.get("typeOfSetAsideDescription") or r.get("setAside")),
         "response_deadline": parse_dt(r.get("responseDeadLine") or r.get("reponseDeadLine")),
         "naics": _clean(r.get("naicsCode")),
@@ -279,8 +280,12 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
     notice_types = notice_types or set()
     from .merge import merge_duplicate_solicitations, remember_alias
 
+    from .scoring import set_aside_family
+
     rows = (_fit(r) for r in rows)
-    stats = {"seen": 0, "kept": 0, "new": 0, "updated": 0, "unchanged": 0, "linked": 0}
+    counts = {}
+    stats = {"seen": 0, "kept": 0, "new": 0, "updated": 0, "unchanged": 0, "linked": 0,
+             "set_aside_counts": counts}
     with engine.begin() as conn:
         stored = {r.notice_id: dict(r._mapping) for r in conn.execute(select(opportunities))}
         from .leads import is_lead_source
@@ -306,6 +311,8 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
 
         for row in rows:
             stats["seen"] += 1
+            family = set_aside_family(row.get("set_aside_code"))
+            counts[family] = counts.get(family, 0) + 1
             if not row.get("notice_id"):
                 continue
             key = key_for_row(row)
@@ -554,6 +561,7 @@ def ingest_api(days: int = 0, retry_key: bool = False) -> dict:
     types = ingest_notice_types(profiles)
     started = utcnow()
     today = _posted_from(0)
+    # Never query typeOfSetAside, even NONE misses null and blank notices.
     params_base = {
         "api_key": settings.sam_api_key,
         "postedFrom": _posted_from(days),
@@ -596,6 +604,7 @@ def ingest_api(days: int = 0, retry_key: bool = False) -> dict:
                 break
             time.sleep(1)
     stats = upsert(rows, allowed, types) if rows else {"seen": 0, "kept": 0, "new": 0, "updated": 0}
+    stats.setdefault("set_aside_counts", {})
     stats["requests"] = counter.calls.get("search", 0)
     stats["calls"] = counter.stats()
     stats["outcome"] = outcome
