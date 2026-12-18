@@ -297,7 +297,7 @@ def _write_score(conn, notice_id: str, fields: dict, now: datetime, profiles: di
             "flags": scored.get("flags") or [],
             "location_confidence": scored.get("location_confidence"),
             "location_note": (scored.get("location_note") or "")[:128] or None,
-            "rejected_by": scored["rejected_by"], "notice_version": 1,
+            "rejected_by": scored["rejected_by"], "notice_version": fields.get("version") or 1,
             "profile_hash": profile_hash(profile), "scored_at": now,
         }
         prev_score = existing.score if existing is not None else None
@@ -311,7 +311,7 @@ def _write_score(conn, notice_id: str, fields: dict, now: datetime, profiles: di
                    or round(prev_score, 1) != round(row["score"], 1))
         if changed and (existing is not None or row["bucket"] != "not_useful"):
             conn.execute(insert(score_history).values(
-                notice_id=notice_id, profile_id=pid, notice_version=1, score=row["score"],
+                notice_id=notice_id, profile_id=pid, notice_version=row["notice_version"], score=row["score"],
                 bucket=row["bucket"], prev_score=prev_score, prev_bucket=prev_bucket,
                 rejected_by=row["rejected_by"], scored_at=now))
         wrote += 1

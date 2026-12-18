@@ -14,6 +14,7 @@ from .identity import agency_key, solicitation_number_key
 from .portal_email import parse_email
 from .scoring import score_notice, store_score
 from .untrusted import label
+from .sled import PORTALS
 
 
 def _digest(*values):
@@ -28,6 +29,8 @@ def _match(conn, candidate, keys, sol, link, agency, portal):
         department = agency_key(row.department)
         if agency and department and agency != department:
             return False
+        if row.source in PORTALS:
+            return portal in (row.source, PORTALS[row.source])
         return (not row.ingest_portal or row.ingest_portal in (portal, "gpr")
                 or row.source in ("gpr", "sam", "manual", "api", "bulk_csv"))
 

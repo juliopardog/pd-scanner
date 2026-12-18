@@ -19,6 +19,8 @@ PORTALS = (
     ("alabama_buys", "Alabama Buys", "AL", r"alabama ?buys|purchasing\.alabama\.gov", "RFX"),
     ("atlanta_oracle", "City of Atlanta Oracle", "GA", r"city of atlanta|atlantaga\.gov|oraclecloud|isupplier|oracle fusion|atlanta oracle", "negotiation"),
     ("ionwave", "IonWave", None, r"ionwave", "bid invitation"),
+    ("pa_emarketplace", "PA eMarketplace", "PA", r"emarketplace\.state\.pa\.us|pa emarketplace", "solicitation"),
+    ("va_eva", "Virginia eVA", "VA", r"cgieva\.com|eva\.virginia\.gov|virginia eva", "solicitation"),
     ("nc_evp", "NC eVP", "NC", r"evp\.nc\.gov|ips\.state\.nc\.us|nc evp|electronic vendor portal", "bid"),
     ("tn_edison", "Tennessee Edison", "TN", r"tn\.gov|edison|tennessee supplier portal", "event"),
     ("fl_mfmp", "Florida MFMP", "FL", r"myfloridamarketplace|mfmp|dms\.myflorida\.com|florida vip", "advertisement"),

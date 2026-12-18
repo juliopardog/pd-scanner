@@ -17,12 +17,13 @@ from sqlalchemy import insert, select, update
 from .config import load_profiles
 from .db import engine, gpr_events, opportunities, scores, utcnow
 from .scoring import profile_hash
+from .sled import PORTALS
 
 # pardo = imported from pardo.db. fedconnect, dibbs and portal are leads a bot
 # pushed from somewhere other than SAM.gov (POST /opportunities/ingest).
 # bulk_csv, api, and an unenriched "sam" row are SAM: a later scan may adopt
 # them. A blank source is an older SAM row from before the column existed.
-LEAD_SOURCES = ("gpr", "manual", "pardo", "fedconnect", "dibbs", "portal", "portal_email")
+LEAD_SOURCES = ("gpr", "manual", "pardo", "fedconnect", "dibbs", "portal", "portal_email", *PORTALS)
 
 
 def is_lead_source(source: Optional[str]) -> bool:
