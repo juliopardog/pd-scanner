@@ -1295,6 +1295,60 @@
       ],
       "deny_words": [],
       "note": "Bogen Communications is not on the TD SYNNEX March 2026 line card. Bogen paging and intercom equipment needs another distributor or a Bogen dealer quote."
+    },
+    {
+      "key": "apc",
+      "name": "APC",
+      "aliases": ["APC by Schneider", "APC Smart-UPS"],
+      "context_aliases": ["APC"],
+      "context_words": ["ups", "pdu", "pdus", "smart-ups", "smart ups", "rack", "surge", "power"],
+      "deny_words": [],
+      "note": "Standalone APC is not on the TD SYNNEX March 2026 line card. Schneider Electric is on it (TD SYNNEX Direct). APC UPS and PDUs need another distributor or an APC quote."
+    },
+    {
+      "key": "poly",
+      "name": "Poly",
+      "aliases": ["Polycom"],
+      "context_aliases": ["Poly"],
+      "context_words": ["headset", "headsets", "studio", "video bar", "phone", "phones", "conferencing"],
+      "deny_words": ["polyurethane", "polymer", "polyester", "polypropylene"],
+      "note": "Poly (formerly Polycom) is not listed standalone on the TD SYNNEX March 2026 line card. It now sits under HP Inc and is not its own line-card brand."
+    },
+    {
+      "key": "aruba",
+      "name": "Aruba",
+      "aliases": ["Aruba Networks"],
+      "context_aliases": ["Aruba"],
+      "context_words": ["access point", "access points", "wireless", "wifi", "switch", "switches", "controller"],
+      "deny_words": ["beach", "island", "vacation"],
+      "note": "Aruba is not listed separately from HPE on the TD SYNNEX March 2026 line card. Standalone Aruba is not a TD SYNNEX Direct or Shared brand. HPE itself is Shared."
+    },
+    {
+      "key": "ubiquiti",
+      "name": "Ubiquiti",
+      "aliases": ["Ubiquiti", "Ubiquiti Networks"],
+      "context_aliases": ["UniFi"],
+      "context_words": ["access point", "access points", "switch", "switches", "wifi", "wireless", "camera", "dream machine"],
+      "deny_words": [],
+      "note": "Ubiquiti is not on the TD SYNNEX March 2026 line card."
+    },
+    {
+      "key": "verkada",
+      "name": "Verkada",
+      "aliases": ["Verkada"],
+      "context_aliases": [],
+      "context_words": ["camera", "cameras", "security"],
+      "deny_words": [],
+      "note": "Verkada is not on the TD SYNNEX March 2026 line card."
+    },
+    {
+      "key": "jabra",
+      "name": "Jabra",
+      "aliases": ["Jabra"],
+      "context_aliases": [],
+      "context_words": ["headset", "headsets", "speakerphone", "speakerphones"],
+      "deny_words": [],
+      "note": "Jabra is not on the TD SYNNEX March 2026 line card."
     }
   ]
 }

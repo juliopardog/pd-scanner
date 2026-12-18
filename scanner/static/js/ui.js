@@ -206,16 +206,31 @@ export function creditFitBadge(fit, { showUnknown = false } = {}) {
   return html`<span class="badge ${cls} lc-fit-chip" title="${tip}">${fit.label || "Credit Fit"}</span>`;
 }
 
+function vendorTier(v) {
+  if (v && (v.tier === "direct" || v.tier === "shared")) return v.tier;
+  if (v && v.channel === "td_synnex") return "direct";
+  if (v && (v.channel === "shared" || v.channel === "dlt")) return "shared";
+  return "";
+}
+
+function tierChip(list, cls, label) {
+  if (!list.length) return "";
+  const names = list.slice(0, 3).map((v) => v.display || v.name);
+  const more = list.length > 3 ? ` +${list.length - 3}` : "";
+  const tip = label + ": " + list.map((v) => `${v.display || v.name} (${v.channel_label || v.channel})`).join(", ");
+  return html`<span class="badge ${cls}" title="${tip}">${label}: ${names.join(", ")}${more}</span>`;
+}
+
 export function linecardBadges(lc, { showUnknown = false } = {}) {
   if (!lc) return "";
   const out = [];
   const vendors = lc.vendors || [];
-  if (vendors.length) {
-    const names = vendors.slice(0, 2).map((v) => v.display || v.name);
-    const more = vendors.length > 2 ? ` +${vendors.length - 2}` : "";
-    const tip = "TD SYNNEX March 2026 line card: " + vendors.map((v) => `${v.display || v.name} (${v.channel_label || v.channel})`).join(", ");
-    out.push(html`<span class="badge okb lc-chip" title="${tip}">TD SYNNEX: ${names.join(", ")}${more}</span>`);
-  }
+  const direct = lc.matched_direct || vendors.filter((v) => vendorTier(v) === "direct");
+  const shared = lc.matched_shared || vendors.filter((v) => vendorTier(v) === "shared");
+  const directChip = tierChip(direct, "okb lc-direct", "TD SYNNEX Direct");
+  const sharedChip = tierChip(shared, "lc-shared", "TD SYNNEX Shared (DLT)");
+  if (directChip) out.push(directChip);
+  if (sharedChip) out.push(sharedChip);
   const gaps = lc.gaps || [];
   if (gaps.length) {
     const names = gaps.slice(0, 2).map((g) => g.name || g.key);
@@ -226,6 +241,17 @@ export function linecardBadges(lc, { showUnknown = false } = {}) {
   const fitChip = creditFitBadge(lc.credit_fit, { showUnknown });
   if (fitChip) out.push(fitChip);
   return out.length ? html`${out.map((c) => html`${c} `)}` : "";
+}
+
+const NMR_TIP = "13 CFR 121.406(d): Total Small Business set-asides under the $350,000 SAT are exempt from the Nonmanufacturer Rule.";
+
+export function nmrBadge(o) {
+  if (!o || !o.nmr_exempt_sweet_spot) return "";
+  return html`<span class="badge okb nmr-chip" title="${o.nmr_exempt_reason || NMR_TIP}">SBA NMR-Exempt</span>`;
+}
+
+export function trapBadges(traps) {
+  return (traps || []).map((t) => html`<span class="badge warnb trap-chip" title="${t.evidence || t.label}">${t.label}</span>`);
 }
 
 /** Georgia Procurement Registry bids sit on the same board as SAM.gov notices. */

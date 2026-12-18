@@ -840,6 +840,18 @@ def list_opportunities(
     linecard_match: Optional[bool] = Query(default=None, description="only notices matching (or not matching) the TD SYNNEX line card"),
     has_gap: Optional[bool] = Query(default=None, description="only notices flagging a known non-line-card OEM gap (e.g. Zebra, Bogen)"),
     credit_fit: Optional[Literal["fits", "borderline", "over", "unknown"]] = Query(default=None, description="$25K TD SYNNEX credit fit status"),
+    line_card_tier: Optional[Literal["direct", "shared", "none"]] = Query(
+        default=None,
+        description="TD SYNNEX March 2026 tier: direct, shared (Shared/DLT), or none"),
+    nmr_sweet_spot: bool = Query(
+        default=False,
+        description="1: only Total Small Business hardware under the $350,000 SAT (13 CFR 121.406(d))"),
+    has_traps: bool = Query(
+        default=False,
+        description="1: only notices with an E-Rate, passed mandatory pre-bid, or bond trap. Off by default."),
+    exclude_traps: bool = Query(
+        default=False,
+        description="1: hide notices that have a trap. Off by default, so nothing is hidden unless asked."),
     limit: int = Query(default=50, le=500),
     offset: int = 0,
     sam_cancelled: Optional[bool] = Query(
@@ -930,7 +942,7 @@ def list_opportunities(
         "jev": [jev_assessments.c.fit.is_(None), jev_assessments.c.fit.desc(), scores.c.score.desc()],
     }[sort]
     from . import linecard
-    if linecard_match is not None or has_gap is not None or credit_fit is not None:
+    if linecard_match is not None or has_gap is not None or credit_fit is not None or line_card_tier is not None:
         with engine.connect() as conn:
             cand_ids = list(conn.execute(select(scores.c.notice_id).select_from(joined).where(and_(*conds))).scalars())
         linecard.ensure_tagged(cand_ids)
@@ -941,6 +953,24 @@ def list_opportunities(
             conds.append(notice_linecard_tags.c.has_gap.is_(has_gap))
         if credit_fit is not None:
             conds.append(notice_linecard_tags.c.credit_fit_status == credit_fit)
+        if line_card_tier is not None:
+            conds.append(notice_linecard_tags.c.line_card_tier == line_card_tier)
+    if nmr_sweet_spot or has_traps or exclude_traps:
+        with engine.connect() as conn:
+            cand_ids = list(conn.execute(select(scores.c.notice_id).select_from(joined).where(and_(*conds))).scalars())
+        keep = set(cand_ids)
+        if nmr_sweet_spot:
+            from . import nmr
+            keep &= set(nmr.sweet_spot_ids(cand_ids))
+        if has_traps or exclude_traps:
+            from . import traps
+            flagged = set(traps.flagged_ids(cand_ids))
+            if has_traps:
+                keep &= flagged
+            if exclude_traps:
+                keep -= flagged
+        # An empty IN () is not valid SQL on every engine. A sentinel matches nothing.
+        conds.append(opportunities.c.notice_id.in_(sorted(keep) or ["__no_such_notice__"]))
     with engine.connect() as conn:
         total = conn.execute(select(func.count()).select_from(joined).where(and_(*conds))).scalar()
         rows = conn.execute(select(*cols).select_from(joined).where(and_(*conds))
@@ -958,12 +988,15 @@ def list_opportunities(
     lc_map = linecard.for_notices([it["notice_id"] for it in items])
     for it in items:
         it["linecard"] = lc_map.get(it["notice_id"])
+    from . import nmr, traps
+    nmr.attach(items)
+    traps.attach(items)
     from .untrusted import label
     return label({"profile": pid, "total": total, "limit": limit, "offset": offset,
                   "items": _fit_stale(items)},
                  ("items[].title", "items[].description", "items[].solicitation_number", "items[].department",
                   "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
-                  "items[].jev_line", "items[].comps"))
+                  "items[].jev_line", "items[].comps", "items[].traps[].evidence"))
 
 
 def _safe_comps(build):
@@ -1003,7 +1036,9 @@ def command_center(profile: Optional[str] = None,
         who=who.name, profile=pid, bucket=ALL_BUCKETS, track=None, lane=None, pursuit=None, state=None,
         min_score=0, q=None, updated_since=None, open_only=True, include_description=False, set_aside=None,
         due_within_days=None, sort="deadline", labels=["bid"], exclude_labels=None, also_labels=None,
-        rejected=False, mine=True, unanswered=False, linecard_match=None, has_gap=None, credit_fit=None, limit=bids_limit, offset=0, sam_cancelled=None)
+        rejected=False, mine=True, unanswered=False, linecard_match=None, has_gap=None, credit_fit=None,
+        line_card_tier=None, nmr_sweet_spot=False, has_traps=False, exclude_traps=False,
+        limit=bids_limit, offset=0, sam_cancelled=None)
     return {
         "profile": pid,
         "generated_at": utcnow().isoformat(),
@@ -1075,6 +1110,7 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "value": _value_item(notice_id),
             "linecard": _linecard_item(notice_id),
             "deadlines": _deadlines_item(notice_id),
+            **_nmr_and_traps(notice_id),
             **_outreach_items(notice_id)}, OPPORTUNITY_UNTRUSTED_FIELDS)
 
 
@@ -1084,7 +1120,7 @@ OPPORTUNITY_UNTRUSTED_FIELDS = (
     "opportunity.subtier", "opportunity.office", "opportunity.contact_name", "opportunity.contact_email",
     "opportunity.contact_phone", "opportunity.award_amount", "annotations", "versions", "documents",
     "document_check", "jev", "summary", "awards", "award_intel", "comps", "watch", "gate", "value", "deadlines", "outreach",
-    "outreach_summary")
+    "outreach_summary", "traps[].evidence")
 
 
 def _outreach_items(notice_id: str) -> dict:
@@ -1115,6 +1151,15 @@ def _value_item(notice_id: str) -> Optional[dict]:
         return value.current(notice_id)
     except Exception:
         return None
+
+
+def _nmr_and_traps(notice_id: str) -> dict:
+    """NMR sweet spot and trap badges for one notice. Reads only; the lead is not written."""
+    from . import nmr, traps
+    row = nmr.for_notice(notice_id)
+    return {"nmr_exempt_sweet_spot": row["nmr_exempt_sweet_spot"],
+            "nmr_exempt_reason": row["nmr_exempt_reason"],
+            "traps": traps.for_notice(notice_id)}
 
 
 def _linecard_item(notice_id: str) -> Optional[dict]:
@@ -1838,12 +1883,16 @@ def stats(profile: Optional[str] = None, who: str = Depends(caller)) -> dict:
         def group(col):
             return {str(k): v for k, v in conn.execute(
                 select(col, func.count()).where(scores.c.profile_id == pid).group_by(col)).all()}
-        return {"profile": pid, "by_bucket": group(scores.c.bucket), "by_track": group(scores.c.track),
+        base = {"profile": pid, "by_bucket": group(scores.c.bucket), "by_track": group(scores.c.track),
                 "by_lane": group(scores.c.lane), "by_pursuit": group(scores.c.pursuit),
                 "by_state": group(scores.c.resolved_state), "rejected_by": group(scores.c.rejected_by),
                 "feedback": {str(k): v for k, v in conn.execute(
                     select(feedback.c.label, func.count()).where(feedback.c.profile_id == pid)
                     .group_by(feedback.c.label)).all()}}
+    from . import linecard, nmr
+    base["nmr_exempt_sweet_spot"] = nmr.count_for_profile(pid)
+    base["linecard"] = linecard.stats()
+    return base
 
 
 @app.get("/tuning/{profile_id}")
