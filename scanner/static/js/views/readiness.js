@@ -22,7 +22,9 @@ const CHECKS = [
 const URGENCY_CLASS = { expired: "urgent", "critical_<24h": "urgent", "urgent_<72h": "urgent", "upcoming_<7d": "soon", later: "later", no_deadline: "later" };
 const BADGE_CLASS = { critical: "fail", warning: "warnb", info: "muted" };
 const ACTION_TEXT = { archive: "Archived from Readiness", restore: "Restored to Readiness", checklist: "Checklist changed" };
-const STATUS_TEXT = { bid: "Bid", research: "Research", interested: "Interested", no_bid: "No-bid", not_interested: "Not interested", cancelled: "Cancelled", lost: "Lost", won: "Won" };
+const STATUS_TEXT = { bid: "Bid", research: "Research", interested: "Interested", no_bid: "No-bid", not_interested: "Not interested", cancelled: "Cancelled", lost: "Lost", won: "Won", not_useful: "Not useful" };
+// While the page stays open the countdowns, buckets and badges are refreshed in the background.
+const REFRESH_MS = 60_000;
 const ARCHIVE_HELP = "Clears this bid from the Readiness queue only. The lead is not deleted, its status does not change, and it stays in Opportunities. You can restore it here at any time.";
 
 let view = "active";
@@ -147,10 +149,49 @@ export async function render(el, { params, isCurrent }) {
   </div><div id="rd-body">${skeleton(3)}</div>`);
   const body = el.querySelector("#rd-body");
   let data = null;
+  let inflight = null;     // the one fetch in progress; refreshes never overlap
+  let busy = 0;            // archive / restore / checklist saves in progress
+  let timer = null;
 
-  async function load() {
-    try { data = await get("/api/opportunities/readiness"); } catch (err) { if (isCurrent()) mount(body, errorBox(err)); return; }
-    if (isCurrent()) paint();
+  // The router reuses `el` for the next page, so "still mounted" means this route is current
+  // and our own #rd-body is still in the document.
+  const mounted = () => isCurrent() && body.isConnected;
+
+  function load({ background = false } = {}) {
+    if (inflight) return inflight;
+    inflight = (async () => {
+      try {
+        const fresh = await get("/api/opportunities/readiness");
+        if (!mounted()) return;
+        // A background refresh never repaints over a save in progress or a pending checkbox.
+        if (background && (busy || body.querySelector("input[data-check]:disabled, button:disabled"))) return;
+        data = fresh;
+        paint();
+      } catch (err) {
+        if (!mounted()) return;
+        // In the background keep showing the last good list; only a first load shows the error.
+        if (!background || !data) mount(body, errorBox(err));
+      } finally {
+        inflight = null;
+      }
+    })();
+    return inflight;
+  }
+
+  function teardown() {
+    if (timer) clearInterval(timer);
+    timer = null;
+    document.removeEventListener("visibilitychange", onVisible);
+  }
+
+  function refresh() {
+    if (!mounted()) { teardown(); return; }
+    if (!document.hidden) load({ background: true });
+  }
+
+  function onVisible() {
+    if (!mounted()) { teardown(); return; }
+    if (!document.hidden) refresh();
   }
 
   function paint() {
@@ -172,14 +213,17 @@ export async function render(el, { params, isCurrent }) {
   }
 
   async function act(fn, okMsg) {
+    busy += 1;
     try {
       const out = await fn();
       toast(out && out.message ? out.message : okMsg);
-      await load();
     } catch (err) {
       toast(err.message || String(err), { error: true });
-      await load();
+    } finally {
+      busy -= 1;
     }
+    if (inflight) await inflight;     // let a background fetch that started earlier finish first
+    await load();
   }
 
   body.addEventListener("click", (e) => {
@@ -212,5 +256,7 @@ export async function render(el, { params, isCurrent }) {
     act(() => patch(`/api/opportunities/${encodeURIComponent(t.dataset.id)}/readiness`, { [t.dataset.check]: t.checked }), "Checklist saved.");
   });
 
+  timer = setInterval(refresh, REFRESH_MS);
+  document.addEventListener("visibilitychange", onVisible);
   await load();
 }

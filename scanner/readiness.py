@@ -22,10 +22,12 @@ from typing import Any, Iterable, Optional
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, insert, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .db import (
-    as_utc, distributor_quotes, engine, feedback, opportunities, opportunity_hygiene_audit,
-    opportunity_readiness, submitted_bids, utcnow,
+    as_utc, distributor_quotes, engine, feedback, notice_deadlines, notice_watch, opportunities,
+    opportunity_hygiene_audit, opportunity_readiness, submitted_bids, utcnow,
 )
 from .untrusted import label as label_untrusted
 
@@ -36,7 +38,7 @@ ET = ZoneInfo("America/New_York")
 # speak in workflow words (scanner/pardo_import.py STATUS_MAP); they mean the same
 # statuses. Matching is case-insensitive: BID_APPROVED, Bid and bid are all "bid".
 ACTIVE_STATUSES = ("bid", "research", "interested")
-CLOSED_STATUSES = ("no_bid", "not_interested", "cancelled", "lost")
+CLOSED_STATUSES = ("no_bid", "not_interested", "not_useful", "cancelled", "lost")
 WORKFLOW_ALIASES = {
     "bid_approved": "bid", "preparing": "bid", "ready_to_submit": "bid", "submitted": "bid",
     "review": "research", "in_review": "research", "review_with_julio": "research",
@@ -202,6 +204,40 @@ def _rows_by_id(conn, table, notice_ids: list[str]) -> dict[str, Any]:
     return {r.notice_id: r for r in conn.execute(select(table).where(table.c.notice_id.in_(notice_ids)))}
 
 
+def _effective_due(conn, opps: dict[str, Any]) -> dict[str, tuple[Optional[datetime], str]]:
+    """notice_id -> (effective DUE deadline, source), with the same precedence as scanner/deadlines.py.
+
+    1. Julio's hand-entered due date (`notice_watch.manual_deadline`). deadlines.sync_notice and
+       set_manual treat it as the manual DUE, and the watcher uses it ahead of SAM's date.
+    2. An active manual DUE row in `notice_deadlines` (slot ""), for a notice with no watch row.
+       With a watch row present, manual_deadline is authoritative: an empty one means the
+       manual DUE was cleared and sync_notice is about to supersede that row.
+    3. The posted response deadline (`opportunities.response_deadline`).
+    """
+    ids = list(opps)
+    if not ids:
+        return {}
+    watch = {r.notice_id: r.manual_deadline for r in conn.execute(
+        select(notice_watch.c.notice_id, notice_watch.c.manual_deadline)
+        .where(notice_watch.c.notice_id.in_(ids)))}
+    rows = {r.notice_id: r.at for r in conn.execute(
+        select(notice_deadlines.c.notice_id, notice_deadlines.c.at).where(
+            notice_deadlines.c.notice_id.in_(ids), notice_deadlines.c.kind == "DUE",
+            func.coalesce(notice_deadlines.c.slot, "") == "", notice_deadlines.c.active.is_(True),
+            notice_deadlines.c.source == "manual"))}
+    out: dict[str, tuple[Optional[datetime], str]] = {}
+    for nid, opp in opps.items():
+        posted = as_utc(opp.response_deadline)
+        posted_src = "gpr" if (getattr(opp, "source", None) or "") == "gpr" else "sam"
+        if watch.get(nid) is not None:
+            out[nid] = (as_utc(watch[nid]), "manual")
+        elif nid not in watch and rows.get(nid) is not None:
+            out[nid] = (as_utc(rows[nid]), "manual")
+        else:
+            out[nid] = (posted, posted_src if posted is not None else "none")
+    return out
+
+
 def _iso(v: Optional[datetime]) -> Optional[str]:
     return as_utc(v).isoformat() if v else None
 
@@ -279,10 +315,12 @@ def _badges(status: Optional[str], hours: Optional[float], submitted: bool, sam_
     return out
 
 
-def _item(opp, fb, state, quote_statuses: list[str], submitted: bool, ever_active: bool, now: datetime) -> dict:
+def _item(opp, fb, state, quote_statuses: list[str], submitted: bool, ever_active: bool, now: datetime,
+          due: Optional[tuple[Optional[datetime], str]] = None) -> dict:
     raw = fb.label if fb is not None else None
     status = normalize_status(raw)
-    deadline = as_utc(opp.response_deadline)
+    posted = as_utc(opp.response_deadline)
+    deadline, deadline_source = due if due is not None else (posted, "sam" if posted is not None else "none")
     exact = _exact_hours(deadline, now)
     archived = bool(state is not None and state.hygiene_archived)
     badges = _badges(status, exact, submitted, opp.sam_cancelled_at is not None, len(quote_statuses), ever_active)
@@ -299,7 +337,11 @@ def _item(opp, fb, state, quote_statuses: list[str], submitted: bool, ever_activ
         "is_active_status": status in ACTIVE_STATUSES,
         "status_by": fb.author if fb is not None else None,
         "status_at": _iso(fb.created_at) if fb is not None else None,
+        # The effective DUE date (your hand-entered due date wins over the posted one).
         "response_deadline": _iso(deadline),
+        "deadline_source": deadline_source,
+        "is_manual_deadline": deadline_source == "manual",
+        "posted_response_deadline": _iso(posted),
         "deadline_et": format_et(deadline),
         "hours_to_deadline": hours_to_deadline(deadline, now),
         "countdown_label": countdown_label(deadline, now),
@@ -335,7 +377,9 @@ def _build(conn, notice_ids: list[str], labels: dict, pid: str, now: datetime) -
     ever = set(conn.execute(select(feedback.c.notice_id).distinct().where(
         feedback.c.profile_id == pid, feedback.c.notice_id.in_(notice_ids), feedback.c.undone_at.is_(None),
         func.lower(feedback.c.label).in_(_match_words(ACTIVE_STATUSES)))).scalars())
-    return [_item(opps[n], labels.get(n), states.get(n), quotes.get(n, []), n in subm, n in ever, now)
+    dues = _effective_due(conn, opps)
+    return [_item(opps[n], labels.get(n), states.get(n), quotes.get(n, []), n in subm, n in ever, now,
+                  due=dues.get(n))
             for n in notice_ids if n in opps]
 
 
@@ -447,11 +491,33 @@ def _require(conn, notice_id: str) -> None:
         raise ReadinessError(404, "notice not found")
 
 
+def _insert_state_if_missing(conn, notice_id: str, now: datetime, actor: str) -> None:
+    """Create the notice's readiness row unless it exists. Two first-time requests racing each
+    other (a checklist PATCH and an archive, say) both succeed: the loser's insert is a no-op
+    (ON CONFLICT DO NOTHING on Postgres and SQLite), never a primary-key error."""
+    values = dict(notice_id=notice_id, hygiene_archived=False, updated_by=actor, created_at=now, updated_at=now)
+    dialect = conn.dialect.name
+    if dialect == "postgresql":
+        stmt = pg_insert(opportunity_readiness).values(**values).on_conflict_do_nothing(
+            index_elements=["notice_id"])
+    elif dialect == "sqlite":
+        stmt = sqlite_insert(opportunity_readiness).values(**values).on_conflict_do_nothing(
+            index_elements=["notice_id"])
+    else:                                    # other engines: a savepoint absorbs the duplicate
+        from sqlalchemy.exc import IntegrityError
+        try:
+            with conn.begin_nested():
+                conn.execute(insert(opportunity_readiness).values(**values))
+        except IntegrityError:
+            pass
+        return
+    conn.execute(stmt)
+
+
 def _state_row(conn, notice_id: str, now: datetime, actor: str):
     row = conn.execute(select(opportunity_readiness).where(opportunity_readiness.c.notice_id == notice_id)).first()
     if row is None:
-        conn.execute(insert(opportunity_readiness).values(notice_id=notice_id, hygiene_archived=False,
-                                                          updated_by=actor, created_at=now, updated_at=now))
+        _insert_state_if_missing(conn, notice_id, now, actor)
         row = conn.execute(select(opportunity_readiness)
                            .where(opportunity_readiness.c.notice_id == notice_id)).one()
     return row
