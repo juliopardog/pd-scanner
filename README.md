@@ -480,6 +480,7 @@ the public URL.
 | Endpoint | Purpose |
 |---|---|
 | `GET /opportunities?bucket=interested&bucket=maybe&updated_since=…&include_description=true` | What to look at (paginated, newest score first) |
+| `POST /opportunities/ingest` | Bot push of a SAM notice id / solicitation number, or a FedConnect, Georgia GPR, or DIBBS lead. Bearer token. Scored with the normal rules and tagged when the text names a TD SYNNEX line-card brand. `201` when new; `200` with `duplicate: true` and the canonical `notice_id` when the notice id or solicitation number (dashes and case ignored) is already stored. The existing lead, its score, and any bid / no-bid are left as they are. `lookup: false` skips SAM.gov. See docs/bots.md |
 | `GET /opportunities/{id}` | Full notice, score reasons, all feedback and annotations, plus `documents` (attachment list: name, type, status, `url`) and `document_check` (null = not read yet) |
 | `GET /jev` | Jev test results: notices the rules rejected but Jev rates 60+ (`rescues`), matches Jev rates under 40 (`doubts`), fit vs your labels, cost |
 | `GET /opportunities/{id}/documents?max_chars=100000` | The attachments' extracted text (statement of work etc.), newest files first |

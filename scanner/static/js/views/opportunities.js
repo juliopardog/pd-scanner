@@ -1,6 +1,6 @@
 import { get } from "../api.js";
 import {
-  agency, bucketBadge, captureBadge, due, empty, errorBox, html, LABELS, labelBadge, laneBadge, LANES, mount, num,
+  agency, bucketBadge, captureBadge, due, empty, errorBox, html, LABELS, labelBadge, laneBadge, lineCardBadges, originBadge, LANES, mount, num,
   place, REJECT, scoreRing, setAsideBadge, skeleton, trackName,
 } from "../ui.js";
 
@@ -73,6 +73,7 @@ function row(o) {
   <a class="orow" href="#/opp/${encodeURIComponent(o.notice_id)}">
     <div class="c-score">${scoreRing(o.score, { size: "sm", bucket: o.bucket })}</div>
     <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)} ${o.rejection_reason ? labelBadge(o.rejection_reason) : ""}</div>
+      ${(o.manual_ingest || (o.line_card_tags || []).length) ? html`<div class="s tags">${originBadge(o)} ${lineCardBadges(o.line_card_tags)}</div>` : ""}
       ${o.rejection_note ? html`<div class="s">${o.rejection_note}</div>` : ""}
       ${o.bucket === "not_useful" ? html`<div class="reject">rejected: ${REJECT[o.rejected_by] || o.rejected_by || "score below 35"}</div>` : ""}</div>
     <div class="c-meta">

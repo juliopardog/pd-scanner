@@ -280,7 +280,9 @@ SUMMARY_COLS = [
     scores.c.location_basis, scores.c.reasons, scores.c.rejected_by,
     scores.c.lane, scores.c.pursuit, scores.c.flags, scores.c.location_confidence, scores.c.location_note,
 ]
-EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportunities.c.set_aside]
+EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportunities.c.set_aside,
+               opportunities.c.line_card_tags, opportunities.c.ingest_origin, opportunities.c.ingest_portal,
+               opportunities.c.manual_ingest, opportunities.c.ingested_by]
 
 
 def _latest_label(pid: str, authors: Optional[set[str]] = None):
@@ -1347,6 +1349,83 @@ def get_documents(notice_id: str, include_text: bool = True,
         for d in out["documents"]:
             d["text"] = fence(d.get("text") or "")
     return label(out, ("documents[].name", "documents[].text", "check"))
+
+
+class IngestIn(BaseModel):
+    """One lead a bot discovered. Send a notice id, a solicitation number, or both.
+
+    `source` is the portal: `sam` (or `sam.gov`), `fedconnect`, `gpr` (Georgia GPR / DOAS),
+    `dibbs`, or `other`. `agency` and `department` are the same thing. `lookup` asks
+    SAM.gov to fill blanks (default true for `sam`, false otherwise). Fields you send
+    are kept; SAM only fills what you left out. A lead already stored comes back with
+    `duplicate: true` and is not changed.
+    """
+    source: str = Field(min_length=1, max_length=64)
+    notice_id: Optional[str] = Field(default=None, max_length=64)
+    solicitation_number: Optional[str] = Field(default=None, max_length=128)
+    title: Optional[str] = Field(default=None, max_length=4000)
+    agency: Optional[str] = Field(default=None, max_length=255)
+    department: Optional[str] = Field(default=None, max_length=255)
+    subtier: Optional[str] = Field(default=None, max_length=255)
+    office: Optional[str] = Field(default=None, max_length=255)
+    description: Optional[str] = Field(default=None, max_length=20000)
+    deadline: Optional[datetime] = None
+    posted_at: Optional[datetime] = None
+    url: Optional[str] = Field(default=None, max_length=2000)
+    notice_type: Optional[str] = Field(default=None, max_length=64)
+    set_aside_code: Optional[str] = Field(default=None, max_length=16)
+    set_aside: Optional[str] = Field(default=None, max_length=128)
+    naics: Optional[str] = Field(default=None, max_length=8)
+    psc: Optional[str] = Field(default=None, max_length=8)
+    pop_city: Optional[str] = Field(default=None, max_length=128)
+    pop_state: Optional[str] = Field(default=None, max_length=8)
+    pop_zip: Optional[str] = Field(default=None, max_length=16)
+    pop_country: Optional[str] = Field(default=None, max_length=32)
+    portal: Optional[str] = Field(default=None, max_length=64,
+                                  description="Label to show, such as DOAS or FedConnect. Defaults from source.")
+    lookup: Optional[bool] = Field(
+        default=None,
+        description="Look the lead up on SAM.gov. Defaults to true for source sam, false for other portals.")
+
+
+@app.post("/opportunities/ingest")
+def ingest_opportunity(body: IngestIn, response: Response, who: str = Depends(caller)) -> dict:
+    """Store a lead from SAM.gov or another portal and score it.
+
+    Auth is the same bearer token (or dashboard session) as the rest of the API.
+    A missing or unknown token is 401.
+
+    New lead (`201`):
+
+        POST /opportunities/ingest
+        {"source": "sam", "solicitation_number": "1333MJ27Q0012", "title": "NOAA Video Wall"}
+
+        POST /opportunities/ingest
+        {"source": "fedconnect", "solicitation_number": "PANMCC27P0000060009",
+         "title": "Army Aruba wireless", "agency": "Dept of the Army",
+         "notice_type": "Solicitation", "naics": "423430", "pop_state": "GA",
+         "deadline": "2026-12-30T23:59:00Z", "lookup": false}
+
+    The response includes `notice_id`, `score` (the normal fit score), `line_card`
+    (TD SYNNEX brands named in the text), and `sam_lookup` (`enriched`, `skipped`,
+    `not_found`, or `unavailable`). Titles and solicitation numbers are agency text
+    (`untrusted_fields`).
+
+    Already stored (`200`), whether the match is the notice id or the solicitation
+    number with spaces and dashes ignored:
+
+        {"ok": true, "created": false, "duplicate": true, "matched_on": "solicitation_number",
+         "notice_id": "<canonical id>", "message": "Already in the scanner. Nothing was changed."}
+
+    The existing notice, its score, and any bid / no-bid are left as they are.
+    """
+    from .manual_ingest import IngestError, ingest_lead
+    try:
+        status, payload = ingest_lead(body.model_dump(), who)
+    except IngestError as e:
+        raise HTTPException(e.status, e.message) from None
+    response.status_code = status
+    return payload
 
 
 class ManualLead(BaseModel):

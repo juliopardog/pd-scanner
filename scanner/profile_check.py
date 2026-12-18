@@ -21,9 +21,11 @@ TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
     "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts", "value_ladder",
-    "deadlines", "discovery", "award_intel",
+    "deadlines", "discovery", "award_intel", "line_card",
     "gpr",   # Georgia Procurement Registry source (scanner/gpr_fit.py validates it)
 }
+LINE_CARD_KEYS = {"distributor", "items"}
+LINE_CARD_ITEM_KEYS = {"name", "aliases"}
 # reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these
 GATE_CODES = {
     "SITE_VISIT_CONFLICT", "SITE_VISIT_MISSED", "SITE_VISIT_MULTIPLE_DATES", "SITE_VISIT_MANDATORY",
@@ -226,6 +228,8 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
         errors += _check_deadlines(profile["deadlines"])
     if profile.get("discovery") is not None:
         errors += _check_discovery(profile, profile["discovery"])
+    if profile.get("line_card") is not None:
+        errors += _check_line_card(profile["line_card"])
     if profile.get("value_ladder") is not None:
         errors += _check_value_ladder(profile, profile["value_ladder"])
     if profile.get("award_intel") is not None:
@@ -758,6 +762,37 @@ def _check_watch(w: Any) -> list[str]:
         v = w.get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < lo):
             errors.append(f"watch.{key} must be a whole number >= {lo}")
+    return errors
+
+
+def _check_line_card(card: Any) -> list[str]:
+    """TD SYNNEX (or another distributor) brands shown as badges. Not score points."""
+    if not isinstance(card, dict):
+        return ["'line_card' must be a mapping (distributor, items)"]
+    errors = [f"line_card: unknown key '{k}' (known: {', '.join(sorted(LINE_CARD_KEYS))})"
+              for k in card if k not in LINE_CARD_KEYS]
+    distributor = card.get("distributor")
+    if not isinstance(distributor, str) or not distributor.strip():
+        errors.append("line_card.distributor must be the distributor's name, e.g. TD SYNNEX")
+    items = card.get("items")
+    if not isinstance(items, list) or not items:
+        errors.append("line_card.items must be a list of {name, aliases}")
+        return errors
+    for i, item in enumerate(items):
+        where = f"line_card.items[{i}]"
+        if not isinstance(item, dict):
+            errors.append(f"{where} must be a mapping with a name")
+            continue
+        extra = [k for k in item if k not in LINE_CARD_ITEM_KEYS]
+        if extra:
+            errors.append(f"{where}: unknown key '{extra[0]}' (known: name, aliases)")
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"{where}.name is required")
+        aliases = item.get("aliases")
+        if aliases is not None and (not isinstance(aliases, list) or not all(
+                isinstance(a, str) and a.strip() for a in aliases)):
+            errors.append(f"{where}.aliases must be a list of words to match (the name is always included)")
     return errors
 
 

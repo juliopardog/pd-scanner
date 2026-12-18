@@ -169,6 +169,21 @@ export const FLAGS = {
   OEM_AUTHORIZATION: "Brand-name resale needing OEM/manufacturer authorization: down-ranked, not hidden",
 };
 export const laneBadge = (l) => (l ? html`<span class="badge lane" title="Lane ${l}: ${LANES[l] || ""}">Lane ${l}</span>` : "");
+const ORIGIN_LABEL = { sam: "SAM.gov", fedconnect: "FedConnect", gpr: "Georgia GPR", dibbs: "DIBBS", other: "Other portal" };
+export function lineCardBadges(tags) {
+  return (Array.isArray(tags) ? tags : []).map((t) => {
+    const brand = t && typeof t === "object" ? t.brand : t;
+    const who = t && typeof t === "object" && t.distributor ? t.distributor : "TD SYNNEX";
+    return brand ? html`<span class="badge track" title="On the ${who} line card">${who}: ${brand}</span>` : "";
+  });
+}
+export function originBadge(o) {
+  if (!o || !o.manual_ingest) return "";
+  const label = o.ingest_portal || ORIGIN_LABEL[o.ingest_origin] || "";
+  if (!label) return "";
+  const by = o.ingested_by ? `Added by ${o.ingested_by}` : "Added by hand";
+  return html`<span class="badge muted" title="${by}">${label}</span>`;
+}
 export const captureBadge = (p) => (p === "capture" ? html`<span class="badge side research" title="Market research: sources sought, RFI, presolicitation, special notice, or a white-paper call. No award comes from this notice.">Market research</span>` : "");
 export const flagBadges = (flags) => (flags || []).map((f) => html`<span class="badge muted" title="${FLAGS[f] || f}">⚑ ${f.replace(/_/g, " ").toLowerCase()}</span> `);
 export const bucketBadge = (b) => html`<span class="badge bucket-${b}">${b === "not_useful" ? "not useful" : b}</span>`;

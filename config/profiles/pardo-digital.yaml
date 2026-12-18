@@ -481,6 +481,47 @@ discovery:
     tracks: [resell_supply, cloud_it]
     partners_on_file: []
 
+# Brands and products Pardo can quote through TD SYNNEX. A notice that names one
+# gets a badge on the board. These do not add or subtract fit points; scoring
+# still uses the track keywords above. Match is a whole word, any case.
+line_card:
+  distributor: TD SYNNEX
+  items:
+    - name: Aruba
+      aliases: [aruba, "aruba networks"]
+    - name: Cisco
+      aliases: [cisco]
+    - name: Dell
+      aliases: [dell]
+    - name: Lenovo
+      aliases: [lenovo]
+    - name: HPE
+      aliases: [hpe, "hewlett packard enterprise"]
+    - name: HP
+      aliases: [hp]
+    - name: Microsoft
+      aliases: [microsoft]
+    - name: Adobe
+      aliases: [adobe]
+    - name: VMware
+      aliases: [vmware]
+    - name: Webex
+      aliases: [webex]
+    - name: Bitwarden
+      aliases: [bitwarden]
+    - name: APC
+      aliases: [apc]
+    - name: Fortinet
+      aliases: [fortinet]
+    - name: Juniper
+      aliases: [juniper]
+    - name: Poly
+      aliases: [poly]
+    - name: Logitech
+      aliases: [logitech]
+    - name: Video wall
+      aliases: ["video wall", videowall]
+
 # ---- SAM amendment / cancellation watcher (Gap 2) ----------------------------
 # Once a day, re-checks every tracked notice on SAM.gov's public (keyless)
 # detail / history / attachment endpoints: new versions, deadline, set-aside,

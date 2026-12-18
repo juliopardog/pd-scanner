@@ -1,6 +1,6 @@
 import { api, get, patch, post, put } from "../api.js";
 import {
-  agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
+  agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, lineCardBadges, originBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS,
   labelBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, scoreRing, setAsideBadge, skeleton, toast, trackName, TZ,
 } from "../ui.js";
 import { intelSection, recompeteBadge } from "./awardintel.js";
@@ -551,6 +551,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
         <div class="row" style="margin-top:12px">
           ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
           ${laneBadge(s.lane)} ${captureBadge(s.pursuit)}
+          ${originBadge(o)} ${lineCardBadges(o.line_card_tags)}
           ${bucketBadge(s.bucket)} ${due(o.response_deadline, { long: true })}
         </div>
         ${(s.flags || []).length ? html`<div class="row" style="margin-top:8px">${flagBadges(s.flags)}</div>` : ""}
