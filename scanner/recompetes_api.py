@@ -75,7 +75,7 @@ def make_router(auth: Callable) -> APIRouter:
             )
         except radar.RecompeteError as e:
             raise HTTPException(e.status, e.message) from None
-        if result.get("status") == "failed":
+        if result.get("status") in ("failed", "error"):
             return JSONResponse(status_code=502, content=result)
         return result
 

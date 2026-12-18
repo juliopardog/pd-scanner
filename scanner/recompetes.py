@@ -653,13 +653,11 @@ def sync(*, days: int = DEFAULT_DAYS, start_date: Any = None, end_date: Any = No
             continue
         seen.add(gid)
         unique.append(row)
-    streak = 0
-    kept: list[dict] = []
-    outage_error = None
+    # USAspending pages come back newest-end first so we can stop once a page
+    # falls behind the window. The detail cap then walks soonest-end first, so
+    # a contract expiring in 30 days is not dropped to save one expiring in 180.
+    queue: list[dict] = []
     for row in unique:
-        if len(kept) >= MAX_DETAILS:
-            counts["truncated_details"] = True
-            break
         agency = row.get("Awarding Agency")
         sub = row.get("Awarding Sub Agency")
         desc = row.get("Description")
@@ -668,22 +666,40 @@ def sync(*, days: int = DEFAULT_DAYS, start_date: Any = None, end_date: Any = No
         if is_dla_noise(agency, sub, None, desc):
             counts["filtered_dla_count"] += 1
             continue
-        if not _geo_prefilter(state, award_id):
+        if not _geo_prefilter(state, award_id, agency, sub):
             counts["skipped_geo"] += 1
             continue
         search_end = _day(row.get("End Date"))
         if search_end and not (window[0] <= search_end <= window[1]):
             counts["skipped_window"] += 1
             continue
+        queue.append(row)
+    queue.sort(key=lambda r: (_day(r.get("End Date")) is None, _day(r.get("End Date")) or date.max))
+    streak = 0
+    kept: list[dict] = []
+    outage_error = None
+    last_detail_error = None
+    detail_attempted = 0
+    detail_ok = 0
+    for row in queue:
+        if len(kept) >= MAX_DETAILS:
+            counts["truncated_details"] = True
+            break
+        agency = row.get("Awarding Agency")
+        sub = row.get("Awarding Sub Agency")
+        desc = row.get("Description")
         gid = str(row.get("generated_internal_id")).strip()
+        detail_attempted += 1
         try:
             detail = _detail(usa, gid)
+            detail_ok += 1
             streak = 0
         except Exception as exc:
             counts["detail_errors"] += 1
+            last_detail_error = _err(exc)
             if _outage(exc):
                 streak += 1
-                outage_error = _err(exc)
+                outage_error = last_detail_error
                 if streak >= OUTAGE_STREAK:
                     log.error("USAspending recompete detail failed: %s", outage_error)
                     break
@@ -714,31 +730,57 @@ def sync(*, days: int = DEFAULT_DAYS, start_date: Any = None, end_date: Any = No
             counts["inserted" if kind == "inserted" else "updated"] += 1
     else:
         counts["upserted_count"] = len(kept)
-    failed = bool(outage_error and streak >= OUTAGE_STREAK)
-    status = "failed" if failed else "dry_run" if dry_run else "ok"
+    counts["detail_attempted"] = detail_attempted
+    counts["detail_ok"] = detail_ok
+    # Every award page we tried failed: do not call that a successful sync.
+    all_details_failed = detail_attempted >= 1 and detail_ok == 0
+    outage_stopped = bool(outage_error and streak >= OUTAGE_STREAK)
+    if all_details_failed:
+        status = "error"
+        err = last_detail_error or "Every award page failed. Nothing was verified."
+    elif outage_stopped:
+        status = "failed"
+        err = outage_error
+    elif dry_run:
+        status = "dry_run"
+        err = None
+    else:
+        status = "ok"
+        err = None
     detail = {**page_info, **counts, "naics": codes, "min_amount": lo, "max_amount": hi,
               "candidates": len(unique)}
-    if failed:
+    if status in ("error", "failed"):
         detail["stage"] = "detail"
     run = _run(started_clock, status, window,
                fetched_count=len(raw_rows), filtered_dla_count=counts["filtered_dla_count"],
                upserted_count=counts["upserted_count"],
-               error=outage_error if failed else None, detail=detail)
+               error=err, detail=detail)
     if status == "dry_run":
         return _public_run(run)
-    if failed:
-        log.error("USAspending recompete sync failed after %s upserts: %s", counts["upserted_count"], outage_error)
+    if status in ("error", "failed"):
+        log.error("USAspending recompete sync %s after %s upserts: %s", status, counts["upserted_count"], err)
     return _public_run(_save_run(run))
 
 
-def _geo_prefilter(state: Optional[str], award_id: Optional[str]) -> bool:
+def _is_va(agency: Optional[str], sub: Optional[str]) -> bool:
+    blob = f"{agency or ''} {sub or ''}".lower()
+    return any(name in blob for name in ("veterans affairs", "veterans health", "department of veterans"))
+
+
+def _geo_prefilter(state: Optional[str], award_id: Optional[str],
+                   agency: Optional[str] = None, sub: Optional[str] = None) -> bool:
+    """Georgia always. Alabama and South Carolina only for VISN 7 or a VA buyer.
+
+    A VA award in AL/SC whose PIID does not start with 36C247 still goes to the
+    award page. The VISN 7 office check happens after that page comes back.
+    """
     st = str(state or "").strip().upper()
     if not st:
         return True
     if st == "GA":
         return True
     if st in ("AL", "SC"):
-        return is_visn7(award_id)
+        return is_visn7(award_id) or _is_va(agency, sub)
     return False
 
 

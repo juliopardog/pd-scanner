@@ -490,3 +490,106 @@ def test_sync_endpoint_502_and_status(client, monkeypatch):
     assert client.get("/api/recompetes/status", headers=BOT).json()["counts"]["stored"] == 5
     # The lead table is still empty: sync did not invent or remove a notice.
     assert _count(opportunities) == 0
+
+
+def _open(pid, days, **kw):
+    """A search row ending `days` after Atlanta's today, inside the default window."""
+    end = (radar.business_today() + timedelta(days=days)).isoformat()
+    return _search(pid, end=end, amount=kw.pop("amount", 40_000), **kw)
+
+
+def test_detail_cap_keeps_the_soonest_contracts(fresh_db, monkeypatch):
+    """The search comes back furthest-end first. The cap must not keep those."""
+    monkeypatch.setattr(radar, "MAX_DETAILS", 2)
+    far_170 = _open("36C24726D0170", 170, who="FAR 170", desc="Monitors")
+    far_100 = _open("36C24726D0100", 100, who="FAR 100", desc="Monitors")
+    soon_20 = _open("36C24726D0020", 20, who="SOON 20", desc="Monitors")
+    soon_10 = _open("36C24726D0010", 10, who="SOON 10", desc="Monitors")
+    rows = [far_170, far_100, soon_20, soon_10]   # descending end date, as the API sends them
+    details = {r["generated_internal_id"]: _detail(r, office="NETWORK CONTRACT OFFICE 7 (36C247)") for r in rows}
+    fake = FakeUSA(rows, details)
+    result = radar.sync(days=180, usa=fake)
+    assert result["status"] == "ok" and result["upserted_count"] == 2
+    assert result["detail"]["truncated_details"] is True
+    with engine.connect() as conn:
+        stored = {r.award_id for r in conn.execute(select(recompetes.c.award_id))}
+    assert stored == {"36C24726D0010", "36C24726D0020"}
+    assert "36C24726D0010" in fake.gets[0]
+    assert not any("36C24726D0170" in p for p in fake.gets)
+
+
+def test_va_neighbor_without_piid_prefix_is_checked_after_detail(fresh_db):
+    """AL/SC VA awards with a nonstandard PIID still reach the award page."""
+    legacy = _open(
+        "36C10A26D0009", 40, who="LEGACY VISN LLC", state="AL",
+        agency="Department of Veterans Affairs", sub="Veterans Health Administration",
+        desc="Clinic laptops",
+    )
+    other_va = _open(
+        "36C10A26D0008", 50, who="BIRMINGHAM VA LLC", state="SC",
+        agency="Department of Veterans Affairs", sub="Veterans Health Administration",
+        desc="Clinic laptops",
+    )
+    air = _open(
+        "FA850126P0011", 30, who="NOT VISN", state="AL",
+        agency="Department of the Air Force", sub="Air Force", desc="Servers",
+    )
+    rows = [legacy, other_va, air]
+    details = {
+        legacy["generated_internal_id"]: _detail(
+            legacy, state="AL", city="MONTGOMERY", office="NETWORK CONTRACT OFFICE 7 (36C247)",
+            agency="Department of Veterans Affairs", sub="Veterans Health Administration"),
+        other_va["generated_internal_id"]: _detail(
+            other_va, state="SC", city="CHARLESTON", office="BIRMINGHAM VA MEDICAL CENTER",
+            agency="Department of Veterans Affairs", sub="Veterans Health Administration"),
+        air["generated_internal_id"]: _detail(
+            air, state="AL", city="MONTGOMERY", office="ROBINS AFB CONTRACTING",
+            agency="Department of the Air Force", sub="Air Force"),
+    }
+    fake = FakeUSA(rows, details)
+    result = radar.sync(days=180, usa=fake)
+    assert result["status"] == "ok"
+    with engine.connect() as conn:
+        stored = {r.award_id: r.office_group for r in conn.execute(select(recompetes))}
+    assert stored == {"36C10A26D0009": "VA_NCO7"}
+    assert any("36C10A26D0009" in p for p in fake.gets)
+    assert any("36C10A26D0008" in p for p in fake.gets)
+    assert not any("FA850126P0011" in p for p in fake.gets)
+
+
+def test_every_detail_failure_is_an_error(client, monkeypatch):
+    good = _open("36C24726D0030", 30, who="KEPT LLC", desc="Laptops")
+    bad = _open("36C24726D0099", 25, who="DROPPED LLC", desc="Laptops")
+    details = {
+        good["generated_internal_id"]: _detail(good, office="NETWORK CONTRACT OFFICE 7 (36C247)"),
+        bad["generated_internal_id"]: _detail(bad, office="NETWORK CONTRACT OFFICE 7 (36C247)"),
+    }
+
+    class Partial(FakeUSA):
+        def get(self, path):
+            self.gets.append(path)
+            if "36C24726D0099" in path:
+                raise RuntimeError("award page timed out")
+            return self.details[path.rstrip("/").split("/")[-1]]
+
+    partial = radar.sync(days=180, usa=Partial([good, bad], details))
+    assert partial["status"] == "ok" and partial["upserted_count"] == 1
+
+    down = FakeUSA([good, bad], details, fail_get=RuntimeError("award page timed out"))
+    failed = radar.sync(days=180, usa=down)
+    assert failed["status"] == "error"
+    assert failed["upserted_count"] == 0
+    assert "award page timed out" in failed["error"]
+    assert len(down.gets) == 2
+    # The contract saved by the partial sync is still there.
+    assert _count(recompetes) == 1
+
+    monkeypatch.setattr(radar, "client", lambda: FakeUSA(
+        [good], {good["generated_internal_id"]: details[good["generated_internal_id"]]},
+        fail_get=RuntimeError("award page timed out")))
+    with pytest.raises(SystemExit) as exc:
+        cli_main(["scan-recompetes", "--days", "180"])
+    assert exc.value.code == 1
+    resp = client.post("/api/recompetes/sync", headers=OWNER, json={"days": 180})
+    assert resp.status_code == 502
+    assert resp.json()["status"] == "error"

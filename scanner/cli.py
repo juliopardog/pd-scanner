@@ -296,7 +296,7 @@ def main(argv: list[str] | None = None) -> None:
             print(e.message)
             raise SystemExit(1)
         _print(result)
-        if result.get("status") == "failed":
+        if result.get("status") in ("failed", "error"):
             raise SystemExit(1)
     elif a.cmd == "credentials":
         from . import credentials
