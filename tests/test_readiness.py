@@ -14,9 +14,10 @@ from sqlalchemy import func, insert, inspect, select
 from conftest import BOT_TOKEN, OWNER_TOKEN
 from scanner import readiness as rd
 from scanner.api import app
+from scanner import deadlines
 from scanner.db import (
-    distributor_lines, distributor_quotes, engine, ensure_schema, feedback, init_db, metadata, opportunities,
-    opportunity_hygiene_audit, opportunity_readiness, scores, submitted_bids, utcnow,
+    distributor_lines, distributor_quotes, engine, ensure_schema, feedback, init_db, metadata, notice_deadlines,
+    notice_watch, opportunities, opportunity_hygiene_audit, opportunity_readiness, scores, submitted_bids, utcnow,
 )
 
 BOT = {"Authorization": f"Bearer {BOT_TOKEN}"}
@@ -372,6 +373,159 @@ def test_archived_closed_lead_leaves_stale_items(fresh_db):
     b = rd.board(PID, now=now)
     assert b["stale_items"] == [] and b["archived_items"][0]["archived_previous_status"] == "no_bid"
     assert b["archived_items"][0]["archived_at_et"] == rd.format_et(now)
+
+
+# ------------------------------------------------ Codex review fixes ---
+
+def test_manual_due_date_pulled_earlier_drives_countdown_ranking_and_badges(fresh_db):
+    now = utcnow()
+    add_lead("pulled", label="bid", hours=200, now=now)     # posted: 200 h out
+    add_lead("mid", label="bid", hours=50, now=now)
+    add_lead("today", label="bid", hours=150, now=now)
+    # Julio's own due date: 30 h ago (past the deadline, stale) and 5 h from now.
+    deadlines.set_manual("pulled", "DUE", now - timedelta(hours=30), author="julio", now=now)
+    deadlines.set_manual("today", "DUE", now + timedelta(hours=5), author="julio", now=now)
+    b = rd.board(PID, now=now)
+    assert [i["notice_id"] for i in b["items"]] == ["pulled", "today", "mid"]
+    by_id = {i["notice_id"]: i for i in b["items"]}
+    p = by_id["pulled"]
+    assert p["hours_to_deadline"] == -30.0 and p["urgency_bucket"] == "expired" and p["is_expired"]
+    assert p["countdown_label"] == "Expired 30.0h ago (ET)"
+    assert p["deadline_et"] == rd.format_et(now - timedelta(hours=30))
+    assert p["deadline_source"] == "manual" and p["is_manual_deadline"] is True
+    assert p["posted_response_deadline"] == (now + timedelta(hours=200)).isoformat()
+    assert [x["code"] for x in p["hygiene_badges"]] == ["past_deadline_active", "stale_status"]
+    t = by_id["today"]
+    assert t["urgency_bucket"] == "critical_<24h" and t["countdown_label"] == "5.0h left (ET)"
+    assert by_id["mid"]["deadline_source"] == "sam" and by_id["mid"]["is_manual_deadline"] is False
+    s = b["summary"]
+    assert (s["past_deadline_count"], s["due_under_24h_count"], s["stale_status_active_count"]) == (1, 1, 1)
+    assert rd.get_item("pulled", PID, now=now)["urgency_bucket"] == "expired"
+
+
+def test_manual_due_date_extending_a_past_deadline_clears_the_hygiene_badges(fresh_db):
+    now = utcnow()
+    add_lead("extended", label="bid", hours=-48, now=now)       # posted deadline passed 2 days ago
+    add_lead("closed", label="no_bid", earlier_label="bid", hours=-48, now=now)
+    before = rd.get_item("extended", PID, now=now)
+    assert [x["code"] for x in before["hygiene_badges"]] == ["past_deadline_active", "stale_status"]
+    assert [i["notice_id"] for i in rd.board(PID, now=now)["stale_items"]] == ["closed"]
+    # Extended by amendment: Julio enters the new due date on the watcher form (notice_watch only).
+    for nid in ("extended", "closed"):
+        with engine.begin() as conn:
+            conn.execute(insert(notice_watch).values(notice_id=nid, manual_deadline=now + timedelta(hours=60),
+                                                     manual_by="julio", manual_at=now))
+    b = rd.board(PID, now=now)
+    item = b["items"][0]
+    assert item["notice_id"] == "extended" and item["deadline_source"] == "manual"
+    assert item["hours_to_deadline"] == 60.0 and item["urgency_bucket"] == "urgent_<72h"
+    assert item["countdown_label"] == "60.0h left (ET)" and item["is_expired"] is False
+    assert item["hygiene_badges"] == []
+    assert b["summary"]["past_deadline_count"] == 0 and b["summary"]["due_under_72h_count"] == 1
+    assert b["stale_items"] == []        # the closed one's deadline has not passed any more
+    # Clearing it (clear_manual) goes back to the posted deadline.
+    deadlines.set_manual("extended", "DUE", now + timedelta(hours=60), now=now)
+    deadlines.clear_manual("extended", "DUE", now=now)
+    assert rd.get_item("extended", PID, now=now)["urgency_bucket"] == "expired"
+
+
+def test_active_manual_due_row_counts_without_a_watch_row(fresh_db):
+    now = utcnow()
+    add_lead("legacy", label="bid", hours=100, now=now)
+    with engine.begin() as conn:
+        conn.execute(insert(notice_deadlines).values(
+            notice_id="legacy", kind="DUE", slot="", version=1, at=now + timedelta(hours=10),
+            source="manual", active=True, status="active", created_at=now))
+        # An inactive or non-DUE manual row never counts.
+        conn.execute(insert(notice_deadlines).values(
+            notice_id="legacy", kind="QUESTIONS", slot="", version=1, at=now - timedelta(hours=10),
+            source="manual", active=True, status="active", created_at=now))
+    item = rd.get_item("legacy", PID, now=now)
+    assert item["hours_to_deadline"] == 10.0 and item["deadline_source"] == "manual"
+
+
+def test_not_useful_counts_as_closed_for_hygiene(fresh_db):
+    now = utcnow()
+    add_lead("was-bid", label="not_useful", earlier_label="bid", hours=-40, now=now)
+    add_lead("quoted", label="not_useful", hours=100, now=now)
+    add_quote("quoted", "requested")
+    add_lead("plain", label="not_useful", hours=-40, now=now)       # never a bid, no quote: left alone
+    b = rd.board(PID, now=now)
+    assert b["items"] == []
+    stale = {i["notice_id"]: i for i in b["stale_items"]}
+    assert set(stale) == {"was-bid", "quoted"}
+    assert stale["was-bid"]["status_label"] == "Not useful"
+    assert [x["label"] for x in stale["was-bid"]["hygiene_badges"]] == ["Stale status: Not useful"]
+    assert [x["label"] for x in stale["quoted"]["hygiene_badges"]] == ["Not useful, quote still open"]
+    assert b["summary"]["stale_candidate_count"] == 2
+
+
+def test_first_time_row_creation_survives_a_lost_race(fresh_db):
+    now = utcnow()
+    add_lead("race", label="bid", hours=30, now=now)
+    # Another request created the row between our "is it there?" check and our insert.
+    with engine.begin() as conn:
+        rd._insert_state_if_missing(conn, "race", now, "bidsculper")
+        rd._insert_state_if_missing(conn, "race", now, "julio")       # duplicate: a no-op, no error
+        conn.execute(opportunity_readiness.update().where(opportunity_readiness.c.notice_id == "race")
+                     .values(has_folder=True))
+    real_select = rd.select
+    calls = {"n": 0}
+
+    def racing_select(*a, **kw):
+        # The first lookup of the readiness row sees nothing, as if the other request had not committed.
+        q = real_select(*a, **kw)
+        if a and a[0] is opportunity_readiness and calls["n"] == 0:
+            calls["n"] += 1
+            return q.where(opportunity_readiness.c.notice_id == "__nobody__")
+        return q
+
+    rd.select = racing_select
+    try:
+        out = rd.update_checklist("race", {"has_compliance_matrix": True}, "julio", "owner", now=now)
+    finally:
+        rd.select = real_select
+    assert calls["n"] == 1
+    assert out["has_folder"] is True and out["has_compliance_matrix"] is True
+    with engine.connect() as conn:
+        assert conn.execute(select(func.count()).select_from(opportunity_readiness)).scalar() == 1
+
+
+def test_concurrent_first_time_patches_both_succeed_and_keep_both_flags(client):
+    import threading
+    add_lead("fresh", label="bid", hours=30)
+    fields = ["has_folder", "has_compliance_matrix", "has_pricing_workbook"]
+    results, start = {}, threading.Barrier(len(fields))
+
+    def patch(field):
+        start.wait()
+        try:
+            results[field] = rd.update_checklist("fresh", {field: True}, "julio", "owner")
+        except Exception as err:        # noqa: BLE001 - the test reports any failure below
+            results[field] = err
+
+    threads = [threading.Thread(target=patch, args=(f,)) for f in fields]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert all(isinstance(r, dict) for r in results.values()), results
+    item = rd.get_item("fresh", PID)
+    assert all(item[f] for f in fields) and item["readiness_score"] == "3/4"
+    r = client.post("/api/opportunities/fresh/hygiene-archive", headers=OWNER, json={})
+    assert r.status_code == 200 and r.json()["has_folder"] is True
+
+
+def test_readiness_view_refreshes_in_the_background_and_tears_down():
+    from pathlib import Path
+    view = (Path(__file__).resolve().parent.parent / "scanner" / "static" / "js" / "views" / "readiness.js"
+            ).read_text(encoding="utf-8")
+    assert 'not_useful: "Not useful"' in view
+    assert "setInterval(refresh, REFRESH_MS)" in view and "REFRESH_MS = 60_000" in view
+    assert 'document.addEventListener("visibilitychange", onVisible)' in view
+    assert 'document.removeEventListener("visibilitychange", onVisible)' in view and "clearInterval(timer)" in view
+    assert "body.isConnected" in view and "isCurrent()" in view
+    assert "if (inflight) return inflight" in view          # no overlapping fetches
 
 
 # --------------------------------------------------------- auth & schema ---
