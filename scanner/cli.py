@@ -18,6 +18,9 @@
   dashboard-password [--write-env FILE]   make the dashboard login hash for .env
   check-profile [FILE ...]  validate config/profiles/*.yaml (exit 1 on errors)
   gpr [--dry-run] [--force] [--prebids]   Georgia Procurement Registry check now (or list pre-bids)
+  scan-recompetes [--days 180] [--start-date YYYY-MM-DD] [--end-date YYYY-MM-DD]
+                    [--min-amount 10000] [--max-amount 150000] [--dry-run]
+                    expiring federal contracts from USAspending (Georgia + VISN 7)
   scan-gpr [--dry-run] [--from-db]   put IT, AV, and flooring GPR bids on the main board
   calendar-token            make the deadlines-calendar token line for .env
   bakeoff --notice ID | --folder DIR [--key FILE] [--out DIR]   compare Gemini models on one bid package
@@ -160,6 +163,14 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--dry-run", action="store_true", help="report what would be added; write nothing")
     p.add_argument("--from-db", action="store_true",
                    help="use events already stored by the daily GPR check; do not call the portal")
+    p = sub.add_parser("scan-recompetes",
+                       help="pull expiring Georgia and VISN 7 contracts from USAspending")
+    p.add_argument("--days", type=int, default=180, help="expiration window in days from today (default 180)")
+    p.add_argument("--start-date", help="window start YYYY-MM-DD (default today)")
+    p.add_argument("--end-date", help="window end YYYY-MM-DD (default start + --days)")
+    p.add_argument("--min-amount", type=float, default=10000, help="minimum award amount (default 10000)")
+    p.add_argument("--max-amount", type=float, default=150000, help="maximum award amount (default 150000)")
+    p.add_argument("--dry-run", action="store_true", help="report what would be saved; write nothing")
     # ---- end GPR ----
     # ---- shared bid record (docs/bots.md) ----
     p = sub.add_parser("credentials", help="per-bot API tokens: create | list | revoke")
@@ -273,6 +284,19 @@ def main(argv: list[str] | None = None) -> None:
         result = gpr_scraper.sync(trigger="cli", dry_run=a.dry_run, fetch=not a.from_db)
         _print(result)
         if result.get("status") == "failed":
+            raise SystemExit(1)
+    elif a.cmd == "scan-recompetes":
+        from . import recompetes
+        try:
+            result = recompetes.sync(
+                days=a.days, start_date=a.start_date, end_date=a.end_date,
+                min_amount=a.min_amount, max_amount=a.max_amount, dry_run=a.dry_run,
+            )
+        except recompetes.RecompeteError as e:
+            print(e.message)
+            raise SystemExit(1)
+        _print(result)
+        if result.get("status") in ("failed", "error"):
             raise SystemExit(1)
     elif a.cmd == "credentials":
         from . import credentials

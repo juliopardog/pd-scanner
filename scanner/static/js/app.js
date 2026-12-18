@@ -8,6 +8,7 @@ const NAV = [
   ["opportunities", "Opportunities", "opps", "Opps"],
   ["pipeline", "Pipeline", "pipeline"],
   ["distributors", "Distributors", "dist", "Dist"],
+  ["expiring", "Re-Competes", "radar", "Radar"],
   ["recompetes", "Recompetes", "recompete", "Recomp"],
   ["activity", "Activity", "activity"],
   ["gpr", "Georgia", "pop", "GPR"],
@@ -22,6 +23,7 @@ const VIEWS = {
   needs: "./views/needs.js",
   recompetes: "./views/recompetes.js",
   distributors: "./views/distributors.js",
+  expiring: "./views/expiring.js",
 };
 const NAV_OF = { opp: "opportunities" };
 

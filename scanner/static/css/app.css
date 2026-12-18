@@ -640,13 +640,22 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
 .badge.qs-committed, .badge.qs-ordered { color: var(--primary); border-color: oklch(86% .24 152 / .4); background: var(--primary-soft); }
 .badge.qs-paid { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
 .badge.qs-expired, .badge.qs-declined, .badge.qs-canceled { color: var(--muted-foreground); }
+
+/* Expiring-contract radar (views/expiring.js) */
+.filters.radar-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.radar-table td { overflow-wrap: break-word; }
+.radar-table td.keep { white-space: nowrap; overflow-wrap: normal; }
+.radar-table .award-desc { max-width: 36ch; }
+@media (max-width: 900px) {
+  .filters.radar-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .dist-head strong { color: var(--foreground); }
 @media (max-width: 1000px) {
   .kpis.dist-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 760px) {
   .kpis.dist-kpis .kpi:last-child { grid-column: auto; }
-  /* Ten items no longer fit in one row; swipe instead of crushing the labels. */
+  /* The bottom tabs scroll so Distributors, Re-Competes and the rest keep their labels. */
   .tabbar { display: flex; overflow-x: auto; scrollbar-width: none; }
   .tabbar::-webkit-scrollbar { display: none; }
   .tabbar a { flex: 0 0 auto; min-width: 72px; padding: 0 8px; }

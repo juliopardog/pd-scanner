@@ -8,6 +8,7 @@ const FILES = [
   "/app/js/views/pipeline.js", "/app/js/views/activity.js", "/app/js/views/bots.js",
   "/app/js/views/settings.js", "/app/js/views/login.js", "/app/js/views/gpr.js",
   "/app/js/views/distributors.js",
+  "/app/js/views/expiring.js",
   "/app/icons/pd.svg", "/app/icons/icon-192.png", "/app/icons/icon-512.png",
   "/app/icons/apple-touch-icon.png",
 ];

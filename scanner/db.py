@@ -1139,6 +1139,61 @@ distributor_quotes = Table(
 )
 
 
+# ------------------------------------ expiring-contract re-compete radar ---
+# USAspending contracts whose period of performance ends inside the forecast
+# window (scanner/recompetes.py). New tables only. They do not reference
+# notices, and a sync only inserts or updates these rows. Leads are never
+# deleted, archived, hidden or rewritten from here.
+
+recompetes = Table(
+    "recompetes", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("award_id", String(64), nullable=False, index=True),          # PIID
+    Column("generated_internal_id", String(128), nullable=False, unique=True),
+    Column("usaspending_url", Text, nullable=True),
+    Column("office_code", String(16), nullable=True, index=True),
+    Column("office_group", String(32), nullable=True, index=True),
+    Column("awarding_agency", Text, nullable=True),
+    Column("awarding_sub_agency", Text, nullable=True),
+    Column("awarding_office", Text, nullable=True),
+    Column("pop_city", String(128), nullable=True),
+    Column("pop_state", String(8), nullable=True),
+    Column("naics_code", String(8), nullable=True, index=True),
+    Column("psc_code", String(8), nullable=True),
+    Column("set_aside", String(32), nullable=True),
+    Column("lane", String(32), nullable=True, index=True),                # it_hw_av | flooring_facilities | other
+    Column("award_amount", Float, nullable=True),                         # REAL / DOUBLE PRECISION
+    Column("dollar_band", String(16), nullable=True, index=True),
+    Column("start_date", String(10), nullable=True),                      # ISO YYYY-MM-DD
+    Column("end_date", String(10), nullable=True, index=True),
+    Column("incumbent_name", Text, nullable=True),
+    Column("incumbent_uei", String(32), nullable=True),
+    Column("description", Text, nullable=True),
+    Column("td_synnex_match", Boolean, nullable=True),
+    Column("td_synnex_brands", Text, nullable=True),                      # JSON text
+    Column("td_synnex_tier", String(16), nullable=True),                  # direct | shared | none
+    Column("raw_json", Text, nullable=True),
+    Column("first_seen_at", DateTime(timezone=True), nullable=False),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+)
+
+recompete_sync_runs = Table(
+    "recompete_sync_runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
+    Column("status", String(16), nullable=False, index=True),             # ok | failed | dry_run
+    Column("window_start", String(10), nullable=True),
+    Column("window_end", String(10), nullable=True),
+    Column("fetched_count", Integer, nullable=True),
+    Column("filtered_dla_count", Integer, nullable=True),
+    Column("upserted_count", Integer, nullable=True),
+    Column("error", Text, nullable=True),
+    Column("detail_json", Text, nullable=True),
+)
+
+
 engine = create_engine(settings.database_url, future=True)
 
 if engine.dialect.name == "sqlite":
@@ -1247,6 +1302,10 @@ def ensure_schema() -> None:
         # Distributor credit lines and quote requests: new tables only.
         # Lines first; quotes reference them.
         for t in (distributor_lines, distributor_quotes):
+            if t.name not in have:
+                t.create(conn)
+        # Expiring-contract radar (USAspending). New tables only; notices are not altered.
+        for t in (recompetes, recompete_sync_runs):
             if t.name not in have:
                 t.create(conn)
         # Award intelligence caches (USAspending) and line card tags: new tables only.

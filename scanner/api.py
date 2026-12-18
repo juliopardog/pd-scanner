@@ -2159,6 +2159,10 @@ app.include_router(_outreach_router(auth, lambda nid: _require_notice(nid)))
 from .distributors_api import make_router as _distributors_router  # noqa: E402
 app.include_router(_distributors_router(auth))
 
+# ---- Expiring-contract re-compete radar (scanner/recompetes.py) ----
+from .recompetes_api import make_router as _recompetes_router  # noqa: E402
+app.include_router(_recompetes_router(auth))
+
 # The dashboard (installable web app). Mounted last so API routes win.
 if STATIC_DIR.is_dir():
     app.mount("/app", StaticFiles(directory=STATIC_DIR, html=True), name="app")

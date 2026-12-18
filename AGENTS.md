@@ -90,6 +90,7 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Attachments and the document gate | `scanner/documents.py`, `scanner/gate.py` |
 | Bot webhooks and subscriptions | `scanner/subscriptions.py` |
 | Distributor credit lines and quotes | `scanner/distributors.py`, `scanner/distributors_api.py` |
+| Expiring-contract radar (USAspending) | `scanner/recompetes.py`, `GET /api/recompetes`, `python -m scanner scan-recompetes` |
 | Login and sessions | `scanner/auth.py`, `_authenticate` in `scanner/api.py` |
 | Backups | `ops/backup.sh`, `ops/restore.sh`, README "Monitoring & backups" |
 | Georgia GPR on the main board | `scanner/gpr_scraper.py` (`python -m scanner scan-gpr`, `POST /api/gpr/sync`) |
