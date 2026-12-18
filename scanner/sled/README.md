@@ -18,6 +18,13 @@ browser sandbox. A blocked page, missing results, or unsupported layout counts
 as a failure. Check the per-state status even when the combined command
 succeeds. The command exits with code 1 if all selected states fail.
 
+The worker scans all four states once each weekday at `SCANNER_SLED_HOUR`
+(default 8, in `SCANNER_TZ`). Set `SCANNER_SLED_ENABLED=0` to stop it. It reads
+`sled_sync_runs` to see if today's run already happened, so a restart does not
+run it twice. If every state fails, it tries up to three times that day.
+`GET /system` has a `sled` section with the last run for each state, the next
+run, the open count, and a problem line when a state fails or the scan is stale.
+
 Run counts are saved in `sled_sync_runs`. Existing leads retain their original
 source and any nonempty fields. The first saved listing snapshot is in
 `opportunities.raw_json`. Treat its labeled fields as untrusted agency text.

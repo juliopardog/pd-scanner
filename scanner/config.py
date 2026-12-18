@@ -77,6 +77,10 @@ class Settings:
     interval_hours: float = float(os.getenv("SCANNER_INTERVAL_HOURS", "3") or 3)
     digest_hour: int = int(os.getenv("SCANNER_DIGEST_HOUR", "7") or 7)
     tz: str = os.getenv("SCANNER_TZ", "America/New_York") or "America/New_York"
+    # Public NC / FL / PA / VA listings (scanner/sled): once each weekday at this
+    # hour (SCANNER_TZ). SCANNER_SLED_ENABLED=0 turns the worker's run off.
+    sled_enabled: bool = os.getenv("SCANNER_SLED_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
+    sled_hour: int = int(os.getenv("SCANNER_SLED_HOUR", "8") or 8)
     # Dashboard login (one human user). Hash from `python -m scanner dashboard-password`.
     dashboard_user: str = os.getenv("SCANNER_DASHBOARD_USER", "julio") or "julio"
     dashboard_password_hash: str = os.getenv("SCANNER_DASHBOARD_PASSWORD_HASH", "").strip()

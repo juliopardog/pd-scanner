@@ -8,6 +8,9 @@
 - every DEADLINE_TICK (15 min) between scans: deadline-ladder alerts only (Gap 7;
   database + email/webhook, no SAM calls), so the 4-hour alert is not late by a
   whole scan interval.
+- weekdays: the Georgia GPR check (gpr_tick) and the public NC / FL / PA / VA
+  listings at SCANNER_SLED_HOUR (sled_tick; scanner/sled/schedule.py). Both read
+  their own run tables, so a restart never runs either twice in a day.
 - once a day after ERATE_HOUR (8am local): open E-Rate Category 2 hardware
   Form 470s from USAC Open Data (job "erate"; 3 failed tries end the day).
 
@@ -108,6 +111,28 @@ def gpr_tick() -> None:
 # ---- end GPR ----
 
 
+# ---- Public NC / FL / PA / VA listings (scanner/sled): weekdays at SCANNER_SLED_HOUR ----
+def sled_tick() -> None:
+    """Scan the public state listings when due (once a weekday; see scanner/sled/schedule.py).
+
+    Additive only: new listings are added to the board and empty fields filled in.
+    Each state has its own failure boundary inside the runner; anything else is
+    printed and the worker carries on.
+    """
+    try:
+        from .sled import schedule
+        if not schedule.due():
+            return
+        from .sled import runner
+        print(f"[{datetime.now(TZ):%Y-%m-%d %H:%M %Z}] public state listings check", flush=True)
+        res = runner.sync(trigger=schedule.TRIGGER)
+        print("  sled:", {k: res.get(k) for k in ("status", "fetched", "matched", "inserted", "updated")},
+              {s["state"]: s["status"] for s in res.get("states", [])}, flush=True)
+    except Exception:
+        traceback.print_exc()
+# ---- end public state listings ----
+
+
 # ---- E-Rate Form 470s (scanner/erate/): once a day after ERATE_HOUR ----
 def erate_due(now: datetime) -> bool:
     """Due after ERATE_HOUR until one run reached USAC today; 3 failed tries end the day."""
@@ -161,6 +186,7 @@ def main() -> None:
                 deadline_tick()
                 last_deadlines = time.monotonic()
             gpr_tick()
+            sled_tick()
             erate_tick()
         except Exception:
             traceback.print_exc()
