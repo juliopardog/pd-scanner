@@ -29,6 +29,7 @@ from scanner.db import (
 from scanner.gpr_scraper import normalize_solicitation, notice_id_for
 
 REAL_RESOLVE = A.resolve_host
+REAL_HANDLE_REQUEST = httpx.HTTPTransport.handle_request    # conftest stubs it per test; saved at import
 PUBLIC_IP = "93.184.216.34"
 HDR = {"Authorization": f"Bearer {BOT_TOKEN}"}
 ROOT = Path(__file__).resolve().parent.parent
@@ -257,7 +258,8 @@ def test_run_parses_traps_and_aggregates_without_touching_the_lead(fresh_db, tmp
     agg_codes = {t["code"] for t in json.loads(after["pdf_traps_json"])}
     assert agg_codes == {"mandatory_prebid_passed", "performance_bond", "onsite_install"}
     assert after["pdf_td_synnex_tier"] == "direct" and after["pdf_attachments_parsed"] == 2
-    assert {"Dell", "Cisco"} <= set(json.loads(after["pdf_brands_json"])["direct_brands"])
+    brands = json.loads(after["pdf_brands_json"])
+    assert "Dell" in brands["direct_brands"] and "Cisco" in brands["shared_brands"]   # line-card tiers
     assert after["pdf_parsed_at"] is not None
     # the lead itself is untouched: no status/score/title/description/version rewrite, nothing deleted
     for k in ("title", "description", "department", "version", "alert_version", "content_hash", "active",
@@ -305,6 +307,82 @@ def test_same_content_sha256_reuses_parse(fresh_db, tmp_path, monkeypatch):
     assert r1["sha256"] == r2["sha256"] and r2["status"] == "parsed"
     assert {t["source_filename"] for t in json.loads(r2["trap_badges_json"])} == {"RFP copy.pdf"}
     assert opp("SAM-S2")["pdf_td_synnex_tier"] == "direct"
+
+
+def test_truncated_parse_is_not_reused_when_more_pages_are_allowed(fresh_db, tmp_path):
+    # Page 2 holds a mandatory pre-bid conference. Lead A reads 1 page, lead B may read 60.
+    data = make_pdf([["Request for Quote 2027-77."],
+                     [f"A mandatory pre-bid conference will be held on {_date(10)} at 10:00 AM."]])
+    seed_sam("SAM-TRA", score=90, docs=[("ta", "RFQ.pdf", 10)])
+    seed_sam("SAM-TRB", score=80, docs=[("tb", "RFQ copy.pdf", 10)])
+    web = Web()
+    web.pdf(dl("ta"), data)
+    web.pdf(dl("tb"), data)
+    run(web, tmp_path, notice_id="SAM-TRA", max_pages=1)
+    a = rows("SAM-TRA")[0]
+    assert a["truncated"] is True and json.loads(a["trap_badges_json"]) == []
+    assert a["max_pages_used"] == 1
+
+    res = run(web, tmp_path, notice_id="SAM-TRB", max_pages=60)
+    b = rows("SAM-TRB")[0]
+    assert res["reused"] == 0 and res["attachments_parsed"] == 1       # extracted again, not copied
+    assert b["sha256"] == a["sha256"] and b["truncated"] is False and b["max_pages_used"] == 60
+    assert "mandatory_prebid_upcoming" in {t["code"] for t in json.loads(b["trap_badges_json"])}
+
+    # a complete parse is reused, by any later run, whatever its limits
+    seed_sam("SAM-TRC", score=70, docs=[("tc", "RFQ third.pdf", 10)])
+    web.pdf(dl("tc"), data)
+    res = run(web, tmp_path, notice_id="SAM-TRC", max_pages=60)
+    assert res["reused"] == 1
+
+
+def test_truncated_row_is_reparsed_for_the_same_lead_when_limits_grow(fresh_db, tmp_path):
+    data = make_pdf([["Request for Quote 2027-78."],
+                     [f"A mandatory pre-bid conference will be held on {_date(10)} at 10:00 AM."]])
+    seed_sam("SAM-GROW", docs=[("gr", "RFQ.pdf", 10)])
+    web = Web()
+    web.pdf(dl("gr"), data)
+    run(web, tmp_path, notice_id="SAM-GROW", max_pages=1)
+    same = run(web, tmp_path, notice_id="SAM-GROW", max_pages=1)
+    assert same["unchanged"] == 1 and web.hits(dl("gr")) == 1          # same limits: still skipped
+    grown = run(web, tmp_path, notice_id="SAM-GROW", max_pages=60)
+    assert grown["unchanged"] == 0 and grown["reused"] == 0 and web.hits(dl("gr")) == 2
+    r = rows("SAM-GROW")
+    assert len(r) == 1 and r[0]["truncated"] is False
+    assert "mandatory_prebid_upcoming" in {t["code"] for t in json.loads(r[0]["trap_badges_json"])}
+    assert "mandatory_prebid_upcoming" in {t["code"] for t in json.loads(opp("SAM-GROW")["pdf_traps_json"])}
+    again = run(web, tmp_path, notice_id="SAM-GROW", max_pages=60)
+    assert again["unchanged"] == 1 and web.hits(dl("gr")) == 2
+
+
+def test_successive_batches_advance_past_processed_leads(fresh_db, tmp_path):
+    web = Web()
+    ids = [f"SAM-B{i}" for i in range(1, 6)]
+    for i, nid in enumerate(ids):
+        seed_sam(nid, score=90 - i, docs=[(f"b{i}", f"RFP{i}.pdf", 10)])
+        web.pdf(dl(f"b{i}"), make_pdf([[f"Request for Quote {nid}. A bid bond of 5% is required."]]))
+    seed_sam("SAM-B0-EMPTY", score=99)                       # top score, no attachments at all
+    parsed_by_run = []
+    for _ in range(3):
+        res = run(web, tmp_path, source="sam", limit=2)
+        parsed_by_run.append(sorted(n["notice_id"] for n in res["notices"] if n["parsed"]))
+    # run 1: the empty top lead + B1; run 2: B2, B3; run 3: B4, B5. No notice_id needed.
+    assert parsed_by_run == [["SAM-B1"], ["SAM-B2", "SAM-B3"], ["SAM-B4", "SAM-B5"]]
+    assert all(opp(n)["pdf_parsed_at"] is not None for n in ids)
+    assert all(web.hits(dl(f"b{i}")) == 1 for i in range(5))
+    assert opp("SAM-B0-EMPTY")["pdf_checked_at"] is not None and opp("SAM-B0-EMPTY")["pdf_parsed_at"] is None
+    # everything checked: the next run goes back to the leads checked longest ago, skipping parsed files
+    res = run(web, tmp_path, source="sam", limit=2)
+    assert [n["notice_id"] for n in res["notices"]] == ["SAM-B0-EMPTY", "SAM-B1"]
+    assert res["unchanged"] == 1 and res["attachments_parsed"] == 0
+
+
+def test_force_keeps_best_score_order(fresh_db, tmp_path):
+    for i in range(3):
+        seed_sam(f"SAM-F{i}", score=90 - i)
+    run(Web(), tmp_path, source="sam", limit=1)
+    res = run(Web(), tmp_path, source="sam", limit=1, force=True)
+    assert [n["notice_id"] for n in res["notices"]] == ["SAM-F0"]
 
 
 def test_gpr_end_to_end_seeds_session_and_parses(fresh_db, tmp_path):
@@ -380,6 +458,108 @@ def test_blocked_url_and_redirect_to_private_ip_recorded_as_failed(fresh_db, tmp
     assert "non-public" in by_url["https://cdn.example.test/b.pdf"]["error_message"]
     assert "redirects" in by_url["https://cdn.example.test/loop"]["error_message"]
     assert not any("10.0.0.1" in c or "169.254" in c or "evil" in c for c in web.calls)   # never requested
+
+
+# ---- DNS rebinding: the real client connects only to addresses validated at connect time ---
+
+class _FakeStream:
+    """Stands in for a socket: records what is written, answers one canned HTTP response."""
+
+    def __init__(self, ip: str, record: dict, body: bytes = b"%PDF-1.4 hello"):
+        self.ip, self.record = ip, record
+        self.response = (b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
+                         + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+        record.setdefault("sent", b"")
+
+    def write(self, buffer, timeout=None):
+        self.record["sent"] += buffer
+
+    def read(self, max_bytes, timeout=None):
+        out, self.response = self.response[:max_bytes], self.response[max_bytes:]
+        return out
+
+    def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        self.record["server_hostname"] = server_hostname
+        return self
+
+    def close(self):
+        pass
+
+    def get_extra_info(self, info):
+        return None
+
+
+@pytest.fixture
+def rebinding(monkeypatch):
+    """resolve_host answers public on the first lookup, loopback/private afterwards; sockets are faked."""
+    import httpcore
+    state = {"lookups": 0, "answers": [[PUBLIC_IP], ["127.0.0.1"]], "connects": []}
+
+    def resolve(host):
+        state["lookups"] += 1
+        answers = state["answers"]
+        return answers[min(state["lookups"], len(answers)) - 1]
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        state["connects"].append((host, port))
+        return _FakeStream(host, state)
+
+    monkeypatch.setattr(A, "resolve_host", resolve)
+    # Sockets are fake (connect_tcp above), so the real request path can run without any network.
+    monkeypatch.setattr(httpcore.SyncBackend, "connect_tcp", connect_tcp)
+    monkeypatch.setattr(A.PinnedTransport, "handle_request", REAL_HANDLE_REQUEST)
+    return state
+
+
+def test_dns_rebinding_to_loopback_is_blocked_at_connect_time(rebinding):
+    client = A._client()
+    try:
+        got = A.fetch(client, "http://rebind.example.com/rfp.pdf", 1 << 20)
+    finally:
+        client.close()
+    assert rebinding["lookups"] == 2                         # validate_url, then the connect-time check
+    assert got.status == "failed" and "blocked" in got.error and "127.0.0.1" in got.error
+    assert rebinding["connects"] == []                       # no socket was ever opened, not even to the name
+
+
+@pytest.mark.parametrize("private", ["10.0.0.7", "169.254.169.254", "::1", "192.168.1.5"])
+def test_pinned_backend_refuses_any_private_answer(rebinding, private):
+    rebinding["answers"] = [[private]]
+    with pytest.raises(A.UnsafeURL):
+        A.PinnedBackend().connect_tcp("rebind.example.com", 443)
+    rebinding["answers"] = [[PUBLIC_IP, private]]            # one bad address among good ones: refused too
+    with pytest.raises(A.UnsafeURL):
+        A.PinnedBackend().connect_tcp("rebind.example.com", 443)
+    assert rebinding["connects"] == []
+
+
+def test_connection_is_pinned_to_the_validated_ip_keeping_host_and_sni(rebinding):
+    rebinding["answers"] = [[PUBLIC_IP]]
+    client = A._client()
+    try:
+        plain = A.fetch(client, "http://files.example.com/a.txt", 1 << 20)
+        tls = A.fetch(client, "https://secure.example.com/b.txt", 1 << 20)
+    finally:
+        client.close()
+    assert plain.status == "ok" and tls.status == "ok", (plain.error, tls.error)
+    # sockets went to the validated IP literal, never to a host name httpcore would resolve itself
+    assert rebinding["connects"] == [(PUBLIC_IP, 80), (PUBLIC_IP, 443)]
+    # ... while the Host header and TLS SNI / certificate name stay the original host
+    assert b"Host: files.example.com\r\n" in rebinding["sent"]
+    assert b"Host: secure.example.com\r\n" in rebinding["sent"]
+    assert rebinding["server_hostname"] == "secure.example.com"
+
+
+def test_real_client_is_pinned_and_ignores_env_proxies(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://10.0.0.1:3128")
+    monkeypatch.setenv("HTTP_PROXY", "http://10.0.0.1:3128")
+    client = A._client()
+    try:
+        assert isinstance(client._transport, A.PinnedTransport)
+        assert isinstance(client._transport._pool._network_backend, A.PinnedBackend)
+        assert not client._mounts                             # no proxy transport bypassing the pin
+    finally:
+        client.close()
 
 
 @pytest.mark.parametrize("name", ["../../etc/passwd", "..\\..\\windows\\system32", "a/b/c.pdf", "evil\x00.pdf",
@@ -568,7 +748,7 @@ def test_ensure_schema_adds_tables_and_columns_keeping_rows(fresh_db):
         conn.execute(text("DROP TABLE lead_attachments"))
         conn.execute(text("DROP TABLE attachment_sync_runs"))
         for col in ("pdf_traps_json", "pdf_brands_json", "pdf_td_synnex_tier", "pdf_attachments_parsed",
-                    "pdf_parsed_at"):
+                    "pdf_parsed_at", "pdf_checked_at"):
             conn.execute(text(f"ALTER TABLE opportunities DROP COLUMN {col}"))
     from sqlalchemy import inspect
     from scanner.db import ensure_schema
@@ -579,7 +759,7 @@ def test_ensure_schema_adds_tables_and_columns_keeping_rows(fresh_db):
         assert {"lead_attachments", "attachment_sync_runs"} <= set(insp.get_table_names())
         cols = {c["name"] for c in insp.get_columns("opportunities")}
         assert {"pdf_traps_json", "pdf_brands_json", "pdf_td_synnex_tier", "pdf_attachments_parsed",
-                "pdf_parsed_at"} <= cols
+                "pdf_parsed_at", "pdf_checked_at"} <= cols
         row = conn.execute(select(opportunities).where(opportunities.c.notice_id == "OLD-1")).one()
     assert row.title == "Laptops for OLD-1" and row.pdf_traps_json is None
 

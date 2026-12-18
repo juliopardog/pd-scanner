@@ -521,25 +521,27 @@ def refresh_prebid(findings: list[dict], now: Optional[datetime] = None) -> list
 
 
 # ------------------------------------------------------- TD SYNNEX brands ---
-# March 2026 TD SYNNEX Public Sector tiers, used when scanner.linecard has no
-# tier helper of its own. "direct" = bought straight from TD SYNNEX's own
-# authorization; "shared" = on the line card through the shared TD SYNNEX / DLT
+# March 2026 TD SYNNEX Public Sector tiers, kept in line with
+# config/td_synnex_linecard.json (tests check this). The line card stays the
+# authority: this map only decides the tier of brands the line card does not list.
+# "direct" = bought straight from TD SYNNEX's own authorization; "shared" = on the line card through the shared TD SYNNEX / DLT
 # (or secondary) channel. Keys are canonical display names; aliases map
 # spellings seen in solicitations.
 DIRECT_BRANDS: tuple[str, ...] = (
-    "Dell", "HP", "Lenovo", "Cisco", "Fortinet", "Juniper", "HPE", "Aruba", "Palo Alto Networks", "Verkada",
-    "Axis", "Logitech", "Poly", "Jabra", "APC", "Eaton", "Tripp Lite", "ViewSonic", "Samsung", "LG", "Microsoft",
-    "Adobe", "VMware", "Veeam", "Commvault", "CrowdStrike", "Proofpoint", "NetApp", "Pure Storage", "Nutanix",
-    "Synology", "QNAP", "Ubiquiti", "Ruckus", "Extreme Networks", "Check Point", "SonicWall", "WatchGuard",
-    "Sophos", "Trend Micro", "Trellix", "F5", "Citrix", "Splunk", "Dynatrace", "ServiceNow", "Red Hat", "SUSE",
-    "Brother", "Canon", "Epson", "Lexmark", "Xerox", "Kyocera", "Ricoh", "Sharp", "NEC", "Crestron", "Extron",
-    "Biamp", "QSC", "Shure", "Barco", "BenQ", "Promethean", "SMART Technologies", "OtterBox", "Kensington",
-    "StarTech", "C2G", "Belkin", "Panduit", "Leviton", "CommScope", "Corning", "Fluke",
+    "Dell", "HP", "Lenovo", "Fortinet", "Juniper", "Aruba", "Palo Alto Networks", "Verkada", "Axis", "Logitech",
+    "Poly", "Jabra", "APC", "Eaton", "Tripp Lite", "ViewSonic", "Samsung", "LG", "Microsoft", "Adobe", "VMware",
+    "Veeam", "Commvault", "Proofpoint", "Pure Storage", "Nutanix", "Synology", "QNAP", "Ubiquiti", "Ruckus",
+    "Check Point", "SonicWall", "WatchGuard", "Sophos", "Trellix", "F5", "Citrix", "SUSE", "Brother",
+    "Canon", "Epson", "Lexmark", "Xerox", "Kyocera", "Ricoh", "Sharp", "NEC", "Crestron", "Extron", "Biamp", "QSC",
+    "Shure", "Barco", "BenQ", "Promethean", "OtterBox", "Kensington", "StarTech", "C2G", "Belkin", "Panduit",
+    "Leviton", "CommScope", "Corning", "Fluke", "IBM", "NVIDIA", "Zscaler", "Acer", "ASUS", "Dynabook", "Ivanti",
+    "Broadcom", "Mitel", "Avaya", "Yealink", "Apple", "Intel", "Zoom",
 )
 SHARED_BRANDS: tuple[str, ...] = (
-    "Apple", "Google", "Amazon Web Services", "Oracle", "IBM", "Intel", "NVIDIA", "Zoom", "Okta", "Zscaler",
-    "Salesforce", "Autodesk", "Acer", "ASUS", "Dynabook", "Elastic", "Tenable", "Rapid7", "Ivanti", "SolarWinds",
-    "Broadcom", "Symantec", "Quest Software", "Mitel", "Avaya", "Yealink", "Hikvision",
+    "Google", "Amazon Web Services", "Oracle", "Okta", "Salesforce", "Autodesk",
+    "Elastic", "Tenable", "Rapid7", "SolarWinds", "Symantec", "Quest Software", "Hikvision", "Cisco", "HPE",
+    "CrowdStrike", "NetApp", "Extreme Networks", "Trend Micro", "Splunk", "Dynatrace", "ServiceNow",
+    "SMART Technologies", "Red Hat",
 )
 ALIASES: dict[str, str] = {
     "hp inc": "HP", "hewlett packard": "HP", "hewlett-packard": "HP",
@@ -628,17 +630,12 @@ _FALLBACK_RX: list[tuple[str, str, re.Pattern]] = [
 ]
 
 
-def _linecard_tier_helper():
-    """scanner.linecard's own tier function, when a newer line card ships one."""
+def _linecard():
     try:
         from . import linecard
+        return linecard
     except Exception:   # pragma: no cover - linecard is always present on main
         return None
-    for name in ("classify_tier", "brand_tier", "td_synnex_tier", "tier_for"):
-        fn = getattr(linecard, name, None)
-        if callable(fn):
-            return fn
-    return None
 
 
 def _norm_tier(v: Any) -> Optional[str]:
@@ -646,6 +643,45 @@ def _norm_tier(v: Any) -> Optional[str]:
         v = v.get("tier") or v.get("td_synnex_tier")
     v = str(v or "").strip().lower()
     return {"direct": "direct", "shared": "shared", "secondary": "shared", "none": "none"}.get(v)
+
+
+def _authoritative_vendor_tier(vendor: dict) -> Optional[str]:
+    """direct | shared for a vendor matched by scanner.linecard (its own vendor_tier), else None."""
+    lc = _linecard()
+    fn = getattr(lc, "vendor_tier", None) if lc is not None else None
+    try:
+        t = _norm_tier(fn(dict(vendor))) if callable(fn) else _norm_tier(vendor)
+    except Exception:
+        t = _norm_tier(vendor)
+    return t if t in ("direct", "shared") else None
+
+
+def linecard_tier_for_name(name: str) -> Optional[str]:
+    """The line card's direct | shared tier for one brand name (or a known alias), else None.
+
+    Looks the exact name up among scanner.linecard's vendor aliases (no fuzzy
+    text matching), so the fallback map is only used for brands the line card
+    does not list.
+    """
+    lc = _linecard()
+    if lc is None or not name:
+        return None
+    try:
+        m = lc.matcher()
+        names = {name, name.upper()} | {a for a, b in ALIASES.items() if b == name}
+        for n in names:
+            key = lc._key(n)
+            if not key:
+                continue
+            toks = tuple(key.split())
+            for al in m.index.get(toks[0], ()):
+                if al.kind == "vendor" and al.tokens == toks:
+                    t = _authoritative_vendor_tier(dict(m.brands[al.target]))
+                    if t:
+                        return t
+    except Exception:
+        return None
+    return None
 
 
 def _linecard_hits(text: str) -> tuple[list[dict], list[str]]:
@@ -666,25 +702,22 @@ def match_brands(text: str, max_chars: int = DEFAULT_MAX_CHARS) -> dict:
     matched brand is direct, else "shared" when any is shared, else "none".
     Brands come from scanner.linecard's conservative matcher plus a
     case-sensitive scan for distinctive names in the March 2026 tier map.
-    Each brand's tier: linecard's tier helper if it has one, else the map,
-    else the line-card channel (td_synnex = direct; shared / dlt = shared).
+    Each brand's tier: the line card's own tier (scanner.linecard.vendor_tier,
+    from config/td_synnex_linecard.json) whenever the line card lists the
+    brand; the hard-coded map only for brands the line card does not list.
     """
     text = (text or "")[:max_chars]
-    helper = _linecard_tier_helper()
     brands: dict[str, str] = {}             # display name -> tier
     vendors, gaps = _linecard_hits(text) if text.strip() else ([], [])
     for v in vendors:
         display = v.get("display") or v.get("name") or ""
         mapped = fallback_lookup(display) or fallback_lookup(v.get("name") or "")
         name = mapped[0] if mapped else display
-        tier = None
-        if helper is not None:
-            try:
-                tier = _norm_tier(helper(display))
-            except Exception:
-                tier = None
-        if tier in (None, "none"):
-            tier = mapped[1] if mapped else ("direct" if v.get("channel") == "td_synnex" else "shared")
+        tier = _authoritative_vendor_tier(v)
+        if tier is None:
+            tier = mapped[1] if mapped else None
+        if tier is None:
+            continue
         if brands.get(name) != "direct":
             brands[name] = tier
     for brand, tier, rx in _FALLBACK_RX:
@@ -694,13 +727,7 @@ def match_brands(text: str, max_chars: int = DEFAULT_MAX_CHARS) -> dict:
             ctx = _CONTEXT_REQUIRED.get(brand)
             if ctx is not None and not ctx.search(text[max(0, m.start() - 80): m.end() + 80]):
                 continue
-            t = None
-            if helper is not None:
-                try:
-                    t = _norm_tier(helper(brand))
-                except Exception:
-                    t = None
-            brands[brand] = t if t in ("direct", "shared") else tier
+            brands[brand] = linecard_tier_for_name(brand) or tier
             break
     direct = sorted(b for b, t in brands.items() if t == "direct")
     shared = sorted(b for b, t in brands.items() if t == "shared")

@@ -3,7 +3,10 @@
 `python -m scanner fetch-attachments` (and POST /api/attachments/fetch):
 
 1. picks leads: one --notice-id, or SAM.gov / GPR leads filtered by best score,
-   current status and "still open" (--active-only), best first, up to --limit;
+   current status and "still open" (--active-only), up to --limit: leads no
+   run has looked at yet first (best score first), then those looked at
+   longest ago (`opportunities.pdf_checked_at`), so successive runs move
+   through every matching lead;
 2. finds each lead's attachment URLs from what is already stored:
    SAM.gov: `notice_documents` (resource list read by scanner.documents) and a
    raw SAM payload when one is stored; if none, SAM.gov's public resources
@@ -11,7 +14,9 @@
    GPR: `gpr_events.attachments` of the event behind a `gpr-...` board lead;
 3. downloads each file under SCANNER_ATTACHMENTS_DIR with strict guards
    (http/https only, every host and redirect resolved and refused when private,
-   loopback, link-local, metadata ...; size cap on Content-Length and while
+   loopback, link-local, metadata ...; each socket is pinned to an address
+   validated at connect time, so DNS rebinding cannot reach a private address;
+   size cap on Content-Length and while
    streaming; timeouts; bounded retries; file names that cannot leave the dir);
 4. extracts the text (scanner.pdf_traps: pypdf, pdftotext fallback, page and
    character caps) and records trap badges and TD SYNNEX brand tiers per file
@@ -19,6 +24,8 @@
 
 Idempotent: a (notice, URL) already parsed is not downloaded again unless
 --force; a file whose sha256 matches an already-parsed file reuses that parse.
+A parse cut short by --max-pages or the character cap is redone (never reused)
+when a later run allows more than it read.
 One bad file is recorded (`failed`, `skipped_*`) and never stops the batch.
 Nothing here deletes, hides or rewrites a lead: only the nullable pdf_* columns
 are written. Attachment text is agency text: untrusted data, not instructions.
@@ -40,8 +47,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
+import httpcore
 import httpx
-from sqlalchemy import and_, func, insert, or_, select, update
+from sqlalchemy import and_, case, func, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from . import pdf_traps
@@ -125,13 +133,46 @@ def is_public_ip(addr: str) -> bool:
     return not any(ip in net for net in BLOCKED_NETWORKS if net.version == ip.version)
 
 
+def public_addresses(host: str, resolver: Optional[Callable[[str], list[str]]] = None) -> list[str]:
+    """The host's addresses, all of them public; raises UnsafeURL otherwise.
+
+    No blocked host names, and every address the host resolves to must be
+    public (no private, loopback, link-local, multicast, reserved, unspecified
+    or cloud-metadata address). Used by validate_url and again at connect time
+    by the pinned network backend, which connects to exactly these addresses.
+    """
+    host = (host or "").strip().strip("[]").rstrip(".").lower()
+    if not host:
+        raise UnsafeURL("URL has no host")
+    if host in BLOCKED_HOSTNAMES or host.endswith(BLOCKED_SUFFIXES):
+        raise UnsafeURL(f"host '{host}' is not allowed")
+    try:
+        literal = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        literal = None
+    if literal is not None:
+        addrs = [str(literal)]
+    else:
+        try:
+            addrs = list((resolver or resolve_host)(host))
+        except (OSError, UnicodeError) as e:
+            raise UnsafeURL(f"cannot resolve host '{host}': {type(e).__name__}") from None
+        if not addrs:
+            raise UnsafeURL(f"host '{host}' did not resolve")
+    bad = [a for a in addrs if not is_public_ip(a)]
+    if bad:
+        raise UnsafeURL(f"host '{host}' resolves to a non-public address ({bad[0]})")
+    return addrs
+
+
 def validate_url(url: str, resolver: Optional[Callable[[str], list[str]]] = None) -> str:
     """Return the URL if it may be fetched, else raise UnsafeURL.
 
-    http/https only, no user:password@, no blocked host names, and every
-    address the host resolves to must be public (no private, loopback,
-    link-local, multicast, reserved, unspecified or cloud-metadata address).
-    Called again for every redirect hop.
+    http/https only, no user:password@, and the host must pass
+    public_addresses(). Called again for every redirect hop. This is an early
+    check only: the real connection is pinned to addresses validated at
+    connect time (PinnedBackend), so a DNS answer that changes between this
+    lookup and the connection cannot reach a private address.
     """
     if not isinstance(url, str) or not url.strip():
         raise UnsafeURL("empty URL")
@@ -154,25 +195,49 @@ def validate_url(url: str, resolver: Optional[Callable[[str], list[str]]] = None
         raise UnsafeURL("URL has no host")
     if port is not None and not (0 < port < 65536):
         raise UnsafeURL("bad port")
-    if host in BLOCKED_HOSTNAMES or host.endswith(BLOCKED_SUFFIXES):
-        raise UnsafeURL(f"host '{host}' is not allowed")
-    try:
-        literal = ipaddress.ip_address(host)
-    except ValueError:
-        literal = None
-    if literal is not None:
-        addrs = [str(literal)]
-    else:
-        try:
-            addrs = (resolver or resolve_host)(host)
-        except (OSError, UnicodeError) as e:
-            raise UnsafeURL(f"cannot resolve host '{host}': {type(e).__name__}") from None
-        if not addrs:
-            raise UnsafeURL(f"host '{host}' did not resolve")
-    bad = [a for a in addrs if not is_public_ip(a)]
-    if bad:
-        raise UnsafeURL(f"host '{host}' resolves to a non-public address ({bad[0]})")
+    public_addresses(host, resolver)
     return url
+
+
+class PinnedBackend(httpcore.SyncBackend):
+    """httpcore network backend that only ever opens sockets to validated public IPs.
+
+    httpcore calls connect_tcp(host, port) with the URL's host name. We resolve
+    it here, once, refuse it unless every address is public, and connect to
+    one of those exact addresses. TLS is started afterwards with
+    server_hostname=<original host> (httpcore passes it to start_tls
+    separately), so SNI and certificate checks still use the real name, and
+    the HTTP Host header is unchanged. A DNS-rebinding host therefore cannot
+    swap in a private address between validation and connection.
+    """
+
+    def connect_tcp(self, host: str, port: int, timeout: Optional[float] = None,
+                    local_address: Optional[str] = None, socket_options: Any = None):
+        addrs = public_addresses(host)             # raises UnsafeURL: never falls back to the name
+        last: Optional[Exception] = None
+        for ip in addrs:
+            try:
+                return super().connect_tcp(ip, port, timeout=timeout, local_address=local_address,
+                                           socket_options=socket_options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as e:
+                last = e
+        assert last is not None
+        raise last
+
+
+class PinnedTransport(httpx.HTTPTransport):
+    """httpx transport whose connections all go through PinnedBackend. No proxy, no unix socket."""
+
+    def __init__(self, limits: httpx.Limits = httpx.Limits(max_connections=20, max_keepalive_connections=5)) -> None:
+        super().__init__(limits=limits, trust_env=False)
+        if not isinstance(getattr(self, "_pool", None), httpcore.ConnectionPool):
+            # httpx changed its layout: refuse to run unpinned (fail closed).
+            raise RuntimeError("cannot pin attachment downloads: unexpected httpx transport layout")
+        self._pool.close()
+        self._pool = httpcore.ConnectionPool(
+            ssl_context=httpx.create_ssl_context(trust_env=False), max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections, keepalive_expiry=limits.keepalive_expiry,
+            http1=True, http2=False, network_backend=PinnedBackend())
 
 
 def strip_secrets(url: str) -> str:
@@ -486,6 +551,8 @@ def fetch(client: httpx.Client, url: str, max_bytes: int, name_hint: Optional[st
     for attempt in range(retries + 1):
         try:
             return _fetch_once(client, url, max_bytes, name_hint, headers)
+        except UnsafeURL as e:          # refused at connect time (PinnedBackend): never retried
+            return Fetched("failed", final_url=url, error=_redact(f"blocked: {e}")[:500])
         except _Retry as e:
             last = str(e)
         except (httpx.TimeoutException, httpx.TransportError) as e:
@@ -591,6 +658,19 @@ class Options:
     now: datetime
 
 
+def covers(row: dict, opts: Options) -> bool:
+    """True when a stored extraction already read everything this run's limits allow.
+
+    A complete (not truncated) extraction always does. A truncated one does
+    only if it ran with page and character limits at least as large as now;
+    rows from before those limits were recorded count as not covering.
+    """
+    if not row.get("truncated"):
+        return True
+    pages, chars = row.get("max_pages_used"), row.get("max_chars_used")
+    return pages is not None and chars is not None and pages >= opts.max_pages and chars >= opts.max_chars
+
+
 def _extract(kind: str, data: bytes, opts: Options) -> dict:
     if kind == "pdf":
         return pdf_traps.extract_pdf_text(data, max_pages=opts.max_pages, max_chars=opts.max_chars)
@@ -608,7 +688,7 @@ def process_candidate(client: httpx.Client, notice_id: str, cand: Candidate, opt
     with engine.connect() as conn:
         existing = _get_row(conn, notice_id, url)
     if existing and not opts.force:
-        if existing["status"] == "parsed":
+        if existing["status"] == "parsed" and covers(existing, opts):
             return {"outcome": "unchanged", "status": "parsed"}
         if existing["status"] in ("skipped_unsupported", "downloaded"):    # downloaded = no text layer
             return {"outcome": "unchanged", "status": existing["status"]}
@@ -655,23 +735,29 @@ def process_candidate(client: httpx.Client, notice_id: str, cand: Candidate, opt
 
         if not opts.force:
             with engine.connect() as conn:
-                twin = conn.execute(select(lead_attachments).where(lead_attachments.c.sha256 == sha,
-                                                                   lead_attachments.c.status == "parsed")
-                                    .order_by((lead_attachments.c.notice_id == notice_id).desc(),
-                                              lead_attachments.c.id)).first()
+                la = lead_attachments.c
+                # Reuse only a parse that read everything this run may read: a complete one, or
+                # a truncated one made with limits at least as large as this run's.
+                twin = conn.execute(select(lead_attachments).where(
+                    la.sha256 == sha, la.status == "parsed",
+                    or_(la.truncated.is_(None), la.truncated.is_(False),
+                        and_(la.max_pages_used >= opts.max_pages, la.max_chars_used >= opts.max_chars)))
+                    .order_by((la.notice_id == notice_id).desc(), la.id)).first()
             if twin is not None:
                 t = dict(twin._mapping)
                 traps = [{**f, "source_filename": name} for f in _loads(t["trap_badges_json"], [])
                          if isinstance(f, dict)]
                 record("parsed", None, **meta, extractor_used=t["extractor_used"], page_count=t["page_count"],
                        extracted_chars=t["extracted_chars"], truncated=bool(t["truncated"]),
+                       max_pages_used=t["max_pages_used"], max_chars_used=t["max_chars_used"],
                        extracted_text=t["extracted_text"], trap_badges_json=json.dumps(traps),
                        brand_matches_json=t["brand_matches_json"], parsed_at=opts.now)
                 return {"outcome": "reused", "status": "parsed", "traps": len(traps), "downloaded": True}
 
         ext = _extract(kind, data, opts)
         common = {**meta, "extractor_used": ext.get("extractor_used"), "page_count": ext.get("page_count"),
-                  "extracted_chars": ext.get("extracted_chars"), "truncated": bool(ext.get("truncated"))}
+                  "extracted_chars": ext.get("extracted_chars"), "truncated": bool(ext.get("truncated")),
+                  "max_pages_used": opts.max_pages, "max_chars_used": opts.max_chars}
         if not (ext.get("text") or "").strip():
             r = record("downloaded", ext.get("error") or "no readable text (scanned image?)", **common)
             return {**r, "downloaded": True}
@@ -723,8 +809,15 @@ def resolve_notice_id(conn, notice_id: str) -> Optional[str]:
 
 def select_notices(conn, *, notice_id: Optional[str] = None, source: str = "all",
                    min_score: Optional[float] = None, statuses: Any = None, active_only: bool = False,
-                   limit: int = DEFAULT_LIMIT, now: Optional[datetime] = None) -> list[dict]:
-    """Leads to fetch, best score first. Read-only: nothing is hidden or changed."""
+                   limit: int = DEFAULT_LIMIT, now: Optional[datetime] = None,
+                   pending_first: bool = False) -> list[dict]:
+    """Leads to fetch, best score first. Read-only: nothing is hidden or changed.
+
+    pending_first (what a normal batch uses): leads no batch has looked at yet
+    come first (best score first among them), then the ones looked at longest
+    ago. So when more than `limit` leads match, each run moves on to the next
+    ones instead of picking the same top leads again.
+    """
     now = now or utcnow()
     cols = (opportunities.c.notice_id, opportunities.c.source, opportunities.c.solicitation_number,
             opportunities.c.sam_notice_id, opportunities.c.title)
@@ -747,8 +840,12 @@ def select_notices(conn, *, notice_id: Optional[str] = None, source: str = "all"
         q = q.where(or_(opportunities.c.response_deadline.is_(None), opportunities.c.response_deadline >= now),
                     opportunities.c.sam_cancelled_at.is_(None), opportunities.c.sam_archived_at.is_(None),
                     or_(opportunities.c.active.is_(None), func.lower(opportunities.c.active) != "no"))
-    q = q.order_by(func.coalesce(best.c.best, -1e9).desc(), opportunities.c.posted_at.desc(),
-                   opportunities.c.notice_id)
+    order = [func.coalesce(best.c.best, -1e9).desc(), opportunities.c.posted_at.desc(), opportunities.c.notice_id]
+    if pending_first:
+        # Older databases only have pdf_parsed_at; either one means "already looked at".
+        checked = func.coalesce(opportunities.c.pdf_checked_at, opportunities.c.pdf_parsed_at)
+        order = [case((checked.is_(None), 0), else_=1), checked.asc()] + order
+    q = q.order_by(*order)
     wanted = set()
     for s in _parse_statuses(statuses):
         wanted |= STATUS_ALIASES.get(s, {s})
@@ -773,9 +870,19 @@ def select_notices(conn, *, notice_id: Optional[str] = None, source: str = "all"
 
 # ===================================================================== run ===
 
+def _mark_checked(notice_id: str) -> None:
+    """Stamp pdf_checked_at (batch rotation) with the wall clock; only that column."""
+    with engine.begin() as conn:
+        conn.execute(update(opportunities).where(opportunities.c.notice_id == notice_id)
+                     .values(pdf_checked_at=utcnow()))
+
+
 def _client() -> httpx.Client:
     # follow_redirects=False: every hop is validated by hand (validate_url).
-    return httpx.Client(timeout=TIMEOUT, follow_redirects=False, headers={"User-Agent": USER_AGENT})
+    # PinnedTransport: every socket goes to an address validated at connect time (DNS rebinding).
+    # trust_env=False: no environment proxy may route around that.
+    return httpx.Client(transport=PinnedTransport(), timeout=TIMEOUT, follow_redirects=False, trust_env=False,
+                        headers={"User-Agent": USER_AGENT})
 
 
 def _seed_gpr(client: httpx.Client) -> None:
@@ -825,7 +932,8 @@ def run(*, notice_id: Optional[str] = None, source: str = "all", min_score: Opti
     try:
         with engine.connect() as conn:
             picked = select_notices(conn, notice_id=notice_id, source=source, min_score=min_score,
-                                    statuses=statuses, active_only=active_only, limit=limit, now=now)
+                                    statuses=statuses, active_only=active_only, limit=limit, now=now,
+                                    pending_first=not force)
         if notice_id and not picked:
             errors.append(f"notice {notice_id} not found")
         for opp in picked:
@@ -872,6 +980,7 @@ def run(*, notice_id: Optional[str] = None, source: str = "all", min_score: Opti
                 else:
                     counts["attachments_failed"] += 1
             agg = aggregate_lead(nid, now)
+            _mark_checked(nid)
             if agg:
                 item["td_synnex_tier"] = agg["td_synnex_tier"]
                 item["trap_codes"] = sorted({t["code"] for t in agg["traps"]})

@@ -261,14 +261,15 @@ def test_long_sentence_snippet_is_trimmed():
 def test_brand_tiers_direct():
     b = P.match_brands("Provide 40 Dell Latitude laptops, Cisco Catalyst 9300 switches and Verkada cameras.")
     assert b["td_synnex_tier"] == "direct"
-    assert {"Dell", "Cisco", "Verkada"} <= set(b["direct_brands"])
+    assert {"Dell", "Verkada"} <= set(b["direct_brands"])
+    assert "Cisco" in b["shared_brands"]        # line card: CISCO is shared
     assert set(b["matched_brands"]) == set(b["direct_brands"]) | set(b["shared_brands"])
 
 
 def test_brand_tiers_shared_only():
-    b = P.match_brands("Licenses for Zscaler Internet Access and Okta Workforce Identity.")
+    b = P.match_brands("Licenses for Splunk Enterprise and Okta Workforce Identity.")
     assert b["td_synnex_tier"] == "shared"
-    assert b["direct_brands"] == [] and {"Zscaler", "Okta"} <= set(b["shared_brands"])
+    assert b["direct_brands"] == [] and {"Splunk", "Okta"} <= set(b["shared_brands"])
 
 
 def test_brand_tiers_none_and_non_linecard():
@@ -284,17 +285,57 @@ def test_brand_matching_is_conservative():
     assert b["matched_brands"] == []
 
 
-def test_linecard_channel_drives_tier_for_unmapped_brand():
-    # Panduit is both in the March 2026 map (direct) and on the line card (td_synnex channel).
+def test_linecard_channel_drives_tier():
+    # Panduit: line card td_synnex (direct). Extreme Networks: line card shared.
     b = P.match_brands("Panduit patch panels and Extreme Networks switches.")
-    assert "Panduit" in b["direct_brands"] and "Extreme Networks" in b["direct_brands"]
+    assert "Panduit" in b["direct_brands"] and "Extreme Networks" in b["shared_brands"]
 
 
-def test_linecard_tier_helper_is_used_when_present(monkeypatch):
+def _linecard_tier(text):
     from scanner import linecard
-    monkeypatch.setattr(linecard, "classify_tier", lambda name: "shared", raising=False)
+    vs = linecard.tag_text({"documents": text}, linecard.matcher())["vendors"]
+    assert vs, text
+    return linecard.vendor_tier(vs[0])
+
+
+def test_cisco_and_hpe_keep_the_line_card_shared_tier():
+    # Regression: the hard-coded map used to override the line card and report Direct.
+    for text, brand in (("Cisco Catalyst 9300 switches", "Cisco"), ("HPE ProLiant DL380 servers", "HPE"),
+                        ("Hewlett Packard Enterprise ProLiant servers", "HPE")):
+        b = P.match_brands(text)
+        assert _linecard_tier(text) == "shared"
+        assert b["td_synnex_tier"] == "shared", (text, b)
+        assert brand in b["shared_brands"] and brand not in b["direct_brands"]
+
+
+def test_direct_vendors_report_direct():
+    for text, brand in (("Dell Latitude 5450 laptops", "Dell"), ("Fortinet FortiGate 100F firewalls", "Fortinet")):
+        b = P.match_brands(text)
+        assert _linecard_tier(text) == "direct"
+        assert b["td_synnex_tier"] == "direct" and brand in b["direct_brands"]
+
+
+def test_pdf_naming_cisco_and_hpe_reports_shared():
+    pdf = make_pdf([["Request for Quote."], ["Provide Cisco Catalyst 9300 switches and HPE ProLiant servers."]])
+    out = P.analyze(P.extract_pdf_text(pdf), "RFQ.pdf", now=NOW)
+    assert out["brands"]["td_synnex_tier"] == "shared"
+    assert {"Cisco", "HPE"} <= set(out["brands"]["shared_brands"]) and out["brands"]["direct_brands"] == []
+
+
+def test_line_card_vendor_tier_is_authoritative(monkeypatch):
+    from scanner import linecard
+    monkeypatch.setattr(linecard, "vendor_tier", lambda v: "shared")
     b = P.match_brands("Dell Latitude laptops.")
     assert b["td_synnex_tier"] == "shared" and "Dell" in b["shared_brands"]
+
+
+def test_fallback_map_agrees_with_line_card():
+    assert P.linecard_tier_for_name("Cisco") == "shared" and P.linecard_tier_for_name("HPE") == "shared"
+    assert P.linecard_tier_for_name("Dell") == "direct"
+    drift = [(b, t, P.linecard_tier_for_name(b))
+             for t, group in (("direct", P.DIRECT_BRANDS), ("shared", P.SHARED_BRANDS)) for b in group
+             if P.linecard_tier_for_name(b) not in (None, t)]
+    assert drift == [], drift
 
 
 def test_merge_brands():
