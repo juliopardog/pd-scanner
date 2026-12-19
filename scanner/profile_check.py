@@ -43,7 +43,7 @@ GATE_SECTIONS = {
 GATE_KEYS = set(GATE_SECTIONS) | {"enabled", "questions", "flags", "fail", "review", "jev_second_opinion"}
 SV_ALERT_KEYS = {"enabled", "business_days", "optional"}
 WATCH_KEYS = {"enabled", "track_labels", "alert_labels", "sync_labels", "sync_interval_hours", "grace_days",
-              "max_notices"}
+              "max_notices", "not_found_archive_after"}
 VALUE_KEYS = {"enabled", "max_spread_ratio", "office_min_awards", "office_medium_awards", "agency_min_awards",
               "predecessor_from_likely_current", "resell_lanes", "resell_tracks", "resell_note", "needed"}
 VALUE_NEEDED = {"capture", "bid", "resell"}
@@ -827,7 +827,7 @@ def _check_watch(w: Any) -> list[str]:
         bad = [x for x in v if x not in WATCH_LABELS]
         if bad:
             errors.append(f"watch.{key}: unknown label(s) {bad} (labels: {', '.join(sorted(WATCH_LABELS))})")
-    for key, lo in (("grace_days", 0), ("max_notices", 1)):
+    for key, lo in (("grace_days", 0), ("max_notices", 1), ("not_found_archive_after", 0)):
         v = w.get(key)
         if v is not None and (not isinstance(v, int) or isinstance(v, bool) or v < lo):
             errors.append(f"watch.{key} must be a whole number >= {lo}")

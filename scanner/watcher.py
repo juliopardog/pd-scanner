@@ -46,6 +46,16 @@ Rules (docs/SCAN_GAPS_SPEC.md, Gap 2):
 * A failed or 404 history / detail / resources call sets the notice UNKNOWN
   ("... not 'no change'"), keeps the last good snapshot, and is retried on the
   next scan. A failed check never reports "no change".
+* Gone: when SAM.gov answers "not found" (HTTP 404 or 410, not a timeout or a 5xx)
+  on `watch.not_found_archive_after` checks in a row (default 3;
+  SCANNER_WATCH_NOT_FOUND_ARCHIVE_AFTER overrides, 0 turns it off), the watch is
+  set GONE (`gone_at`, plain-English `status_detail`) and the lead's
+  amendment_status GONE, so it stops counting as UNKNOWN. A GONE notice is not
+  polled by the daily run, the UNKNOWN retry or the sync; the watch row, its last
+  snapshot and the lead are kept. Rows stuck UNKNOWN from before this rule (at
+  least that many failures, the last one a 404/410) are set GONE at the start of
+  the next run without another SAM call. A manual check from the notice page
+  still runs; if SAM answers again the watch is back to normal.
 * A deadline given as a date with no time is taken as 11:59 PM ET, LOW confidence.
 
 Calls go >= 1 s apart, are retried up to 3 times, and are counted by kind with
@@ -88,7 +98,9 @@ ET = ZoneInfo("America/New_York")
 DEFAULTS = {"enabled": True, "track_labels": ["interested", "research", "bid"],
             "alert_labels": ["interested", "research", "bid"],
             "sync_labels": ["interested", "research", "bid"], "sync_interval_hours": 2,
-            "grace_days": 1, "max_notices": 150}
+            "grace_days": 1, "max_notices": 150, "not_found_archive_after": 3}
+NOT_FOUND_STATUSES = (404, 410)
+GONE = "GONE"
 
 UNKNOWN_TEXT = {
     "history": "SAM history unavailable, amendment state UNKNOWN, not 'no change'",
@@ -99,6 +111,32 @@ UNKNOWN_TEXT = {
 
 def config(profile: dict) -> dict:
     return {**DEFAULTS, **(profile.get("watch") or {})}
+
+
+def gone_after(profiles: Optional[dict[str, dict]] = None) -> int:
+    """Consecutive SAM "not found" answers before a watch is set GONE (0 = never).
+    SCANNER_WATCH_NOT_FOUND_ARCHIVE_AFTER wins; else the first profile's
+    watch.not_found_archive_after; else 3."""
+    import os
+    raw = (os.getenv("SCANNER_WATCH_NOT_FOUND_ARCHIVE_AFTER") or "").strip()
+    if raw:
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            pass
+    for profile in (profiles or {}).values():
+        try:
+            return max(0, int(config(profile)["not_found_archive_after"]))
+        except (TypeError, ValueError):
+            break
+    return int(DEFAULTS["not_found_archive_after"])
+
+
+def gone_text(count: int, since: Optional[datetime]) -> str:
+    when = f" (since {_local(_iso(since))})" if since else ""
+    return (f"SAM.gov answered \"not found\" on {count} checks in a row{when}. The notice was probably "
+            "withdrawn or replaced, so the watcher stopped checking it. The lead and its last saved "
+            "details are kept. Use \"Check SAM.gov now\" on the notice to look again.")
 
 
 # --------------------------------------------------------------- parsing ---
@@ -358,9 +396,14 @@ def diff(old: Optional[dict], new: dict, manual_deadline: Optional[datetime] = N
 # ------------------------------------------------------------------ HTTP ---
 
 class CheckFailed(Exception):
-    def __init__(self, kind: str, detail: str):
+    def __init__(self, kind: str, detail: str, http_status: Optional[int] = None):
         super().__init__(f"{kind}: {detail}")
-        self.kind, self.detail = kind, detail
+        self.kind, self.detail, self.http_status = kind, detail, http_status
+
+    @property
+    def not_found(self) -> bool:
+        """SAM itself answered 404/410 (not a timeout, a 5xx or bad JSON)."""
+        return self.http_status in NOT_FOUND_STATUSES
 
 
 class SamClient:
@@ -379,29 +422,29 @@ class SamClient:
         self._last = time.monotonic()
 
     def get_json(self, kind: str, url: str) -> dict:
-        last = "no response"
+        last, status = "no response", None
         for attempt in range(RETRIES + 1):
             self._wait()
             try:
                 r = self.client.get(url, headers={"Accept": ACCEPT})
             except httpx.HTTPError as e:
                 self.counter.record(kind, ok=False)
-                last = type(e).__name__
+                last, status = type(e).__name__, None
                 continue
             if r.status_code == 200:
                 try:
                     body = r.json()
                 except ValueError:
                     self.counter.record(kind, ok=False)
-                    last = "not JSON"
+                    last, status = "not JSON", None
                     continue
                 self.counter.record(kind, ok=True)
                 return body
             self.counter.record(kind, ok=False)
-            last = f"HTTP {r.status_code}"
+            last, status = f"HTTP {r.status_code}", r.status_code
             if r.status_code in (400, 401, 403, 404, 410):   # retrying won't help
                 break
-        raise CheckFailed(kind, last)
+        raise CheckFailed(kind, last, http_status=status)
 
 
 # ------------------------------------------------------------- tracking ---
@@ -454,6 +497,8 @@ def tracked(profiles: dict[str, dict], now: Optional[datetime] = None,
                         continue
                     if r.sam_cancelled_at is not None or r.status == "CANCELLED":
                         continue      # resolved on SAM.gov: stays flagged and listed, not re-watched
+                    if r.status == GONE:
+                        continue      # SAM keeps answering "not found"; a manual check still runs
                     if only_unknown and r.status != "UNKNOWN":
                         continue
                     if sync:
@@ -485,9 +530,12 @@ def _save_watch(conn, notice_id: str, values: dict) -> None:
             "last_checked_at"), **values))
 
 
-def check_notice(sam: SamClient, notice_id: str, now: Optional[datetime] = None) -> dict:
-    """Check one notice. Returns {status, diffs, snapshot?, detail}; stores the outcome."""
+def check_notice(sam: SamClient, notice_id: str, now: Optional[datetime] = None,
+                 not_found_after: Optional[int] = None) -> dict:
+    """Check one notice. Returns {status, diffs, snapshot?, detail}; stores the outcome.
+    `not_found_after`: consecutive 404/410 answers that set the watch GONE (default gone_after())."""
     now = now or utcnow()
+    limit = gone_after() if not_found_after is None else int(not_found_after)
     with engine.connect() as conn:
         opp = conn.execute(select(opportunities.c.sam_notice_id, opportunities.c.solicitation_number,
                                   opportunities.c.source)
@@ -508,12 +556,30 @@ def check_notice(sam: SamClient, notice_id: str, now: Optional[datetime] = None)
         res = resources_list(sam.get_json("resources", RESOURCES_URL.format(id=latest_id)))
     except CheckFailed as e:
         text = f"{UNKNOWN_TEXT.get(e.kind, 'SAM check failed, state UNKNOWN, not no change')} ({e.detail})"
+        # Only an answer of 404/410 from SAM counts toward GONE; any other failure breaks the run.
+        before = prev.get("not_found_count")
+        if before is None and prev.get("status") == "UNKNOWN" and _NOT_FOUND_DETAIL.search(
+                prev.get("status_detail") or ""):
+            before = prev.get("failures")   # a row from before not_found_count: see archive_stuck
+        not_found = int(before or 0) + 1 if e.not_found else 0
+        status = "UNKNOWN"
+        values = {"status_detail": text, "last_checked_at": now, "not_found_count": not_found,
+                  "failures": int(prev.get("failures") or 0) + 1}
+        if prev.get("status") == GONE and not e.not_found:
+            # A timeout or 5xx says nothing new about a notice SAM already calls "not found".
+            status = GONE
+            values.update(not_found_count=int(prev.get("not_found_count") or 0),
+                          status_detail=prev.get("status_detail") or text)
+        elif e.not_found and limit and not_found >= limit:
+            status = GONE
+            gone = as_utc(prev.get("gone_at")) or now
+            values.update(gone_at=gone, status_detail=f"{gone_text(not_found, gone)} Last answer: {text}"[:4000])
+        values["status"] = status
         with engine.begin() as conn:
-            _save_watch(conn, notice_id, {"status": "UNKNOWN", "status_detail": text, "last_checked_at": now,
-                                          "failures": int(prev.get("failures") or 0) + 1})
+            _save_watch(conn, notice_id, values)
             conn.execute(update(opportunities).where(opportunities.c.notice_id == notice_id)
-                         .values(amendment_status="UNKNOWN"))
-        return {"status": "UNKNOWN", "diffs": [], "detail": text}
+                         .values(amendment_status=status))
+        return {"status": status, "diffs": [], "detail": values["status_detail"]}
 
     snap = snapshot(hist, detail, res, sol)
     manual = as_utc(prev.get("manual_deadline"))
@@ -526,7 +592,7 @@ def check_notice(sam: SamClient, notice_id: str, now: Optional[datetime] = None)
         "snapshot": snap, "amendment_number": snap["amendment_number"],
         "amendment_basis": snap["amendment_basis"], "amendment_verify": snap["amendment_verify"],
         "deadline_confidence": snap["deadline_confidence"], "deadline_note": snap["deadline_note"],
-        "failures": 0, "last_checked_at": now, "last_ok_at": now}
+        "failures": 0, "not_found_count": 0, "gone_at": None, "last_checked_at": now, "last_ok_at": now}
     opp_values: dict = {"amendment_status": status}
     # Cancelled / archived flags: set once, when first seen; the lead itself is untouched.
     if snap["cancelled"]:
@@ -730,6 +796,47 @@ def due(now: Optional[datetime] = None) -> bool:
     return done is None
 
 
+_NOT_FOUND_DETAIL = re.compile(r"\(HTTP (?:404|410)\)\s*$")
+
+
+def archive_stuck(profiles: Optional[dict[str, dict]] = None, now: Optional[datetime] = None,
+                  not_found_after: Optional[int] = None) -> list[str]:
+    """Set GONE the watches already stuck UNKNOWN from before the not-found rule: at least
+    `not_found_after` consecutive failures, the latest one SAM answering 404/410. No SAM call.
+    Keeps every row; only the watch status and the lead's amendment_status change."""
+    now = now or utcnow()
+    limit = gone_after(profiles) if not_found_after is None else int(not_found_after)
+    if not limit:
+        return []
+    done: list[str] = []
+    with engine.begin() as conn:
+        rows = conn.execute(select(notice_watch.c.notice_id, notice_watch.c.failures, notice_watch.c.status_detail,
+                                   notice_watch.c.not_found_count)
+                            .where(notice_watch.c.status == "UNKNOWN", notice_watch.c.failures >= limit)).all()
+        for r in rows:
+            if not _NOT_FOUND_DETAIL.search(r.status_detail or ""):
+                continue
+            # Before not_found_count existed, the failures can't be told apart; the last one was a
+            # 404/410, so they count as not-found. Once tracked, the tracked count decides.
+            count = int(r.failures or 0) if r.not_found_count is None else int(r.not_found_count)
+            if count < limit:
+                continue
+            conn.execute(update(notice_watch).where(notice_watch.c.notice_id == r.notice_id).values(
+                status=GONE, gone_at=now, not_found_count=count,
+                status_detail=f"{gone_text(count, None)} Last answer: {r.status_detail}"[:4000]))
+            conn.execute(update(opportunities).where(opportunities.c.notice_id == r.notice_id,
+                                                     opportunities.c.amendment_status == "UNKNOWN")
+                         .values(amendment_status=GONE))
+            done.append(r.notice_id)
+    return done
+
+
+def gone_count() -> int:
+    with engine.connect() as conn:
+        return conn.execute(select(func.count()).select_from(notice_watch)
+                            .where(notice_watch.c.status == GONE)).scalar() or 0
+
+
 def sync_due(profiles: dict[str, dict], now: Optional[datetime] = None) -> int:
     """How many labelled open notices the every-scan sync would check now."""
     return len(tracked(profiles, now=now, sync=True))
@@ -750,6 +857,8 @@ def run(profiles: Optional[dict[str, dict]] = None, notice_ids: Optional[list[st
     `sync` checks the labelled open notices due for the every-scan sync."""
     profiles = profiles if profiles is not None else load_profiles()
     started = utcnow()
+    limit = gone_after(profiles)
+    newly_gone = archive_stuck(profiles, now=started, not_found_after=limit)
     todo = tracked(profiles, notice_ids=notice_ids, only_unknown=only_unknown, sync=sync)
     counter = CallCounter(KEYLESS)
     mode = "notices" if notice_ids else ("unknown_retry" if only_unknown else ("sync" if sync else "daily"))
@@ -757,7 +866,8 @@ def run(profiles: Optional[dict[str, dict]] = None, notice_ids: Optional[list[st
              "tracked": len(todo), "checked": 0, "ok": 0, "changed": 0, "cancelled": 0, "unknown": 0,
              "baseline": 0, "revalidation_alerts": 0, "logged_only": 0, "alerts_failed": 0,
              "attachments_reread": 0, "stopped_early": False, "resent": 0,
-             "newly_cancelled": 0, "amended": 0, "rechecked": None}
+             "newly_cancelled": 0, "amended": 0, "rechecked": None, "gone": 0,
+             "archived_not_found": newly_gone}
     own = client is None
     client = client or httpx.Client(timeout=60, follow_redirects=True,
                                     headers={"User-Agent": documents.USER_AGENT})
@@ -773,11 +883,15 @@ def run(profiles: Optional[dict[str, dict]] = None, notice_ids: Optional[list[st
             nid, pid = t["notice_id"], t["profile_id"]
             with engine.connect() as conn:
                 had = (_watch_row(conn, nid) or {}).get("snapshot") is not None
-            out = check_notice(sam, nid)
+                was_gone = (_watch_row(conn, nid) or {}).get("status") == GONE
+            out = check_notice(sam, nid, not_found_after=limit)
             stats["checked"] += 1
             st = out["status"]
-            stats[{"OK": "ok", "CHANGED": "changed", "CANCELLED": "cancelled", "UNKNOWN": "unknown"}[st]] += 1
-            if st != "UNKNOWN" and not had:
+            stats[{"OK": "ok", "CHANGED": "changed", "CANCELLED": "cancelled", "UNKNOWN": "unknown",
+                   GONE: "gone"}[st]] += 1
+            if st == GONE and not was_gone:
+                stats["archived_not_found"].append(nid)
+            if st not in ("UNKNOWN", GONE) and not had:
                 stats["baseline"] += 1
             if echo:
                 echo(f"{nid}: {st} {out['detail'][:160]}")

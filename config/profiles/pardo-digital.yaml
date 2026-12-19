@@ -548,6 +548,8 @@ watch:
   sync_interval_hours: 2              # skip a notice checked less than this long ago (0 = every scan)
   grace_days: 1                       # keep watching this many days past the deadline
   max_notices: 150                    # per run (3 calls each, >= 1 s apart)
+  not_found_archive_after: 3          # SAM answers "not found" (HTTP 404/410) this many checks in a row:
+                                      # stop checking it (status GONE; lead kept). 0 = never
 
 # ---- Solicitation-document gate (Gap 4) --------------------------------------
 # Rule-based "quick gate" on the SAM description + the attachment text already

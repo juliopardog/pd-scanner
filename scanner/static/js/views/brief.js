@@ -14,6 +14,7 @@ function watchLine(w) {
   if (!w) return "";
   const s = w.by_status || {};
   const parts = ["CHANGED", "CANCELLED", "UNKNOWN", "OK"].filter((k) => s[k]).map((k) => `${k} ${num(s[k])}`);
+  if (s.GONE) parts.push(`${num(s.GONE)} no longer on SAM.gov`);
   return html`<div><span class="label">SAM amendment watch</span> ${w.last_daily_run_at ? `checked ${fmtWhen(w.last_daily_run_at)}` : "not run yet"}${parts.length ? ` · ${parts.join(" · ")}` : ""}</div>`;
 }
 

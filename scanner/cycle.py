@@ -105,6 +105,12 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
             step("deadlines", deadlines.run(profiles, dry_run=dry_run))
         except Exception as e:
             step("deadlines", f"error: {type(e).__name__}: {e}"[:500])
+        try:   # auto-close: archive past-deadline unsubmitted bids from Readiness (local only, reversible)
+            from . import autoclose
+            if autoclose.enabled():
+                step("auto_close", autoclose.summary(autoclose.run(dry_run=dry_run)))
+        except Exception as e:
+            step("auto_close", f"error: {type(e).__name__}: {e}"[:500])
         step("notify", notify.run(profiles, digest=digest, dry_run=dry_run))
         try:   # newtab.backlog. Read-only toward leads; a failed send is not a failed scan.
             from . import backlog

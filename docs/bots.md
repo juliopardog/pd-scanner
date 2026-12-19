@@ -323,6 +323,29 @@ Events:
 You are never woken by your own change. Failed deliveries are retried each scan, up
 to 6 attempts.
 
+**Batched `status.decided`.** When Julio (or a bot) decides many proposals in a row, you get
+one POST instead of one per decision. The first decision still arrives at once with the usual
+body. Decisions that follow within `SCANNER_WEBHOOK_DEBOUNCE_SECONDS` (default 20; 0 turns
+batching off) are held until that long has passed since the newest one (at most 5 windows
+after the oldest), then sent together. The batch is a normal `status.decided` body for the
+newest decision, so a receiver that ignores the new fields still works, plus:
+
+```json
+{
+  "event": "status.decided", "event_id": 812, "notice_id": "abc123", "payload": {"proposal": {...}},
+  "...": "the other usual fields, for the newest decision",
+  "batch": true,
+  "batch_count": 20,
+  "events": [ {"event": "status.decided", "event_id": 793, "notice_id": "...", "payload": {...}, "...": "..."},
+              "... one full body per decision, oldest first, the last one the same as the top level" ],
+  "untrusted_fields": ["payload", "events[].payload"]
+}
+```
+
+`X-Scanner-Event` stays `status.decided` and both signatures cover the raw body as
+usual. Walk `events` when `batch` is true; otherwise read the body as before. A failed
+batch is retried as one batch. Other events are never batched.
+
 Manage subscriptions:
 - `GET /subscriptions` lists yours.
 - `PATCH /subscriptions/{id} {"active": false}` pauses one.

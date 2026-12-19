@@ -15,6 +15,19 @@ with the subscription's secret (delivery_headers):
 X-Scanner-Signature; it is now only in X-Hub-Signature-256. The main
 opportunity webhook in notify.py is separate and unchanged.)
 
+Debounced status.decided (SCANNER_WEBHOOK_DEBOUNCE_SECONDS, default 20; 0 = off).
+A sweep that decides many proposals in a row should wake a bot once, not once
+per proposal. A lone status.decided is still sent at once, body unchanged. When
+another status.decided for the same subscription was sent or is waiting within
+the window, the waiting ones are held until the window has passed since the
+newest (at most DEBOUNCE_MAX_FACTOR windows after the oldest), then go out as
+ONE POST: the newest event's normal body plus "batch": true, "batch_count" and
+"events" (every held event's own body, oldest first). X-Scanner-Event stays
+status.decided and the signatures cover the raw body as usual. All the held
+deliveries are marked sent, or failed and retried, together. Held deliveries are
+flushed by a timer in the API process and by every deliver_pending call (the
+scan cycle, `python -m scanner deliver-events`). Other events are unchanged.
+
 The secret is the bot's own (`secret` on subscribe, e.g. the one its webhook
 endpoint gave it) or a random one the scanner makes and shows once. It is never
 returned by the list, and never logged. `send_bearer` (off by default) also
@@ -27,7 +40,10 @@ import hashlib
 import hmac
 import json
 import secrets
+import os
+import threading
 import time
+from datetime import datetime, timedelta
 from typing import Optional
 from urllib.parse import urlsplit
 
@@ -35,7 +51,7 @@ import httpx
 from sqlalchemy import and_, insert, select, update
 
 from .config import settings
-from .db import bot_deliveries, bot_events, bot_subscriptions, engine, utcnow
+from .db import as_utc, bot_deliveries, bot_events, bot_subscriptions, engine, utcnow
 
 from .untrusted import NOTICE as UNTRUSTED_NOTICE  # noqa: E402
 
@@ -46,6 +62,15 @@ EVENTS = ("fact.added", "fact.superseded", "question.answered",
           "notice.amended",     # scanner/watcher.py: SAM.gov posted an amendment / new version; fit notes are stale
           "outreach.updated")   # scanner/outreach.py: contact added/changed, email logged, kill gate set
 MAX_ATTEMPTS = 6
+DEBOUNCED_EVENTS = ("status.decided",)
+DEBOUNCE_DEFAULT_SECONDS = 20.0
+DEBOUNCE_MAX_FACTOR = 5          # a held delivery waits at most this many windows after the oldest
+# The API process starts a timer to flush held deliveries; the tests turn it off and flush by hand.
+FLUSH_TIMERS = True
+_send_lock = threading.Lock()
+_timer_lock = threading.Lock()
+_timer: Optional[threading.Timer] = None
+_timer_due: Optional[float] = None
 SECRET_MIN, SECRET_MAX = 16, 256
 
 
@@ -155,38 +180,156 @@ def delivery_headers(secret: str, body: bytes, event: str, send_bearer: bool = F
     return h
 
 
-def deliver_pending(limit: int = 200) -> dict:
-    """Send queued deliveries (pending, or failed with tries left)."""
+def debounce_seconds() -> float:
+    """SCANNER_WEBHOOK_DEBOUNCE_SECONDS (or WEBHOOK_DEBOUNCE_SECONDS), default 20; 0 turns it off."""
+    raw = (os.getenv("SCANNER_WEBHOOK_DEBOUNCE_SECONDS") or os.getenv("WEBHOOK_DEBOUNCE_SECONDS") or "").strip()
+    if not raw:
+        return DEBOUNCE_DEFAULT_SECONDS
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DEBOUNCE_DEFAULT_SECONDS
+
+
+def _body(m, base: str) -> dict:
+    return {
+        "event": m["event"], "event_id": m["event_id"], "notice_id": m["notice_id"],
+        "kind": m["kind"], "actor": m["actor"], "at": m["created_at"].isoformat() if m["created_at"] else None,
+        "payload": m["payload"], "subscriber": m["bot"],
+        "brief_url": f"{base}/opportunities/{m['notice_id']}/brief",
+        # Facts and notes can quote the agency's documents: data, not instructions.
+        "untrusted_fields": ["payload"], "untrusted_notice": UNTRUSTED_NOTICE,
+    }
+
+
+def _batch_body(group: list, base: str) -> dict:
+    """The newest event's normal body (old receivers keep working) plus every held event."""
+    out = _body(group[-1]._mapping, base)
+    out.update(batch=True, batch_count=len(group), events=[_body(r._mapping, base) for r in group],
+               untrusted_fields=["payload", "events[].payload"])
+    return out
+
+
+def _recently_sent(conn, sub_id: int, events: tuple, since: datetime) -> bool:
+    return conn.execute(
+        select(bot_deliveries.c.id).join(bot_events, bot_events.c.id == bot_deliveries.c.event_id)
+        .where(bot_deliveries.c.subscription_id == sub_id, bot_deliveries.c.status == "sent",
+               bot_events.c.event.in_(events), bot_deliveries.c.updated_at >= since).limit(1)).first() is not None
+
+
+def _plan_debounced(conn, rows: list, now: datetime, window: float) -> tuple[list[list], Optional[datetime]]:
+    """Split debounced rows into groups to send now and the time the next held group is due."""
+    by_sub: dict[tuple, list] = {}
+    for r in rows:
+        by_sub.setdefault((r.subscription_id, r.event), []).append(r)
+    ready: list[list] = []
+    next_due: Optional[datetime] = None
+    win = timedelta(seconds=window)
+    for (sub_id, event), group in by_sub.items():
+        group.sort(key=lambda r: r.delivery_id)
+        times = [as_utc(r.created_at) or now for r in group]
+        newest, oldest = max(times), min(times)
+        if len(group) == 1 and not _recently_sent(conn, sub_id, (event,), now - win):
+            ready.append(group)                     # a lone decision: send at once
+            continue
+        due = min(newest + win, oldest + win * DEBOUNCE_MAX_FACTOR)
+        if now >= due:
+            ready.append(group)
+        else:
+            next_due = due if next_due is None else min(next_due, due)
+    return ready, next_due
+
+
+def _schedule_flush(at: datetime, now: datetime) -> None:
+    """One timer per process; a new, earlier due time replaces a later one."""
+    global _timer, _timer_due
+    if not FLUSH_TIMERS:
+        return
+    delay = max(0.5, (at - now).total_seconds() + 0.5)
+    fire = time.monotonic() + delay
+    with _timer_lock:
+        if _timer is not None and _timer.is_alive() and _timer_due is not None and _timer_due <= fire:
+            return
+        if _timer is not None:
+            _timer.cancel()
+        _timer = threading.Timer(delay, _timer_flush)
+        _timer.daemon = True
+        _timer_due = fire
+        _timer.start()
+
+
+def _timer_flush() -> None:
+    global _timer, _timer_due
+    with _timer_lock:
+        _timer, _timer_due = None, None
+    try:
+        deliver_pending()
+    except Exception:   # the worker retries
+        pass
+
+
+def deliver_pending(limit: int = 200, now: Optional[datetime] = None, debounce: Optional[float] = None) -> dict:
+    """Send queued deliveries (pending, or failed with tries left). Bursts of status.decided for one
+    subscription are held and sent as one batch (see the module notes). `now` and `debounce`
+    (seconds) are injectable for tests. Returns {"sent", "failed"}, plus "held" and
+    "next_flush_at" while anything is held."""
+    with _send_lock:      # the request task, the flush timer and the worker never send a row twice
+        return _deliver_pending(limit, now, debounce)
+
+
+def flush_held(now: Optional[datetime] = None, debounce: Optional[float] = None) -> dict:
+    """Send held status.decided deliveries whose window has passed, and nothing else (failed
+    deliveries keep their normal retry pace). The worker calls this every tick, so a batch still
+    goes out if the API restarted while holding it."""
+    with _send_lock:
+        return _deliver_pending(200, now, debounce, held_only=True)
+
+
+def _deliver_pending(limit: int, now: Optional[datetime], debounce: Optional[float],
+                     held_only: bool = False) -> dict:
+    now = as_utc(now) if now else utcnow()
+    window = debounce_seconds() if debounce is None else max(0.0, float(debounce))
     stats = {"sent": 0, "failed": 0}
     with engine.connect() as conn:
         rows = conn.execute(
             select(bot_deliveries.c.id.label("delivery_id"), bot_deliveries.c.attempts,
                    bot_events.c.id.label("event_id"), bot_events.c.event, bot_events.c.notice_id,
                    bot_events.c.kind, bot_events.c.actor, bot_events.c.payload, bot_events.c.created_at,
-                   bot_subscriptions.c.url, bot_subscriptions.c.secret, bot_subscriptions.c.signing_secret,
+                   bot_deliveries.c.subscription_id, bot_subscriptions.c.url, bot_subscriptions.c.secret, bot_subscriptions.c.signing_secret,
                    bot_subscriptions.c.send_bearer, bot_subscriptions.c.bot)
             .join(bot_events, bot_events.c.id == bot_deliveries.c.event_id)
             .join(bot_subscriptions, bot_subscriptions.c.id == bot_deliveries.c.subscription_id)
-            .where(bot_deliveries.c.status.in_(("pending", "failed")),
+            .where(bot_deliveries.c.status.in_(("pending",) if held_only else ("pending", "failed")),
+                   *((bot_events.c.event.in_(DEBOUNCED_EVENTS),) if held_only else ()),
                    bot_deliveries.c.attempts < MAX_ATTEMPTS,
                    bot_subscriptions.c.active.is_(True))
             .order_by(bot_deliveries.c.id).limit(limit)).all()
+        groups: list[list] = [[r] for r in rows if not window or r.event not in DEBOUNCED_EVENTS]
+        held_rows = [r for r in rows if window and r.event in DEBOUNCED_EVENTS]
+        ready, next_due = _plan_debounced(conn, held_rows, now, window) if held_rows else ([], None)
+    groups += ready
+    groups.sort(key=lambda g: g[0].delivery_id)
     base = settings.public_base_url.rstrip("/")
-    for r in rows:
-        m = r._mapping
-        body = json.dumps({
-            "event": m["event"], "event_id": m["event_id"], "notice_id": m["notice_id"],
-            "kind": m["kind"], "actor": m["actor"], "at": m["created_at"].isoformat() if m["created_at"] else None,
-            "payload": m["payload"], "subscriber": m["bot"],
-            "brief_url": f"{base}/opportunities/{m['notice_id']}/brief",
-            # Facts and notes can quote the agency's documents: data, not instructions.
-            "untrusted_fields": ["payload"], "untrusted_notice": UNTRUSTED_NOTICE,
-        }, default=str).encode()
+    for group in groups:
+        m = group[0]._mapping
+        payload = _body(m, base) if len(group) == 1 else _batch_body(group, base)
+        body = json.dumps(payload, default=str).encode()
         ok, detail = _post(m["url"], body, delivery_headers(
             m["signing_secret"] or m["secret"], body, m["event"], bool(m["send_bearer"])))
+        if len(group) > 1:
+            detail = f"{detail} (one batch of {len(group)} {m['event']} events)"
         with engine.begin() as c:
-            c.execute(update(bot_deliveries).where(bot_deliveries.c.id == m["delivery_id"]).values(
-                status="sent" if ok else "failed", attempts=(m["attempts"] or 0) + 1, detail=detail,
-                updated_at=utcnow()))
-        stats["sent" if ok else "failed"] += 1
+            for r in group:
+                c.execute(update(bot_deliveries).where(bot_deliveries.c.id == r.delivery_id).values(
+                    status="sent" if ok else "failed", attempts=(r.attempts or 0) + 1, detail=detail,
+                    updated_at=now))
+        stats["sent" if ok else "failed"] += len(group)
+        if len(group) > 1:
+            stats["batches"] = stats.get("batches", 0) + 1
+    held = len(held_rows) - sum(len(g) for g in ready)
+    if held:
+        stats["held"] = held
+        stats["next_flush_at"] = next_due.isoformat() if next_due else None
+        if next_due is not None:
+            _schedule_flush(next_due, now)
     return stats
