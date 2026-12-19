@@ -297,8 +297,11 @@ def test_down_rank_never_hides_a_shown_notice(profile):
     "This is a brand name only requirement.",
 ])
 @pytest.mark.parametrize("code", [None, "SBA", "SBP"])
-def test_oem_resale_penalised_for_unrestricted_and_non_vet(profile, plain, phrase, code):
+def test_oem_resale_penalised_for_unrestricted_and_non_vet(profile, phrase, code):
     kw = dict(RESELL, description=f"Deliver 40 laptops. {phrase}", set_aside_code=code)
+    # Keep the SBA hardware boost on both sides to isolate the OEM penalty.
+    plain = copy.deepcopy(profile)
+    plain["discovery"]["oem_resale"]["enabled"] = False
     r, before = s(notice(**kw), profile), s(notice(**kw), plain)
     assert "OEM_AUTHORIZATION" in r["flags"], r["reasons"]
     assert before["score"] - r["score"] == pytest.approx(pts(profile, "oem_resale"))

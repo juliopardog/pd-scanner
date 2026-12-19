@@ -478,6 +478,8 @@ intake:
 # Remove a sub-block (or set `enabled: false`) to turn that rule off; missing
 # keys take the defaults in scanner/scoring.py (DISCOVERY_DEFAULTS).
 discovery:
+  hardware_psc: {enabled: true, points: 3, flag: HARDWARE_PSC, pscs: ["7E20", "7B22", "7G21", "7B20"]}
+  sba_hardware: {enabled: true, points: 3, flag: SBA_HARDWARE, set_aside_codes: [SBA], max_value: 25000}
   enabled: true
   fast_win: {enabled: true, points: 8, max_value: 25000, flag: FAST_WIN}
   # 1a. SDVOSB / VOSB set-asides (Pardo is SBA VetCert SDVOSB + VOSB since

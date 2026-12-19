@@ -75,6 +75,8 @@ LANE_KEYS = {"label", "track", "geography", "flooring_dominant", "never_no_bid",
 LANE_GEOGRAPHY = {"onsite", "remote", "delivery", "states"}
 # discovery re-aim (Dec 12 audit; scanner/scoring.py DISCOVERY_DEFAULTS): sub-block -> its keys
 DISCOVERY_BLOCKS = {
+    "hardware_psc": {"enabled", "points", "flag", "pscs"},
+    "sba_hardware": {"enabled", "points", "flag", "set_aside_codes", "max_value"},
     "vet_set_aside": {"enabled", "points", "codes"},
     "va_nco7": {"enabled", "points", "flag", "solicitation_prefixes", "office_regex", "tracks", "naics"},
     "hubzone_watch": {"enabled", "points", "flag", "set_aside_codes", "text_regex", "tracks"},
@@ -843,7 +845,7 @@ def _check_discovery(profile: dict, d: Any) -> list[str]:
     tracks exist. HUBZone stays watch-only: its codes may not be in set_asides."""
     if not isinstance(d, dict):
         return ["'discovery' must be a mapping (enabled, vet_set_aside, va_nco7, hubzone_watch, "
-                "low_priority_naics, oem_resale, fast_win)"]
+                "low_priority_naics, oem_resale, fast_win, hardware_psc, sba_hardware)"]
     known = set(DISCOVERY_BLOCKS) | {"enabled"}
     errors = [f"discovery: unknown key '{k}' (known: {', '.join(sorted(known))})" for k in d if k not in known]
     if "enabled" in d and not isinstance(d["enabled"], bool):
@@ -862,17 +864,17 @@ def _check_discovery(profile: dict, d: Any) -> list[str]:
         errors += [f"{w}: unknown key '{k}' (known: {', '.join(sorted(keys))})" for k in b if k not in keys]
         if "enabled" in b and not isinstance(b["enabled"], bool):
             errors.append(f"{w}.enabled must be true or false")
-        if name == "fast_win":
+        if name in ("fast_win", "sba_hardware"):
             limit = b.get("max_value", 25000)
             if not _num(limit) or not 0 < limit < float("inf"):
                 errors.append(f"{w}.max_value must be positive and finite")
-            if b.get("flag", "FAST_WIN") != "FAST_WIN":
+            if name == "fast_win" and b.get("flag", "FAST_WIN") != "FAST_WIN":
                 errors.append(f"{w}.flag must be FAST_WIN")
         if "points" in b and (not _num(b["points"]) or not 0 <= b["points"] <= 50):
             errors.append(f"{w}.points must be a number from 0 to 50, got {b['points']!r}")
         if "flag" in b and not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(b["flag"])):
             errors.append(f"{w}.flag '{b['flag']}' must be UPPER_SNAKE_CASE")
-        for k in ("codes", "solicitation_prefixes", "set_aside_codes", "naics"):
+        for k in ("pscs", "codes", "solicitation_prefixes", "set_aside_codes", "naics"):
             if k in b:
                 errors += _str_list(f"{w}.{k}", b[k])
         if "partners_on_file" in b and not (isinstance(b["partners_on_file"], list) and all(

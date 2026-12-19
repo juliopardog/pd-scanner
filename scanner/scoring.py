@@ -331,6 +331,8 @@ def _geography(mode: str, lane_cfg: dict, loc: dict, targets: dict, title: str, 
 VET_CODES = ("SDVOSBC", "SDVOSBS", "VOSBC", "VOSB", "VSA", "VSS")   # Pardo: VetCert SDVOSB + VOSB
 HUBZONE_WATCH_TEXT = "HUBZone watch (certification pending, not bid-ready)"
 DISCOVERY_DEFAULTS = {
+    "hardware_psc": {"points": 3, "flag": "HARDWARE_PSC", "pscs": ["7E20", "7B22", "7G21", "7B20"]},
+    "sba_hardware": {"points": 3, "flag": "SBA_HARDWARE", "set_aside_codes": ["SBA"], "max_value": 25000},
     "fast_win": {"points": 8, "max_value": 25000, "flag": "FAST_WIN"},
     "vet_set_aside": {"points": 5, "codes": list(VET_CODES)},
     "va_nco7": {
@@ -422,6 +424,27 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
     def tag(name: str) -> None:
         if name not in flags:
             flags.append(name)
+
+    psc = (opp.get("psc") or "").strip().upper()
+    cfg = _disc_block(profile, "hardware_psc")
+    # The SBA rule uses the list independently of the PSC point award.
+    block = profile["discovery"].get("hardware_psc") or {}
+    listed = psc in {x.upper() for x in block.get("pscs", DISCOVERY_DEFAULTS["hardware_psc"]["pscs"])}
+    if cfg and listed:
+        boost += cfg["points"]
+        tag(cfg["flag"])
+        reasons.append(f"+{cfg['points']:g} IT hardware PSC {psc}")
+
+    cfg = _disc_block(profile, "sba_hardware")
+    if (cfg and code == "SBA" and code in cfg["set_aside_codes"]
+            and (listed or track_id == "resell_supply" or nmr.is_hardware(naics, title, body, opp.get("type")))):
+        from .fast_win import estimate, metadata
+        value = estimate(opp, metadata(opp))
+        if value is None or value <= cfg["max_value"]:
+            boost += cfg["points"]
+            tag(cfg["flag"])
+            why = "no posted estimate" if value is None else f"estimated at ${value:,.2f}"
+            reasons.append(f"+{cfg['points']:g} Total small business hardware, {why}")
 
     cfg = _disc_block(profile, "fast_win")
     if cfg:
