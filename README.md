@@ -477,6 +477,15 @@ of this changes a lead, and there is no delete. Three new tables
 (`outreach_contacts`, `outreach_messages`, `outreach_gates`) are created on start;
 existing tables are not altered.
 
+**Leads tracked by hand stay visible.** `POST /opportunities/manual` stores a Sources
+Sought / RFI, an email or SLED bid, or a vendor-portal posting if it is new (matched by
+notice id or solicitation number, like `/opportunities/ingest`), then pins it with a
+status (`bid` or `research`) and a note. Pins live in statuses and notes, which scans
+never write. The dashboard's Opportunities list and the Brief's research tabs keep any
+lead whose status is `bid` or `research`, even when the scorer rates it not useful or
+SAM's date has passed (`keep_pinned=true` on `GET /opportunities`). Curl example:
+[docs/bots.md](docs/bots.md#pin-a-lead-you-track-by-hand). No database change.
+
 **The four bots.** Each is a `role: bot` account with its own token, kept in its own
 variable on the bot box:
 

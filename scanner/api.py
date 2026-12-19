@@ -28,7 +28,7 @@ import yaml
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import auth as authlib
@@ -831,6 +831,11 @@ def _board_item(row):
     return apply_opportunity(item)
 
 
+# Statuses that keep a lead in the default lists whatever its score or SAM date says:
+# someone is tracking it by hand (BidSculper's note, Dec 2026).
+PINNED_LABELS = ("bid", "research")
+
+
 @app.get("/opportunities")
 def list_opportunities(
     fast_win: Optional[bool] = None,
@@ -877,8 +882,12 @@ def list_opportunities(
     offset: int = 0,
     sam_cancelled: Optional[bool] = Query(
         default=None, description="true: only notices cancelled on SAM.gov; false: leave them out"),
+    keep_pinned: bool = Query(
+        default=False, description="true: also list leads whose status is bid or research whatever their "
+                                   "bucket or SAM date (tracked by hand). The dashboard's lists send it"),
 ) -> dict:
     pid = _profile_id(profile)
+    keep = keep_pinned is True
     # A manual rejection stays listed after the score drops and after the deadline.
     if rejected:
         bucket = ["interested", "maybe", "not_useful"]
@@ -905,6 +914,10 @@ def list_opportunities(
     in_bucket = scores.c.bucket.in_(buckets)
     if also_labels and not rejected:
         in_bucket = or_(in_bucket, fbl.c.label.in_(also_labels))
+    # Tracked by hand (bid or research): never hidden by a low score or SAM's past date.
+    pinned = fbl.c.label.in_(PINNED_LABELS) if keep and not rejected else None
+    if pinned is not None:
+        in_bucket = or_(in_bucket, pinned)
     conds = [scores.c.profile_id == pid, in_bucket, scores.c.score >= min_score]
     if track:
         conds.append(scores.c.track == track)
@@ -933,7 +946,8 @@ def list_opportunities(
         conds.append(opportunities.c.updated_at >= _utc_param(updated_since))
     if open_only:
         conds.append(or_(opportunities.c.response_deadline.is_(None),
-                         opportunities.c.response_deadline >= func.now()))
+                         opportunities.c.response_deadline >= func.now(),
+                         *((pinned,) if pinned is not None else ())))
     if set_aside:
         conds.append(opportunities.c.set_aside_code.in_([s.upper() for s in set_aside]))
     if due_within_days is not None:
@@ -1074,7 +1088,7 @@ def command_center(profile: Optional[str] = None,
         due_within_days=None, sort="deadline", labels=["bid"], exclude_labels=None, also_labels=None,
         rejected=False, mine=True, unanswered=False, linecard_match=None, has_gap=None, credit_fit=None,
         line_card_tier=None, nmr_sweet_spot=False, has_traps=False, exclude_traps=False,
-        limit=bids_limit, offset=0, sam_cancelled=None)
+        limit=bids_limit, offset=0, sam_cancelled=None, keep_pinned=False)
     return {
         "profile": pid,
         "generated_at": utcnow().isoformat(),
@@ -1688,6 +1702,51 @@ def ingest_opportunity(body: IngestIn, response: Response, who: str = Depends(ca
         raise HTTPException(e.status, e.message) from None
     response.status_code = status
     return payload
+
+
+class ManualPin(BaseModel):
+    """A lead tracked by hand: stored if new, then pinned with a label and a note."""
+    model_config = ConfigDict(extra="forbid")
+    notice_id: Optional[str] = Field(default=None, max_length=64)
+    solicitation_number: Optional[str] = Field(default=None, max_length=128)
+    title: Optional[str] = Field(default=None, max_length=4000)
+    agency: Optional[str] = Field(default=None, max_length=255)
+    source: str = Field(description="sam_rfi | sam | email | sled_manual | vendor_portal | fedconnect | gpr | dibbs | other")
+    notice_type: Optional[str] = Field(default=None, description="rfi | sources_sought | rfq | rfb | rfp | other")
+    due_date: Optional[datetime] = None
+    url: Optional[str] = Field(default=None, max_length=2000)
+    label: Optional[str] = Field(default=None, description="bid | research | market_research | tracking")
+    naics: Optional[str] = Field(default=None, max_length=8)
+    set_aside: Optional[str] = Field(default=None, max_length=16)
+    bot_note: Optional[str] = Field(default=None, max_length=4000)
+    lookup: bool = Field(default=False, description="ask SAM.gov to fill blanks (uses the small daily allowance)")
+
+
+@app.post("/opportunities/manual", status_code=201)
+def pin_manual_lead(body: ManualPin, response: Response, background: BackgroundTasks,
+                    who: Who = Depends(auth)) -> dict:
+    """Pin a lead tracked by hand (Sources Sought / RFI, an email or SLED bid, a vendor
+    portal posting). New: stored and scored like POST /opportunities/ingest (201).
+    Already stored, matched by notice id or solicitation number: left as it is (200).
+    Either way `label` becomes its status and `bot_note` a note under your name, unless
+    they are already there. Scans never clear either, and a lead labelled bid or
+    research stays in the default lists even when rated not useful or past SAM's date.
+
+        POST /opportunities/manual
+        {"notice_id": "1301433178", "solicitation_number": "1301433178", "source": "sam_rfi",
+         "notice_type": "rfi", "title": "NAVSUP KVM Sources Sought", "agency": "NAVSUP",
+         "due_date": "2027-01-09T17:00:00-05:00", "label": "research",
+         "bot_note": "Real response date is Jan 9 per the RFI attachment; SAM shows Dec 18."}
+    """
+    from .manual_pin import PinError, pin
+    from .record_api import _deliver
+    try:
+        code, out = pin(body.model_dump(), who)
+    except PinError as e:
+        raise HTTPException(e.status, e.message) from None
+    response.status_code = code
+    background.add_task(_deliver)
+    return out
 
 
 class ManualLead(BaseModel):

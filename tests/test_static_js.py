@@ -149,3 +149,12 @@ def test_recompetes_hashes():
             assert.equal(route.params.agency, "Air Force");
         }
     """], cwd=JS, check=True)
+
+
+def test_dashboard_keeps_leads_tracked_by_hand():
+    """Bid or Research leads stay on the Opportunities list and the Brief's research tabs
+    even when rated not useful or past SAM's date (keep_pinned)."""
+    opps = (JS / "views/opportunities.js").read_text(encoding="utf-8")
+    assert "keep_pinned: true" in opps
+    brief = (JS / "views/brief.js").read_text(encoding="utf-8")
+    assert brief.count("keep_pinned: true") == 2
