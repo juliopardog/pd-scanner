@@ -6,6 +6,7 @@ import {
   setAsideBadge, skeleton, staleNoteBadge, toast, trackName, TZ,
 } from "../ui.js";
 import { compsTable, intelSection, recompeteBadge } from "./awardintel.js";
+import { actionBlock, bindActionButtons } from "./approvals.js";
 
 const WATCH_STATUS = {
   OK: "no change since the last check", CHANGED: "changed on SAM.gov: re-validate", CANCELLED: "CANCELLED on SAM.gov",
@@ -388,6 +389,19 @@ function changeLine(c) {
   return html`<li class="change">${c.label}: <span class="from">${fmt(c.from)}</span> → <strong>${fmt(c.to)}</strong></li>`;
 }
 
+// ------------------------------------------------- Staged actions ---
+
+/** Work a bot staged on this lead for Julio's OK (Approvals). Shown on top while any waits. */
+function stagedCard(items) {
+  const waiting = items.filter((a) => a.waiting_on_julio).length;
+  return html`<section class="card staged-card" id="staged-actions">
+    <div class="section-head"><h2>Staged actions</h2>
+      <span class="label">${waiting ? `${waiting} waiting on you` : `${items.length} decided`}</span></div>
+    <p class="small muted" style="margin:0">Approving sends nothing by itself. The bot that owns it does the send and logs it.</p>
+    ${items.map((a) => actionBlock(a, { withLead: false }))}
+  </section>`;
+}
+
 // ------------------------------------------------- Outreach & Quotes ---
 const OC_ROLES = ["Installer", "Supplier", "Teaming", "Buyer"];
 const OC_STATUSES = ["Sent", "Waiting", "Replied", "Quoted", "Blocked", "No-bid", "Selected"];
@@ -620,6 +634,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
     <div class="grid-2 section detail-grid">
       <div class="stack" style="gap:24px">
+        ${(d.staged_actions || []).length ? stagedCard(d.staged_actions) : ""}
+
         ${hasOutreach ? outreachCard(d.outreach, d.outreach_summary, o.notice_id) : ""}
 
         ${summaryCard(d.summary, o.notice_id)}
@@ -730,6 +746,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
   if (exp) exp.addEventListener("click", () => { el.querySelector("#desc").classList.toggle("open"); exp.textContent = exp.textContent === "Show all" ? "Show less" : "Show all"; });
 
   wireOutreach(el, o.notice_id, (d.outreach && d.outreach.contacts) || [], () => { if (isCurrent()) render(el, { arg, ctx, isCurrent }); });
+  const staged = el.querySelector(".staged-card");
+  if (staged) bindActionButtons(staged, async () => { if (isCurrent()) await render(el, { arg, ctx, isCurrent }); });
 
   const sb = el.querySelector("[data-summarize]");
   if (sb) sb.addEventListener("click", async () => {

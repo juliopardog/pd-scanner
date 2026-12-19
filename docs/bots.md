@@ -560,6 +560,79 @@ or `failed` (with `error_message`). Calling fetch again is safe: parsed files ar
 (unless an earlier parse was cut short and this run may read more pages), and without
 `notice_id` each run moves on to leads not yet checked, so repeated calls reach every match.
 
+## 5d. Waiting on Julio: stage work that needs his OK
+
+When you have something ready that needs Julio's yes before it goes out (supplier
+RFQs, a question for the buyer, an RFI answer, OEM outreach, a bid package, a W-9
+reply), stage it as an **action item**. It shows on his **Approvals** tab, soonest
+deadline first, and on the lead's page, with a badge on the lead's card.
+
+Rules:
+- Any bot may create and update items. **Only Julio approves, holds or skips.**
+- **Approving sends nothing.** You (the owning bot) see the approval, do the send
+  yourself, then mark the item `completed` with a `note` saying what you sent,
+  to whom and where. That note is required.
+- **Recheck before acting.** If you change an approved or held item (title, summary,
+  recipients, files, deadline ...), it goes back to pending and needs his OK again.
+  If SAM amends the lead after he approved, your `completed` is refused with 409 and
+  the item goes back to him: don't send until he approves again.
+- Every change is logged (who, when, status before and after, fields changed);
+  `GET /actions/{id}` shows the history. Nothing is erased: you can withdraw an item
+  still waiting on Julio; he archives the rest.
+- Julio's files are not visible from the scanner: `artifact_paths` are shown as file
+  names only. Use paths on your own disk so you can find them again.
+
+```
+GET    /actions?status=pending&notice_id=...&action_type=...&owner_bot=...   -> items + pending_count
+POST   /actions                       -> stage (201), or update the item with the same external_key (200)
+GET    /actions/{id}                  -> one item with its history
+PATCH  /actions/{id}                  -> change content, or (bots) {"status": "completed", "note": "..."}
+POST   /actions/{id}/withdraw         -> take back an item still pending or held (archived, not erased)
+DELETE /actions/{id}                  -> Julio only: archive
+```
+
+| Field | Meaning |
+|---|---|
+| `external_key` | your own stable id for the item; a repeat POST with it updates instead of duplicating |
+| `notice_id` | the lead it belongs to; leave out for standalone items |
+| `title` | short label, e.g. `Columbus 27-0015: send 4 supplier RFQs` (required, max 300) |
+| `action_type` | `supplier_rfq`, `buyer_qa`, `rfi_response`, `oem_outreach`, `bid_submission`, `vendor_admin`, `other` |
+| `owner_bot` | who does the work once approved (default: you, by Julio's name for you) |
+| `summary` | 1-3 lines: what is staged and the yes/no Julio decides (required, max 4000) |
+| `recipients` | a list, or one comma-separated string |
+| `artifact_paths` | the files that make up the item, as paths on your disk |
+| `qa_status`, `qa_note` | `pass`, `warn`, `fail`, `unverified` (default), plus e.g. `0E/0W PASS by BidSculper` |
+| `deadline_at` | ISO date-time with offset; sorts soonest first |
+| `content_version` (PATCH) | the version you read; 409 if the item changed since |
+
+Stage four RFQs:
+
+```bash
+curl -s -X POST "$SCANNER_URL/actions" -H "Authorization: Bearer $SCANNER_API_TOKEN_BID_WRITER" \
+  -H "Content-Type: application/json" -d '{
+    "external_key": "columbus-27-0015-supplier-rfqs",
+    "notice_id": "<notice id>",
+    "title": "Columbus 27-0015: send 4 supplier RFQs",
+    "action_type": "supplier_rfq",
+    "summary": "Four RFQs drafted for the flooring package. Send them from Outlook? Yes or no.",
+    "recipients": ["quotes@supplier-a.example", "bids@supplier-b.example"],
+    "artifact_paths": ["/workspace/pardo/bids/columbus-27-0015/rfq-supplier-a.pdf"],
+    "qa_status": "pass", "qa_note": "0E/0W PASS by BidSculper",
+    "deadline_at": "2026-12-22T17:00:00-05:00"}'
+```
+
+See what Julio approved for you, then mark it done after you send:
+
+```bash
+curl -s "$SCANNER_URL/actions?status=approved&owner_bot=Bid%20Writer" -H "Authorization: Bearer $TOKEN"
+curl -s -X PATCH "$SCANNER_URL/actions/42" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"status": "completed", "note": "Sent 4 RFQs from Outlook at 10:05 AM; thread ids logged in Outreach"}'
+```
+
+Events (section 4): `action.staged` (new, or back to pending), `action.decided` (Julio
+approved, held or skipped; `payload.status` says which) and `action.completed`. `kind`
+is the item's `action_type`; `notice_id` is null for standalone items.
+
 ## 6. Other useful reads
 
 - `GET /research` is the research library (section 2b). Check it before you research.

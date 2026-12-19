@@ -5,6 +5,7 @@ import {
   trackName, trapBadges,
 } from "../ui.js";
 import { compsLine } from "./awardintel.js";
+import { waitingBadge } from "./common.js";
 
 const SET_ASIDES = { sdvosb: ["SDVOSBC", "SDVOSBS"], va: ["VSA", "VSS"], sb: ["SBA", "SBP"] };
 const PAGE = 50;
@@ -102,7 +103,7 @@ function row(o) {
   return html`
   <a class="orow" href="#/opp/${encodeURIComponent(o.notice_id)}">
     <div class="c-score">${scoreRing(o.score, { size: "sm", bucket: o.bucket })}</div>
-    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)} ${o.rejection_reason ? labelBadge(o.rejection_reason) : ""} ${samCancelledBadge(o)}</div>
+    <div class="c-title"><div class="t">${o.title}</div><div class="s">${agency(o)} ${jevChip(o)} ${laneBadge(o.lane)} ${captureBadge(o.pursuit)} ${o.rejection_reason ? labelBadge(o.rejection_reason) : ""} ${waitingBadge(o)} ${samCancelledBadge(o)}</div>
       ${tagLine(o)}
       ${o.rejection_note ? html`<div class="s">${o.rejection_note}</div>` : ""}
       ${compsLine(o.comps, "s")}

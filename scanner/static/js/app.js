@@ -5,6 +5,7 @@ import { ago, esc, fmtWhen, html, icon, mount, untilText } from "./ui.js";
 const NAV = [
   ["brief", "Brief", "brief"],
   ["needs", "Needs Julio", "alert", "Needs"],
+  ["approvals", "Approvals", "check", "Approve"],
   ["opportunities", "Opportunities", "opps", "Opps"],
   ["pipeline", "Pipeline", "pipeline"],
   ["readiness", "Readiness", "clock", "Ready"],
@@ -22,6 +23,7 @@ const VIEWS = {
   settings: "./views/settings.js",
   gpr: "./views/gpr.js",
   needs: "./views/needs.js",
+  approvals: "./views/approvals.js",
   recompetes: "./views/recompetes.js",
   distributors: "./views/distributors.js",
   portals: "./views/portals.js",
@@ -30,7 +32,7 @@ const VIEWS = {
 };
 const NAV_OF = { opp: "opportunities", recompetes: "expiring" };
 
-const state = { system: null, user: null, pendingProposals: 0, needsJulio: 0, settings: null };
+const state = { system: null, user: null, pendingProposals: 0, needsJulio: 0, approvals: 0, settings: null };
 let root, contentEl, bannerEl, routeToken = 0, sysTimer;
 
 // ------------------------------------------------------------- routing ---
@@ -53,6 +55,7 @@ const ctx = {
   async settings() { if (!state.settings) state.settings = await get("/settings"); return state.settings; },
   setPending(n) { state.pendingProposals = n; paintNavCounts(); },
   setNeeds(n) { state.needsJulio = n; paintNavCounts(); },
+  setApprovals(n) { state.approvals = n; paintNavCounts(); },
 };
 
 async function route() {
@@ -122,6 +125,11 @@ function paintNavCounts() {
     el.textContent = state.needsJulio;
     el.title = `${state.needsJulio} proposal(s) and question(s) waiting for you`;
   });
+  root.querySelectorAll('[data-count="approvals"]').forEach((el) => {
+    el.hidden = !state.approvals;
+    el.textContent = state.approvals;
+    el.title = `${state.approvals} staged item(s) waiting for your OK`;
+  });
   root.querySelectorAll('[data-count="bots"]').forEach((el) => {
     el.hidden = !state.pendingProposals;
     el.textContent = state.pendingProposals;
@@ -169,6 +177,7 @@ async function loadSystem() {
 async function loadCounts() {
   try { const b = await get("/bots"); state.pendingProposals = b.pending_proposals; paintNavCounts(); } catch { /* ignore */ }
   try { const n = await get("/needs-julio"); state.needsJulio = n.counts.proposals + n.counts.questions; paintNavCounts(); } catch { /* ignore */ }
+  try { const a = await get("/actions", { status: "pending", limit: 1 }); state.approvals = a.pending_count; paintNavCounts(); } catch { /* ignore */ }
 }
 
 // --------------------------------------------------------------- auth ---

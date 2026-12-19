@@ -477,6 +477,26 @@ of this changes a lead, and there is no delete. Three new tables
 (`outreach_contacts`, `outreach_messages`, `outreach_gates`) are created on start;
 existing tables are not altered.
 
+**Approvals (Waiting on Julio).** Work a bot has ready that needs Julio's yes (supplier
+RFQs, buyer questions, RFI answers, OEM outreach, a bid package, a W-9 reply) is staged
+with `POST /actions` and shows on the dashboard's **Approvals** tab, soonest deadline
+first, with a count in the menu, a *Staged actions* section on the lead page and a
+"waiting on you" badge on the lead's card. Bots create and update items; only Julio
+approves, holds or skips (dashboard or owner token). Approving sends nothing: the bot
+that owns the item does the send and marks it `completed` with a note. A change to an
+approved item, or a SAM amendment after approval, sends it back to Julio. Every change
+is an `action_events` row (who, when, status before and after, fields changed) besides
+the audit log, and DELETE archives instead of erasing. Bots' file paths show as file
+names only: the bots' bid folders are not mounted on the scanner. Two new tables
+(`action_items`, `action_events`) are created on start; existing tables are not altered.
+API and curl examples: [docs/bots.md section 5d](docs/bots.md#5d-waiting-on-julio-stage-work-that-needs-his-ok).
+
+```bash
+# Julio, from a terminal with the owner token: approve item 42
+curl -s -X PATCH "$SCANNER_URL/actions/42" -H "Authorization: Bearer $OWNER_TOKEN" \
+  -H "Content-Type: application/json" -d '{"status": "approved", "note": "Go ahead"}'
+```
+
 **Leads tracked by hand stay visible.** `POST /opportunities/manual` stores a Sources
 Sought / RFI, an email or SLED bid, or a vendor-portal posting if it is new (matched by
 notice id or solicitation number, like `/opportunities/ingest`), then pins it with a

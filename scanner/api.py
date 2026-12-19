@@ -1038,6 +1038,11 @@ def list_opportunities(
     lc_map = linecard.for_notices([it["notice_id"] for it in items])
     for it in items:
         it["linecard"] = lc_map.get(it["notice_id"])
+    from . import actions
+    waiting = actions.pending_for([it["notice_id"] for it in items])
+    for it in items:
+        w = waiting.get(it["notice_id"]) or {"count": 0, "items": []}
+        it["pending_actions_count"], it["pending_actions"] = w["count"], w["items"]
     from . import nmr, traps
     nmr.attach(items)
     traps.attach(items)
@@ -1162,7 +1167,17 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
             "linecard": _linecard_item(notice_id),
             "deadlines": _deadlines_item(notice_id),
             **_nmr_and_traps(notice_id),
+            **_staged_actions(notice_id),
             **_outreach_items(notice_id)}, OPPORTUNITY_UNTRUSTED_FIELDS)
+
+
+def _staged_actions(notice_id: str) -> dict:
+    """Waiting on Julio for the lead page: every staged item tied to this lead (not
+    archived, any status), plus how many still wait on his decision."""
+    from . import actions
+    items = actions.for_notice(notice_id)
+    return {"staged_actions": items,
+            "pending_actions_count": sum(1 for i in items if i["waiting_on_julio"])}
 
 
 # Agency-written text (and things built from its attachments) on GET /opportunities/{id}.
@@ -2320,6 +2335,10 @@ app.include_router(_attachments_router(auth))
 
 from .portal_email_api import make_router as _portal_email_router  # noqa: E402
 app.include_router(_portal_email_router(auth))
+
+# ---- Waiting on Julio: staged work that needs his yes (scanner/actions.py) ----
+from .actions_api import make_router as _actions_router  # noqa: E402
+app.include_router(_actions_router(auth, lambda nid: _require_notice(nid)))
 
 # The dashboard (installable web app). Mounted last so API routes win.
 if STATIC_DIR.is_dir():
