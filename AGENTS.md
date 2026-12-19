@@ -93,10 +93,12 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Bot holds, recap, undo | `scanner/botmoves.py` |
 | Deadlines and alerts | `scanner/deadlines.py`, `scanner/alerting.py`, `scanner/notify.py` |
 | Attachments and the document gate | `scanner/documents.py`, `scanner/gate.py` |
-| Bot webhooks and subscriptions | `scanner/subscriptions.py` |
+| Bot webhooks and subscriptions (status.decided batching) | `scanner/subscriptions.py` |
 | Distributor credit lines and quotes | `scanner/distributors.py`, `scanner/distributors_api.py` |
 | Expiring-contract radar (USAspending) | `scanner/recompetes.py`, `GET /api/recompetes`, `python -m scanner scan-recompetes` |
 | Bid readiness countdown, checklist, hygiene archive | `scanner/readiness.py`, `scanner/readiness_api.py`, `static/js/views/readiness.js` |
+| Auto-close past-deadline unsubmitted bids (Readiness archive) | `scanner/autoclose.py` (`python -m scanner close-expired [--dry-run]`, each scan cycle) |
+| SAM watch: UNKNOWN, and GONE after repeated 404s | `scanner/watcher.py` (`check_notice`, `archive_stuck`), `scanner/health.py` `watch_summary` |
 | Login and sessions | `scanner/auth.py`, `_authenticate` in `scanner/api.py` |
 | Backups | `ops/backup.sh`, `ops/restore.sh`, README "Monitoring & backups" |
 | Georgia GPR on the main board | `scanner/gpr_scraper.py` (`python -m scanner scan-gpr`, `POST /api/gpr/sync`) |

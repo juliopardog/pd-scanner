@@ -27,6 +27,8 @@
                     open E-Rate Category 2 hardware Form 470s from USAC Open Data
   fetch-attachments [--notice-id ID] [--source all|sam|gpr] [--min-score N] [--status bid,review]
                     [--active-only] [--limit 50] [--force]   download attachments, pre-parse PDF traps
+  close-expired [--dry-run] [--grace-hours 24] [--profile ID]
+                    archive past-deadline, unsubmitted bids from Readiness (status unchanged, reversible)
   calendar-token            make the deadlines-calendar token line for .env
   bakeoff --notice ID | --folder DIR [--key FILE] [--out DIR]   compare Gemini models on one bid package
   bakeoff --summaries (--notice ID ... | --recent N) [--out DIR]   Gemini 4 Neon next to Claude on summaries
@@ -206,6 +208,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("path", type=Path)
     p.add_argument("--apply", action="store_true", help="write the changes (default: report only)")
     sub.add_parser("deliver-events", help="send queued bot webhook deliveries now")
+    p = sub.add_parser("close-expired", help="archive past-deadline, unsubmitted active bids from Readiness "
+                                             "(never changes a status; Restore brings a bid back)")
+    p.add_argument("--dry-run", action="store_true", help="list what would be closed; write nothing")
+    p.add_argument("--grace-hours", type=float, default=None,
+                   help="hours past the due date before closing (default 24, or SCANNER_AUTO_CLOSE_GRACE_HOURS)")
+    p.add_argument("--profile", help="profile id (default: the first profile)")
     sub.add_parser("calendar-token", help="make a SCANNER_CALENDAR_TOKEN line for .env (deadlines calendar)")
     p = sub.add_parser("bakeoff", help="send one bid package to Gemini 4 Neon and Hydrogen and compare (needs GEMINI_API_KEY)")
     p.add_argument("--notice", action="append",
@@ -358,6 +366,19 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "import-pardo":
         from . import pardo_import
         _print(pardo_import.run(a.path, apply=a.apply))
+    elif a.cmd == "close-expired":
+        from . import autoclose
+        out = autoclose.run(profile_id=a.profile, grace=a.grace_hours, dry_run=a.dry_run)
+        verb = "Would close" if a.dry_run else "Closed"
+        print(f"{verb} {len(out['close']) if a.dry_run else out['closed']} past-deadline bid(s) "
+              f"(grace {out['grace_hours']:g} hours). Statuses are unchanged; Restore on the Readiness "
+              "page brings a bid back.")
+        for i in out["close"]:
+            print(f"  close   {i['notice_id']}  {i['status']}  due {i['deadline_et']}  ({i['hours_past_deadline']}h ago)")
+        for i in out["restore"]:
+            print(f"  restore {i['notice_id']}  {i['status']}  due {i['deadline_et']}  (deadline moved)")
+        if a.dry_run:
+            print("Dry run: nothing was written.")
     elif a.cmd == "deliver-events":
         from . import subscriptions
         _print(subscriptions.deliver_pending())

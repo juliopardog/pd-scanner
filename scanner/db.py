@@ -601,7 +601,7 @@ notice_watch = Table(
     "notice_watch", metadata,
     Column("notice_id", String(64), primary_key=True),
     Column("sam_latest_id", String(64)),            # current SAM posting (latest="1", highest index)
-    Column("status", String(16), index=True),       # OK | CHANGED | CANCELLED | UNKNOWN
+    Column("status", String(16), index=True),       # OK | CHANGED | CANCELLED | UNKNOWN | GONE
     Column("status_detail", Text),                  # warning text for UNKNOWN, diff summary otherwise
     Column("snapshot", JSON),                       # last GOOD snapshot (never replaced by a failed check)
     Column("amendment_number", Integer),            # from attachment names / title, else modify count
@@ -621,6 +621,10 @@ notice_watch = Table(
     # Added later; ensure_schema adds them.
     Column("cancelled_at", DateTime(timezone=True), nullable=True),
     Column("archived_at", DateTime(timezone=True), nullable=True),
+    # Consecutive checks where SAM.gov answered "not found" (HTTP 404/410), and when the
+    # watcher gave up on the notice (status GONE). Added later; ensure_schema adds them.
+    Column("not_found_count", Integer, nullable=True),
+    Column("gone_at", DateTime(timezone=True), nullable=True),
 )
 
 # Every check that found changes (and what was sent about it).
@@ -1518,7 +1522,8 @@ def ensure_schema() -> None:
         sync_cols = {
             "opportunities": (("sam_cancelled_at", ts), ("sam_archived_at", ts),
                               ("sam_cancel_reason", "VARCHAR(255)"), ("amended_at", ts)),
-            "notice_watch": (("cancelled_at", ts), ("archived_at", ts)),
+            "notice_watch": (("cancelled_at", ts), ("archived_at", ts), ("not_found_count", "INTEGER"),
+                             ("gone_at", ts)),
             "annotations": (("notice_version", "INTEGER"),),
         }
         tables = set(inspect(conn).get_table_names())

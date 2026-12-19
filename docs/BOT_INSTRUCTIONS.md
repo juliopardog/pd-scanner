@@ -176,6 +176,9 @@ Only if your endpoint checks a bearer token instead of a signature, add
 anything that logs request headers would see the secret). Events and body:
 [docs/bots.md](bots.md#4-subscribe-instead-of-polling). `PATCH /subscriptions/{id}
 {"active": false}` pauses one; to change the secret, pause it and subscribe again.
+A run of `status.decided` events (Julio deciding many proposals in a row) can arrive as
+one POST with `"batch": true` and an `events` list holding every decision; when you
+see `batch`, walk `events` (details in docs/bots.md).
 
 ## Webhook alerts
 Matches scoring 55+ arrive as a webhook with `event` (`opportunity.match` or

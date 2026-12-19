@@ -233,6 +233,14 @@ change'"), keeps its last good snapshot, and is retried every scan. /system, the
 digest show the count. Run it now with `python -m scanner watch [--notice ID] [--unknown] [--sync]`, or press
 **Check SAM.gov now** on a notice (`POST /opportunities/{id}/watch/check`, signed-in person only).
 
+If SAM.gov answers "not found" (HTTP 404 or 410, not a timeout or a server error) on 3 checks in a
+row (`watch.not_found_archive_after` in the profile, or `SCANNER_WATCH_NOT_FOUND_ARCHIVE_AFTER`;
+0 = never), the notice is set **GONE**: the watcher stops checking it, it no longer counts as
+UNKNOWN in /system, the Brief or the digest, and /system's watch summary lists it under `gone`.
+The lead, the watch row and its last good snapshot are kept. Notices already stuck UNKNOWN with
+that many failures, the last one a 404, are set GONE on the next watcher run without another SAM
+call. **Check SAM.gov now** still checks a GONE notice; if SAM answers, it is back to normal.
+
 **SAM API key and scan health.** The daily CSV is the backbone; the keyed search only adds
 same-day postings. A personal key gets 10 calls a day (resets 00:00 UTC). The scanner counts
 every keyed call locally, makes at most `SAM_API_MAX_PER_RUN` (2) broad searches per scan
@@ -423,6 +431,18 @@ data from …" banner.
 
 **Proposals.** Accepting a bot proposal records your decision and shows the exact YAML
 edit; it does **not** edit the profile. Apply it by hand in `config/profiles/*.yaml`.
+
+**Readiness auto-close.** Each scan archives from the Readiness queue any bid whose status is
+still Bid, Research or Interested (or an alias such as Preparing or Review), whose due date
+(yours if you typed one, else SAM's) passed more than 24 hours ago, and that is not marked
+submitted. That is the same archive as the button on the Readiness page: the status does not
+change, the lead stays in Opportunities, and **Restore** brings it back. Each one is recorded
+in the Readiness history as `scanner:auto-close`, with the deadline and status in the reason.
+Won, closed and no-deadline bids are never touched. If you restore a bid after its deadline,
+it is left alone. If an amendment moves the deadline into the future, a bid that auto-close
+archived comes back by itself; one you archived does not. Preview it with
+`python -m scanner close-expired --dry-run`; change the 24 hours with `--grace-hours N` or
+`SCANNER_AUTO_CLOSE_GRACE_HOURS`; `SCANNER_AUTO_CLOSE=0` turns the per-scan run off.
 
 ### Deadlines on your calendar
 

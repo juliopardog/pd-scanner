@@ -13,6 +13,9 @@
   their own run tables, so a restart never runs either twice in a day.
 - once a day after ERATE_HOUR (8am local): open E-Rate Category 2 hardware
   Form 470s from USAC Open Data (job "erate"; 3 failed tries end the day).
+- every TICK (5 min): held (debounced) status.decided bot webhooks whose quiet
+  window has passed (scanner/subscriptions.py flush_held), in case the API
+  restarted while holding them.
 
 Each cycle is logged in `runs` (job "cycle"); see scanner/cycle.py.
 
@@ -167,6 +170,19 @@ def deadline_tick() -> None:
         traceback.print_exc()
 
 
+def webhook_tick() -> None:
+    """Send held (debounced) status.decided webhooks whose quiet window has passed. The API's
+    own timer normally does this within seconds; this covers an API restart. Failed deliveries
+    keep their normal retry pace (each scan)."""
+    try:
+        from . import subscriptions
+        st = subscriptions.flush_held()
+        if st.get("sent") or st.get("failed"):
+            print("  held bot webhooks:", st, flush=True)
+    except Exception:
+        traceback.print_exc()
+
+
 def main() -> None:
     init_db()
     last_scan = 0.0
@@ -187,6 +203,7 @@ def main() -> None:
                 last_deadlines = time.monotonic()
             gpr_tick()
             sled_tick()
+            webhook_tick()
             erate_tick()
         except Exception:
             traceback.print_exc()

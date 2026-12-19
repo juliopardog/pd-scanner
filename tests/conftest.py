@@ -59,3 +59,5 @@ def _no_sam_downloads(monkeypatch):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
     from scanner import watcher    # the amendment watcher: no 1 s pauses in tests
     monkeypatch.setattr(watcher, "PACE_SECONDS", 0)
+    from scanner import subscriptions   # held bot webhooks: tests flush by hand, no background timers
+    monkeypatch.setattr(subscriptions, "FLUSH_TIMERS", False)

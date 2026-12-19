@@ -10,6 +10,7 @@ import { compsTable, intelSection, recompeteBadge } from "./awardintel.js";
 const WATCH_STATUS = {
   OK: "no change since the last check", CHANGED: "changed on SAM.gov: re-validate", CANCELLED: "CANCELLED on SAM.gov",
   UNKNOWN: "could not check: state UNKNOWN, not 'no change'",
+  GONE: "SAM.gov keeps answering \"not found\": no longer checked",
 };
 
 function localInput(iso) {      // ISO (UTC) -> "YYYY-MM-DDTHH:MM" in this browser's time zone
@@ -159,6 +160,7 @@ function watchCard(w, noticeId) {
     <div class="stack small" style="gap:6px">
       <div class="${cls}"><strong>${w.status}</strong> · ${WATCH_STATUS[w.status] || ""}</div>
       ${w.status === "UNKNOWN" ? html`<div class="danger">${w.status_detail}</div>` : ""}
+      ${w.status === "GONE" ? html`<div class="muted">${w.status_detail}</div>` : ""}
       ${w.status === "CANCELLED" && w.cancelled_at ? html`<div class="danger">First seen cancelled ${fmtWhen(w.cancelled_at)}${w.cancel_reason ? ` · ${w.cancel_reason}` : ""}</div>` : ""}
       ${w.archived ? html`<div class="muted">Archived on SAM.gov${w.archived_at ? ` (seen ${fmtWhen(w.archived_at)})` : ""}. Archived alone does not mean cancelled.</div>` : ""}
       <div><span class="label">Amendment</span> ${a.number != null ? num(a.number) : "—"}
@@ -766,7 +768,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
     try {
       const r = await post(`/opportunities/${encodeURIComponent(o.notice_id)}/watch/check`, {});
       const st = r.item && r.item.status;
-      toast(st === "CANCELLED" ? "SAM.gov shows this notice as cancelled." : st === "UNKNOWN"
+      toast(st === "CANCELLED" ? "SAM.gov shows this notice as cancelled." : st === "GONE"
+        ? "SAM.gov still answers \"not found\" for this notice." : st === "UNKNOWN"
         ? "Could not reach SAM.gov. Try again later." : st === "CHANGED" ? "SAM.gov changed this notice. See the list below."
         : "No change on SAM.gov.");
       if (isCurrent()) render(el, { arg, ctx, isCurrent });

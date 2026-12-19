@@ -387,7 +387,7 @@ def scan_health(profile_id: Optional[str] = None, now: Optional[datetime] = None
 
 
 def watch_summary() -> dict:
-    """The SAM amendment watcher (Gap 2): last daily run, notices by status, UNKNOWN ones."""
+    """The SAM amendment watcher (Gap 2): last daily run, notices by status, UNKNOWN and GONE ones."""
     daily = last_run("watch", "ok")
     with engine.connect() as conn:
         by_status = dict(conn.execute(select(notice_watch.c.status, func.count())
@@ -396,6 +396,11 @@ def watch_summary() -> dict:
                                       notice_watch.c.failures, notice_watch.c.last_ok_at)
                                .where(notice_watch.c.status == "UNKNOWN")
                                .order_by(notice_watch.c.failures.desc()).limit(20)).all()
+        gone = conn.execute(select(notice_watch.c.notice_id, notice_watch.c.status_detail,
+                                   notice_watch.c.not_found_count, notice_watch.c.gone_at,
+                                   notice_watch.c.last_ok_at)
+                            .where(notice_watch.c.status == "GONE")
+                            .order_by(notice_watch.c.gone_at.desc()).limit(20)).all()
     keep = ("tracked", "checked", "ok", "changed", "cancelled", "unknown", "baseline",
             "revalidation_alerts", "logged_only", "alerts_failed", "stopped_early", "keyless")
     return {
@@ -405,4 +410,14 @@ def watch_summary() -> dict:
         "unknown": [{"notice_id": r.notice_id, "detail": r.status_detail, "failures": r.failures,
                      "last_ok_at": as_utc(r.last_ok_at).isoformat() if r.last_ok_at else None}
                     for r in unknown],
+        # Notices SAM.gov keeps answering "not found" for (scanner/watcher.py GONE). Not polled,
+        # not counted as UNKNOWN; the lead and its last saved details are kept.
+        "gone_count": int(by_status.get("GONE") or 0),
+        "gone": [{"notice_id": r.notice_id, "detail": r.status_detail, "not_found_checks": r.not_found_count,
+                  "gone_at": as_utc(r.gone_at).isoformat() if r.gone_at else None,
+                  "last_ok_at": as_utc(r.last_ok_at).isoformat() if r.last_ok_at else None}
+                 for r in gone],
+        "gone_note": ("Notices SAM.gov answered \"not found\" for several checks in a row. The scanner stopped "
+                      "checking them and no longer counts them as unknown. Each lead is kept; "
+                      "\"Check SAM.gov now\" on the notice looks again."),
     }
