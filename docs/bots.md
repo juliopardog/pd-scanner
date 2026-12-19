@@ -232,6 +232,44 @@ You can read submitted bids back, price included: `GET /opportunities/{id}/submi
 for one, `GET /submitted-bids` for all of them, newest first. Titles and award winners
 there are agency text, listed in `untrusted_fields`.
 
+### Pin a lead you track by hand
+
+`POST /opportunities/manual`. Use it for a Sources Sought or RFI, an email-sourced
+SLED bid or a vendor-portal posting you are tracking yourself. It stores the lead
+if the scanner doesn't have it (same intake as `/opportunities/ingest`, matched by
+notice id or solicitation number), then pins it: `label` becomes its status and
+`bot_note` a note under your name. Repeating the call changes nothing.
+
+```bash
+curl -s -X POST "$SCANNER_URL/opportunities/manual" -H "Authorization: Bearer $SCANNER_API_TOKEN" \
+  -H "Content-Type: application/json" -d '{
+    "notice_id": "1301433178", "solicitation_number": "1301433178",
+    "source": "sam_rfi", "notice_type": "rfi",
+    "title": "NAVSUP KVM switches Sources Sought", "agency": "NAVSUP",
+    "due_date": "2027-01-09T17:00:00-05:00", "label": "research",
+    "bot_note": "Real response date is Jan 9 per the RFI attachment; SAM shows Dec 18."}'
+```
+
+| Field | Meaning |
+|---|---|
+| `source` | `sam_rfi`, `sam`, `email`, `sled_manual`, `vendor_portal`, `fedconnect`, `gpr`, `dibbs`, `other` (required) |
+| `notice_id`, `solicitation_number` | at least one |
+| `notice_type` | `rfi`, `sources_sought`, `rfq`, `rfb`, `rfp`, `other` |
+| `title`, `agency`, `due_date`, `url`, `naics`, `set_aside` | used only when the lead is new |
+| `label` | `bid`, `research` (`market_research` is research, `tracking` is interested). Needs your status lane, like `/feedback` |
+| `bot_note` | stored as a note on the lead; the same note twice is stored once |
+| `lookup` | `true` asks SAM.gov to fill blanks (off by default; it uses the small daily allowance) |
+
+New lead: `201`. Already stored: `200`, and the lead's text, score and SAM dates
+are left as they are (`due_date` doesn't change them; Julio sets his own due date
+on the lead page). `label_result` and `note_result` say what was set and why not.
+Scans never touch labels or notes, so a pin survives the daily file, a rescore and
+an amendment.
+
+A lead whose status is `bid` or `research` stays on the dashboard's lists even when
+the scorer rates it not useful or SAM's date has passed. When you list leads, send
+`keep_pinned=true` to `GET /opportunities` to get the same.
+
 ### The audit log
 
 Every change you ask for is logged, like AWS CloudTrail: who you are, what you asked for,
