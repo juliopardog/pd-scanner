@@ -70,6 +70,8 @@ function apiParams(f, offset) {
     credit_fit: f.cfit || undefined,
     ...signalParams(f),
     sort: f.sort, limit: PAGE, offset, open_only: true,
+    // a lead tracked by hand (Bid or Research) stays listed whatever its score or SAM date
+    keep_pinned: true,
     // hide ones you decided against, unless asked (or you filter by that label)
     exclude_labels: f.passed || f.label ? undefined : PASSED,
     sam_cancelled: f.samc ? f.samc === "1" : undefined,

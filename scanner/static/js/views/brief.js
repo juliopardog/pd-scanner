@@ -213,12 +213,12 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["bid", "won"], pursuit: "bid",
                               open_only: false, sort: "deadline", limit: 200 }),
       get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["interested", "research"], pursuit: "bid",
-                              sort: "deadline", limit: 100 }),
+                              sort: "deadline", limit: 100, keep_pinned: true }),
       // Market research side: not answered yet, then the ones being tracked or answered.
       get("/opportunities", { mine: true, unanswered: true, bucket: ["interested", "maybe"], limit: 50,
                               pursuit: "capture", sort: "deadline" }),
       get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["research", "interested", "bid", "won"],
-                              pursuit: "capture", sort: "deadline", limit: 100 }),
+                              pursuit: "capture", sort: "deadline", limit: 100, keep_pinned: true }),
       get("/opportunities", { mine: true, rejected: true, sort: "updated", limit: 30 }),
       // Bot recap and the "Bot decided" hold list (owner only; an older server just shows none).
       get("/bot-moves", { hours: 24 }).catch(() => ({ items: [], counts: {} })),
