@@ -149,3 +149,19 @@ def test_recompetes_hashes():
             assert.equal(route.params.agency, "Air Force");
         }
     """], cwd=JS, check=True)
+
+
+def test_approvals_tab_and_staged_actions():
+    """Waiting on Julio: a nav tab with its own count, Approve/Hold/Skip buttons, a
+    section on the lead page, and a badge on lead cards."""
+    app = (JS / "app.js").read_text(encoding="utf-8")
+    assert '["approvals", "Approvals"' in app and 'approvals: "./views/approvals.js"' in app
+    assert 'data-count="approvals"' in app and '"/actions"' in app
+    view = (JS / "views/approvals.js").read_text(encoding="utf-8")
+    for act in ('data-act="approved"', 'data-act="held"', 'data-act="skipped"'):
+        assert act in view
+    assert "content_version" in view
+    detail = (JS / "views/detail.js").read_text(encoding="utf-8")
+    assert "stagedCard(d.staged_actions)" in detail and "bindActionButtons(staged" in detail
+    common = (JS / "views/common.js").read_text(encoding="utf-8")
+    assert "waitingBadge(o)" in common and "pending_actions_count" in common

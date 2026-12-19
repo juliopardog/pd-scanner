@@ -14,6 +14,14 @@ export function sideBadge(o) {
     : html`<span class="badge side revenue" title="A real solicitation: it can be awarded and paid.">$ Revenue</span>`;
 }
 
+/** Staged work on this lead waiting for Julio's OK (Approvals tab). */
+export function waitingBadge(o) {
+  const n = o.pending_actions_count || 0;
+  if (!n) return "";
+  const titles = (o.pending_actions || []).map((a) => a.title).join("; ");
+  return html`<span class="badge warnb" title="${titles}">${n} waiting on you</span>`;
+}
+
 export function pickCard(o, { actions = true, pursuing = false } = {}) {
   const tag = bidCallTag(o.fit_bid_emoji, o.fit_bid_label);
   const score = `fit ${o.fit_score != null ? Math.round(o.fit_score) : "—"}`;
@@ -34,6 +42,7 @@ export function pickCard(o, { actions = true, pursuing = false } = {}) {
         <span class="badge">${place(o)}</span>
         ${due(o.response_deadline, { long: true })}
         <span data-label-slot>${labelBadge(o.label)}</span>
+        ${waitingBadge(o)}
         ${samCancelledBadge(o)}
       </div>
       ${compsLine(o.comps)}

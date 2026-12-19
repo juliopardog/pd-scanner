@@ -1351,6 +1351,59 @@ attachment_sync_runs = Table(
 )
 
 
+# Waiting on Julio: staged work a bot has ready that needs Julio's yes before it
+# goes out (supplier RFQs, buyer questions, RFI answers, a bid package ...).
+# Bots create and update items; only Julio approves, holds or skips them. An
+# approval sends nothing: the owning bot sees it, does the send itself and marks
+# the item completed. Rows are never deleted; DELETE archives (archived_at).
+action_items = Table(
+    "action_items", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("external_key", String(200), nullable=True, unique=True),   # bot's idempotency key
+    Column("notice_id", String(64), nullable=True, index=True),       # null for standalone items (a W-9 reply)
+    Column("title", String(300)),
+    Column("action_type", String(32), index=True),
+    Column("owner_bot", String(64), index=True),
+    Column("summary", Text),
+    Column("recipients", JSON, nullable=True),
+    Column("artifact_paths", JSON, nullable=True),
+    Column("qa_status", String(16)),                                  # pass | warn | fail | unverified
+    Column("qa_note", String(500), nullable=True),
+    Column("deadline_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("status", String(16), index=True),                         # pending | approved | held | skipped | completed
+    Column("decision_note", Text, nullable=True),
+    Column("decided_by", String(64), nullable=True),
+    Column("decided_at", DateTime(timezone=True), nullable=True),
+    Column("content_version", Integer, default=1),                    # +1 on every change to what Julio reviews
+    Column("approved_version", Integer, nullable=True),               # content_version Julio approved
+    Column("notice_version", Integer, nullable=True),                 # the notice's version when approved
+    Column("completed_by", String(64), nullable=True),
+    Column("completed_at", DateTime(timezone=True), nullable=True),
+    Column("completion_note", Text, nullable=True),
+    Column("created_by", String(64)),
+    Column("updated_by", String(64)),
+    Column("archived_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("archived_by", String(64), nullable=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# One row per change to an action item, like CloudTrail: who, when, the status
+# before and after, and which fields changed. Append-only.
+action_events = Table(
+    "action_events", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("action_id", Integer, index=True),
+    Column("at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("actor", String(64)),
+    Column("actor_kind", String(16)),                                 # bot | human | owner | local | scanner
+    Column("event", String(32)),                                      # created | updated | status | archived | reset
+    Column("from_status", String(16), nullable=True),
+    Column("to_status", String(16), nullable=True),
+    Column("changes", JSON, nullable=True),
+    Column("note", Text, nullable=True),
+)
+
 engine = create_engine(settings.database_url, future=True)
 
 if engine.dialect.name == "sqlite":
@@ -1567,6 +1620,9 @@ def ensure_schema() -> None:
             for name in ("max_pages_used", "max_chars_used"):
                 if name not in la_cols:
                     conn.execute(text(f"ALTER TABLE lead_attachments ADD COLUMN {name} INTEGER"))
+        # Waiting on Julio: new tables only; leads and statuses are not altered.
+        action_items.create(conn, checkfirst=True)
+        action_events.create(conn, checkfirst=True)
 
 
 def init_db() -> None:

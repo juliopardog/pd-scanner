@@ -6,7 +6,7 @@ const FILES = [
   "/app/js/app.js", "/app/js/api.js", "/app/js/ui.js",
   "/app/js/views/brief.js", "/app/js/views/opportunities.js", "/app/js/views/detail.js",
   "/app/js/views/pipeline.js", "/app/js/views/activity.js", "/app/js/views/bots.js",
-  "/app/js/views/settings.js", "/app/js/views/login.js", "/app/js/views/gpr.js",
+  "/app/js/views/settings.js", "/app/js/views/approvals.js", "/app/js/views/login.js", "/app/js/views/gpr.js",
   "/app/js/views/distributors.js",
   "/app/js/views/portals.js",
   "/app/js/views/expiring.js",

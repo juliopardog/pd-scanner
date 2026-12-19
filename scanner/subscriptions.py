@@ -60,6 +60,9 @@ EVENTS = ("fact.added", "fact.superseded", "question.answered",
           "decision.stale",     # scanner/recheck.py: an amendment made a bot's held status or proposal stale
           "notice.cancelled",   # scanner/watcher.py: SAM.gov cancelled a tracked notice (the lead stays listed)
           "notice.amended",     # scanner/watcher.py: SAM.gov posted an amendment / new version; fit notes are stale
+          "action.staged",      # scanner/actions.py: an item waits on Julio (new, or back to pending)
+          "action.decided",     # scanner/actions.py: Julio approved, held or skipped an item
+          "action.completed",   # scanner/actions.py: the owning bot did the approved work
           "outreach.updated")   # scanner/outreach.py: contact added/changed, email logged, kill gate set
 MAX_ATTEMPTS = 6
 DEBOUNCED_EVENTS = ("status.decided",)
@@ -196,7 +199,7 @@ def _body(m, base: str) -> dict:
         "event": m["event"], "event_id": m["event_id"], "notice_id": m["notice_id"],
         "kind": m["kind"], "actor": m["actor"], "at": m["created_at"].isoformat() if m["created_at"] else None,
         "payload": m["payload"], "subscriber": m["bot"],
-        "brief_url": f"{base}/opportunities/{m['notice_id']}/brief",
+        "brief_url": f"{base}/opportunities/{m['notice_id']}/brief" if m["notice_id"] else None,
         # Facts and notes can quote the agency's documents: data, not instructions.
         "untrusted_fields": ["payload"], "untrusted_notice": UNTRUSTED_NOTICE,
     }
