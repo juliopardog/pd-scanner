@@ -87,6 +87,7 @@ opportunities = Table(
     Column("amended_at", DateTime(timezone=True), nullable=True),
     Column("version", Integer, default=1),
     Column("alert_version", Integer, default=1),
+    Column("estimated_value", Float, nullable=True),
     Column("raw_json", Text, nullable=True),  # labeled SLED listing snapshot
     # Attachment PDF trap pre-parser (scanner/attachments.py, additive only)
     Column("pdf_traps_json", Text),
@@ -1382,6 +1383,7 @@ def ensure_schema() -> None:
             conn.execute(text("ALTER TABLE opportunities ADD COLUMN pop_country VARCHAR(32)"))
         ts = "TIMESTAMP WITH TIME ZONE" if conn.dialect.name == "postgresql" else "DATETIME"
         for name, ddl in (
+            ("estimated_value", "FLOAT"),
             ("raw_json", "TEXT"),
             ("pdf_traps_json", "TEXT"),
             ("pdf_brands_json", "TEXT"),

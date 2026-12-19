@@ -309,6 +309,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       <div class="grid-2">
         <div>
           <p class="small muted" style="margin-top:0">Only notices you have not answered. Interested, Bid or Reject moves a card to its tab.</p>
+          <a class="chip" href="#/opportunities?fast_win=1">Fast-Win ≤$25K</a>
           <div class="section-head"><h2>Top picks</h2><a class="small" href="#/opportunities?bucket=interested">All interested →</a></div>
           <div class="picks" data-answerable>
             ${picks.items.length ? picks.items.map((o) => pickCard(o)) : empty(

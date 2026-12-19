@@ -24,6 +24,7 @@ from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
 from ..portal_email import _url
+from .bom import extract_bom
 
 ET = ZoneInfo("America/New_York")
 HARDWARE_SERVICE_TYPES = frozenset({
@@ -185,4 +186,5 @@ def build_lead(basic: dict, services: list[dict], funding_year: str) -> dict:
         "link": link,
         "description": "\n".join(lines),
     }
-    return {"fields": fields, "functions": tags, "rfp_urls": rfp_urls, "f470_pdf": f470_pdf}
+    bom = extract_bom(services, basic.get("form_nickname"), basic.get("category_two_description"))
+    return {"fields": fields, "erate_bom": bom, "functions": tags, "rfp_urls": rfp_urls, "f470_pdf": f470_pdf}

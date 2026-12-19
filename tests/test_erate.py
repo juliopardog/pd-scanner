@@ -170,6 +170,8 @@ def test_sync_inserts_one_lead_per_form(usac):
 
     raw = json.loads(lead.raw_json)
     assert raw["spin_required"] is True and raw["funding_year"] == "2027"
+    assert raw["erate_bom"]["total_units"] == 20
+    assert "erate_bom" in raw["untrusted_fields"]
     assert len(raw["services"]) == 3 and raw["basic"]["ben"] == "1270000001"
     assert raw["rfp_urls"] == ["https://example.usac.test/rfp/270000001.pdf"]
     assert raw["functions"] == ["switches", "wireless_access_points"]

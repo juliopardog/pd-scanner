@@ -198,6 +198,7 @@ export function originBadge(o) {
   return html`<span class="badge muted" title="${by}">${label}</span>`;
 }
 export const captureBadge = (p) => (p === "capture" ? html`<span class="badge side research" title="Market research: sources sought, RFI, presolicitation, special notice, or a white-paper call. No award comes from this notice.">Market research</span>` : "");
+export const fastWinBadge = (o) => o.fast_win ? html`<span class="badge va" title="Check the estimate or purchase card terms">Fast win</span>` : "";
 export const flagBadges = (flags) => (flags || []).map((f) => html`<span class="badge muted" title="${FLAGS[f] || f}">⚑ ${f.replace(/_/g, " ").toLowerCase()}</span> `);
 export const bucketBadge = (b) => html`<span class="badge bucket-${b}">${b === "not_useful" ? "not useful" : b}</span>`;
 
