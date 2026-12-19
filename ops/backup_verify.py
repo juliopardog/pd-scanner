@@ -726,6 +726,20 @@ def require_tables(tables, required: list[str], checks: Checks) -> None:
         checks.add("required_tables", "ok", ", ".join(required))
 
 
+def ignored_restore_settings(stderr: bytes) -> int:
+    """Accept only complete PG17 timeout diagnostics and their matching total."""
+    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    count = len(lines) // 2
+    if not count or lines[-1] != f"pg_restore: warning: errors ignored on restore: {count}".encode():
+        return 0
+    pair = [
+        b'pg_restore: error: could not execute query: ERROR:  '
+        b'unrecognized configuration parameter "transaction_timeout"',
+        b"Command was: SET transaction_timeout = 0;",
+    ]
+    return count if lines[:-1] == pair * count else 0
+
+
 def verify_postgres(path: Path, manifest: dict | None, args, checks: Checks, log: Log, src: Source | None) -> dict:
     result: dict = {"restore_tested": False}
     with open(path, "rb") as f:
@@ -776,7 +790,8 @@ def verify_postgres(path: Path, manifest: dict | None, args, checks: Checks, log
             return result
         created = True
         r = run(pg_restore_into_cmd(name, path), env)
-        if r.returncode != 0:
+        ignored = ignored_restore_settings(r.stderr) if r.returncode == 1 else 0
+        if r.returncode != 0 and not ignored:
             checks.add("restore_test", "failed", f"pg_restore: {log.scrub(tail(r.stderr))}")
             return result
         try:
@@ -787,7 +802,11 @@ def verify_postgres(path: Path, manifest: dict | None, args, checks: Checks, log
         result["restore_tested"] = True
         result["restore_db"] = name
         result["tables"] = counts
-        checks.add("restore_test", "ok", f"restored into {name}, {len(counts)} tables")
+        if ignored:
+            checks.add("restore_test", "warning", f"restored with {ignored} ignored version-skew "
+                       "setting(s) (pg_restore newer than server)")
+        else:
+            checks.add("restore_test", "ok", f"restored into {name}, {len(counts)} tables")
         if manifest and not manifest.get("_unreadable") and isinstance(manifest.get("tables"), dict):
             result["mismatches"] = compare_counts(manifest["tables"], counts, checks)
         else:

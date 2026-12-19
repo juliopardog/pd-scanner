@@ -15,7 +15,14 @@ import pytest
 from ops import backup_verify as bv
 
 
+def offline_env():
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith("PG") and k not in {"SCANNER_DATABASE_URL", "SCANNER_TEST_DATABASE_URL"}}
+
+
 def cli(tmp, *args, code=0, env=None):
+    if env is None:
+        env = offline_env()
     result = subprocess.run(
         [sys.executable, bv.__file__, *args, "--backup-dir", tmp / "copies", "--json"],
         cwd=tmp, capture_output=True, text=True, timeout=60, env=env,
@@ -67,7 +74,7 @@ def test_roundtrip(tmp_path, db):
 
 
 def test_plan_and_errors(tmp_path, db):
-    env = dict(os.environ, SCANNER_DATABASE_URL=f"sqlite:///{db}")
+    env = dict(offline_env(), SCANNER_DATABASE_URL=f"sqlite:///{db}")
     before = set(tmp_path.rglob("*"))
     assert cli(tmp_path, "nightly", "--dry-run", env=env)["plan"]["source_exists"]
     assert before == set(tmp_path.rglob("*"))
@@ -136,6 +143,29 @@ def test_retention(tmp_path):
     assert len(list(outside.iterdir())) == 2
 
 
+TIMEOUT_ERROR = (
+    b'pg_restore: error: could not execute query: ERROR:  unrecognized configuration parameter "transaction_timeout"\n'
+    b'Command was: SET transaction_timeout = 0;\n'
+)
+REAL_ERROR = b'pg_restore: error: could not execute query: ERROR:  permission denied\n'
+SUMMARY = b'pg_restore: warning: errors ignored on restore: '
+
+
+@pytest.mark.parametrize("stderr, expected", [
+    (TIMEOUT_ERROR + SUMMARY + b"1\n", 1),
+    (TIMEOUT_ERROR * 2 + SUMMARY + b"2", 2),
+    (REAL_ERROR + SUMMARY + b"1", 0),
+    (TIMEOUT_ERROR + REAL_ERROR + SUMMARY + b"2", 0),
+    (TIMEOUT_ERROR + REAL_ERROR + SUMMARY + b"1", 0),
+    (TIMEOUT_ERROR, 0),
+    (TIMEOUT_ERROR + SUMMARY + b"2", 0),
+    (TIMEOUT_ERROR.replace(b"transaction_timeout", b"other") + SUMMARY + b"1", 0),
+    (TIMEOUT_ERROR.replace(b"SET", b"RESET") + SUMMARY + b"1", 0),
+])
+def test_ignored_restore_settings(stderr, expected):
+    assert bv.ignored_restore_settings(stderr) == expected
+
+
 def test_pg_commands(tmp_path):
     url = "postgresql+psycopg://owner:a%40b@host:5433/scanner?sslmode=require"
     conn = bv.parse_database_url(url).pg
@@ -176,7 +206,7 @@ def test_pg_roundtrip(tmp_path):
         subprocess.run(["dropdb", "-w", name], env=env, check=True)
 
 
-@pytest.mark.parametrize("failure", ["missing_table", "missing_tools", "createdb", "pg_restore", "dropdb"])
+@pytest.mark.parametrize("failure", ["missing_table", "missing_tools", "createdb", "pg_restore", "dropdb", "skew_missing"])
 def test_pg_restore_guards(tmp_path, monkeypatch, failure):
     dump = tmp_path / "example.dump"
     dump.write_bytes(b"PGDMP")
@@ -191,6 +221,8 @@ def test_pg_restore_guards(tmp_path, monkeypatch, failure):
         if "--list" in cmd:
             listing = "".join(f"1; 0 1 TABLE DATA public {t} owner\n" for t in tables)
             return subprocess.CompletedProcess(cmd, 0, listing.encode(), b"")
+        if failure == "skew_missing" and cmd[0] == "pg_restore":
+            return subprocess.CompletedProcess(cmd, 1, b"", TIMEOUT_ERROR + SUMMARY + b"1")
         return subprocess.CompletedProcess(cmd, int(cmd[0] == failure), b"", b"failed")
 
     monkeypatch.setattr(bv, "pg_tool", lambda tool: not (failure == "missing_tools" and tool == "dropdb"))
@@ -198,7 +230,10 @@ def test_pg_restore_guards(tmp_path, monkeypatch, failure):
     monkeypatch.setattr(bv, "pg_table_counts", lambda *a: {})
     checks = bv.Checks()
     src = bv.parse_database_url("postgresql:///live")
-    bv.verify_postgres(dump, {"tables": {}}, args, checks, bv.Log(quiet=True), src)
+    bv.verify_postgres(dump, {"tables": dict.fromkeys(tables, 1)}, args, checks, bv.Log(quiet=True), src)
+    if failure == "skew_missing":
+        assert "version-skew" in checks.warnings()[0]
+        assert any(c["name"] == "schema" and c["status"] == "failed" for c in checks.items)
     assert calls[0] == bv.pg_restore_list_cmd(dump)
     assert checks.failed == (failure != "missing_tools")
     if failure.startswith("missing"):
