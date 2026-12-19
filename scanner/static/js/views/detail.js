@@ -1,6 +1,6 @@
 import { api, get, patch, post, put } from "../api.js";
 import {
-  creditFitBadge, linecardBadges, nmrBadge, originBadge, trapBadges,
+  creditFitBadge, linecardBadges, fastWinBadge, nmrBadge, originBadge, trapBadges,
   agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS, sourceBadge,
   labelBadge, fitStaleBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, samCancelledBadge, scoreRing,
   setAsideBadge, skeleton, staleNoteBadge, toast, trackName, TZ,
@@ -595,10 +595,11 @@ export async function render(el, { arg, ctx, isCurrent }) {
         <h1 style="margin-top:6px">${o.title}</h1>
         <div class="muted" style="margin-top:6px">${agency(o)}</div>
         <div class="row" style="margin-top:12px">
-          ${sourceBadge(o)} ${o.source === "gpr" ? "" : originBadge(o)} ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
+          ${fastWinBadge(o)} ${sourceBadge(o)} ${o.source === "gpr" ? "" : originBadge(o)} ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
           ${laneBadge(s.lane)} ${captureBadge(s.pursuit)}
           ${bucketBadge(s.bucket)} ${due(o.response_deadline, { long: true })}
         </div>
+        ${o.erate_bom?.summary ? html`<p class="small"><strong>E-Rate equipment</strong> ${o.erate_bom.summary}</p>` : ""}
         ${(s.flags || []).length ? html`<div class="row" style="margin-top:8px">${flagBadges(s.flags)}</div>` : ""}
         ${o.sam_cancelled_at ? html`<div class="row" style="margin-top:8px">${samCancelledBadge(o)}</div>` : ""}
         ${d.linecard && ((d.linecard.vendors || []).length || (d.linecard.gaps || []).length || (d.linecard.credit_fit && d.linecard.credit_fit.status !== "unknown")) ? html`<div class="row" style="margin-top:8px">${linecardBadges(d.linecard)}</div>` : ""}

@@ -823,8 +823,18 @@ def list_notifications(since: Optional[datetime] = None, until: Optional[datetim
 
 # -------------------------------------------------------- opportunities ---
 
+def _board_item(row):
+    from .fast_win import enrich
+    item = _row(row)
+    enrich(item, item.get("flags"))
+    item.pop("raw_json", None)
+    return apply_opportunity(item)
+
+
 @app.get("/opportunities")
 def list_opportunities(
+    fast_win: Optional[bool] = None,
+    max_value: Optional[float] = None,
     who: str = Depends(caller),
     profile: Optional[str] = None,
     bucket: Optional[list[Literal["interested", "maybe", "not_useful"]]] = Query(default=None),
@@ -880,7 +890,7 @@ def list_opportunities(
     latest_rej = (select(rejections.c.notice_id, func.max(rejections.c.id).label("rid"))
                   .where(rejections.c.profile_id == pid).group_by(rejections.c.notice_id).subquery("latest_rej"))
     rej = rejections.alias("rej")
-    cols = (SUMMARY_COLS + EXTRA_COLS
+    cols = (SUMMARY_COLS + EXTRA_COLS + [opportunities.c.estimated_value, opportunities.c.raw_json]
             + [fbl.c.label.label("label"), fbl.c.created_at.label("label_at"),
                fbl.c.author.label("label_author")]
             + [rej.c.reason.label("rejection_reason"), rej.c.note.label("rejection_note"),
@@ -966,6 +976,21 @@ def list_opportunities(
             conds.append(notice_linecard_tags.c.credit_fit_status == credit_fit)
         if line_card_tier is not None:
             conds.append(notice_linecard_tags.c.line_card_tier == line_card_tier)
+    if fast_win is not None or max_value is not None:
+        # Decode legacy text snapshots in Python before counting and paging.
+        from .fast_win import enrich
+        candidates = select(opportunities.c.notice_id, opportunities.c.estimated_value,
+                            opportunities.c.raw_json, scores.c.flags).select_from(joined).where(and_(*conds))
+        matches = []
+        with engine.connect() as conn:
+            for row in conn.execute(candidates):
+                item = enrich(dict(row._mapping), row.flags)
+                value = item["estimated_value"]
+                if fast_win is not None and item["fast_win"] != fast_win:
+                    continue
+                if max_value is None or (value is not None and 0 < value <= max_value):
+                    matches.append(row.notice_id)
+        conds.append(opportunities.c.notice_id.in_(matches))
     if nmr_sweet_spot or has_traps or exclude_traps:
         with engine.connect() as conn:
             cand_ids = list(conn.execute(select(scores.c.notice_id).select_from(joined).where(and_(*conds))).scalars())
@@ -986,7 +1011,7 @@ def list_opportunities(
         total = conn.execute(select(func.count()).select_from(joined).where(and_(*conds))).scalar()
         rows = conn.execute(select(*cols).select_from(joined).where(and_(*conds))
                             .order_by(*order).limit(limit).offset(offset)).all()
-    items = [apply_opportunity(_row(r)) for r in rows]
+    items = [_board_item(r) for r in rows]
     # Pricing comps (USAspending, stored): batched for the whole page, read-only.
     from . import awards
     def _comps_page():
@@ -1005,7 +1030,7 @@ def list_opportunities(
     from .untrusted import label
     return label({"profile": pid, "total": total, "limit": limit, "offset": offset,
                   "items": _fit_stale(items)},
-                 ("items[].title", "items[].description", "items[].solicitation_number", "items[].department",
+                 ("items[].erate_bom", "items[].title", "items[].description", "items[].solicitation_number", "items[].department",
                   "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
                   "items[].jev_line", "items[].comps", "items[].traps[].evidence"))
 
@@ -1098,7 +1123,8 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
     from .untrusted import label
     notes = _notes_stale([apply_annotation(_row(r)) for r in an])
     fit = next((n for n in reversed(notes) if n.get("kind") == "fit_assessment"), None)
-    return label({"opportunity": _row(opp), "score": _row(sc) if sc else None,
+    from .fast_win import enrich
+    return label({"opportunity": enrich(_row(opp), sc.flags if sc else None), "score": _row(sc) if sc else None,
             "feedback": [{**_row(r), "held": is_held(r)} for r in fb],
             # What counts now: undone rows and a bot's rejection on hold are left out.
             "status_now": status_now,
@@ -1127,7 +1153,7 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
 
 # Agency-written text (and things built from its attachments) on GET /opportunities/{id}.
 OPPORTUNITY_UNTRUSTED_FIELDS = (
-    "opportunity.title", "opportunity.description", "opportunity.solicitation_number", "opportunity.department",
+    "opportunity.erate_bom", "opportunity.title", "opportunity.description", "opportunity.solicitation_number", "opportunity.department",
     "opportunity.subtier", "opportunity.office", "opportunity.contact_name", "opportunity.contact_email",
     "opportunity.contact_phone", "opportunity.award_amount", "annotations", "versions", "documents",
     "document_check", "jev", "summary", "awards", "award_intel", "comps", "watch", "gate", "value", "deadlines", "outreach",

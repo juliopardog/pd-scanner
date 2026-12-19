@@ -2,7 +2,7 @@
 import { post } from "../api.js";
 import {
   agency, bidCallTag, CHANNEL, describeCycle, due, fitStaleBadge, fmtWhen, html, LABELS, labelBadge, place, plural,
-  reasonList, REJECT_REASONS, samCancelledBadge, scoreRing, setAsideBadge, toast, topReasons, trackName,
+  reasonList, REJECT_REASONS, samCancelledBadge, scoreRing, fastWinBadge, setAsideBadge, toast, topReasons, trackName,
 } from "../ui.js";
 import { compsLine } from "./awardintel.js";
 
@@ -29,7 +29,7 @@ export function pickCard(o, { actions = true, pursuing = false } = {}) {
       <div class="agency">${agency(o)}</div>
       <div class="meta">
         ${sideBadge(o)}
-        ${setAsideBadge(o.set_aside_code)}
+        ${fastWinBadge(o)} ${setAsideBadge(o.set_aside_code)}
         <span class="badge track">${trackName(o.track)}</span>
         <span class="badge">${place(o)}</span>
         ${due(o.response_deadline, { long: true })}

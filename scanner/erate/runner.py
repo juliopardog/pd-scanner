@@ -25,7 +25,7 @@ JOB = "erate"
 COUNTS = ("fetched_services", "fetched_forms", "matched", "inserted", "updated", "unchanged",
           "skipped", "errors")
 UNTRUSTED = ("title", "description", "department", "contact_name", "contact_email", "contact_phone",
-             "basic", "services", "rfp_urls", "f470_pdf")
+             "erate_bom", "basic", "services", "rfp_urls", "f470_pdf")
 
 
 def default_funding_year() -> str:
@@ -41,7 +41,7 @@ def _raw(lead: dict, basic: dict, services: list[dict], year: str, profiles: dic
     scan = {k: fields[k] or "" for k in ("title", "description")}
     raw = label({
         "source": SOURCE, "funding_year": year, "basic": basic,
-        "services": services, "functions": lead["functions"], "rfp_urls": lead["rfp_urls"],
+        "erate_bom": lead["erate_bom"], "services": services, "functions": lead["functions"], "rfp_urls": lead["rfp_urls"],
         "f470_pdf": lead["f470_pdf"], "spin_required": True, **fields,
         "traps": traps.detect_fields(scan, traps.today_et(now)),
         "linecard": linecard.tag_text(scan, linecard.matcher(linecard.config_from(profiles))),

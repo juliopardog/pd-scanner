@@ -479,6 +479,7 @@ intake:
 # keys take the defaults in scanner/scoring.py (DISCOVERY_DEFAULTS).
 discovery:
   enabled: true
+  fast_win: {enabled: true, points: 8, max_value: 25000, flag: FAST_WIN}
   # 1a. SDVOSB / VOSB set-asides (Pardo is SBA VetCert SDVOSB + VOSB since
   # 2026-11-03): extra points on top of set_asides. The codes also exempt a
   # notice from the 236220 and OEM-resale down-ranks below.

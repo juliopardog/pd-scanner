@@ -40,6 +40,7 @@ from . import samcalls
 from .config import (BULK_CSV_URL, SAM_API_URL, ingest_notice_types, ingest_set_asides, load_profiles,
                      settings)
 from .db import engine, opportunities, opportunity_versions, runs, utcnow
+from .fast_win import estimate, metadata as raw_metadata
 from .identity import is_older_posting, key_for_row, material_changed, origin_key, parse_award
 
 csv.field_size_limit(min(sys.maxsize, 2**31 - 1))
@@ -122,6 +123,7 @@ def content_hash(row: dict) -> str:
 
 def normalize_csv_row(r: dict) -> dict:
     return {
+        "estimated_value": estimate(r, {}),
         "notice_id": _clean(r.get("NoticeId")),
         "solicitation_number": _clean(r.get("Sol#")),
         "title": _clean(r.get("Title")),
@@ -181,6 +183,7 @@ def normalize_api_row(r: dict) -> dict:
     poc = (r.get("pointOfContact") or [{}])[0] or {}
     path = (r.get("fullParentPathName") or "").split(".")
     return {
+        "estimated_value": estimate(r, {}),
         "notice_id": _clean(r.get("noticeId")),
         "solicitation_number": _clean(r.get("solicitationNumber")),
         "title": _clean(r.get("title")),
@@ -259,7 +262,7 @@ def _snapshot(conn, notice_id: str, now: datetime) -> None:
 
 def _assignable(row: dict) -> dict:
     from .merge import UPDATABLE
-    return {k: row[k] for k in UPDATABLE if k in row}
+    return {k: row[k] for k in (*UPDATABLE, "estimated_value") if k in row}
 
 
 def _effective_type(row: dict) -> str:
@@ -323,6 +326,7 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
                     and _effective_type(row) not in notice_types):
                 continue
             stats["kept"] += 1
+            row["estimated_value"] = estimate(row, raw_metadata(row))
             for carry in ("version", "alert_version", "first_seen_at", "updated_at"):
                 row.pop(carry, None)
 
@@ -354,6 +358,8 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
                     and is_older_posting(row.get("posted_at"), prev.get("posted_at"))):
                 stats["unchanged"] += 1
                 continue
+            if row["estimated_value"] is None:
+                row["estimated_value"] = prev.get("estimated_value")
             if row.get("description") is None:
                 row["description"] = prev.get("description")
             # The search API omits award dollars. An empty value there is "not
@@ -367,6 +373,7 @@ def upsert(rows: Iterable[dict], allowed_set_asides: set[str],
             row["content_hash"] = content_hash(row)
             row["sam_notice_id"] = row["notice_id"]
             hash_changed = prev.get("content_hash") != row["content_hash"]
+            hash_changed |= row["estimated_value"] != prev.get("estimated_value")
             material = material_changed(prev, row)
             # The daily CSV repeats an amendment we already folded in. Same
             # notice id, same text: nothing to do. A different notice id with

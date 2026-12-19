@@ -1,7 +1,7 @@
 import { get } from "../api.js";
 import {
   agency, bucketBadge, captureBadge, due, empty, errorBox, html, LABELS, labelBadge, laneBadge, LANES, linecardBadges,
-  mount, nmrBadge, num, originBadge, place, REJECT, samCancelledBadge, scoreRing, setAsideBadge, skeleton, sourceBadge,
+  mount, fastWinBadge, nmrBadge, num, originBadge, place, REJECT, samCancelledBadge, scoreRing, setAsideBadge, skeleton, sourceBadge,
   trackName, trapBadges,
 } from "../ui.js";
 import { compsLine } from "./awardintel.js";
@@ -18,7 +18,7 @@ function readFilters(params) {
     nu: params.nu === "1", passed: params.passed === "1", track: params.track || "", state: params.state || "", sa: params.sa || "",
     due: params.due || "", label: params.label || "", sort: params.sort || "score",
     lane: params.lane || "", samc: params.samc || "", lc: params.lc || "", cfit: params.cfit || "",
-    tier: params.tier || "", nmr: params.nmr === "1", traps: params.traps || "",
+    tier: params.tier || "", fast_win: params.fast_win === "1", nmr: params.nmr === "1", traps: params.traps || "",
     view: params.tab === "rejected" ? "rejected" : (params.pursuit === "capture" ? "capture" : "bid"),
   };
 }
@@ -29,6 +29,7 @@ function toHash(f) {
   const b = f.bucket.join(",");
   if (b && b !== "interested,maybe") p.set("bucket", b);
   for (const k of ["track", "state", "sa", "due", "label", "lane", "samc", "lc", "cfit", "tier", "traps"]) if (f[k]) p.set(k, f[k]);
+  if (f.fast_win) p.set("fast_win", "1");
   if (f.nmr) p.set("nmr", "1");
   if (f.view === "rejected") p.set("tab", "rejected");
   else if (f.view === "capture") p.set("pursuit", "capture");
@@ -42,6 +43,7 @@ function toHash(f) {
 function signalParams(f) {
   return {
     line_card_tier: f.tier || undefined,
+    fast_win: f.fast_win ? 1 : undefined,
     nmr_sweet_spot: f.nmr ? 1 : undefined,
     has_traps: f.traps === "has" ? 1 : undefined,
     exclude_traps: f.traps === "hide" ? 1 : undefined,
@@ -90,7 +92,7 @@ function jevChip(o) {
 
 function tagLine(o) {
   const who = o.source === "gpr" ? sourceBadge(o) : originBadge(o);
-  const bits = [who, nmrBadge(o), trapBadges(o.traps), linecardBadges(o.linecard)].filter((b) => b && (!Array.isArray(b) || b.length));
+  const bits = [who, fastWinBadge(o), nmrBadge(o), trapBadges(o.traps), linecardBadges(o.linecard)].filter((b) => b && (!Array.isArray(b) || b.length));
   return bits.length ? html`<div class="s tags">${bits}</div>` : "";
 }
 
@@ -150,6 +152,7 @@ export async function render(el, { params, ctx, isCurrent }) {
         <div class="chips" role="group" aria-label="Buckets">
           <button type="button" class="chip" data-bucket="interested" aria-pressed="${f.bucket.includes("interested")}">Interested · 50+</button>
           <button type="button" class="chip" data-bucket="maybe" aria-pressed="${f.bucket.includes("maybe")}">Maybe · 35–49</button>
+          <button type="button" class="chip" data-fast-win aria-pressed="${f.fast_win}">Fast-Win ≤$25K</button>
           <button type="button" class="chip" data-nmr="1" aria-pressed="${f.nmr}" title="13 CFR 121.406(d): Total Small Business set-asides under the $350,000 SAT are exempt from the Nonmanufacturer Rule.">SBA NMR-Exempt</button>
         </div>
         <label class="switch"><input type="checkbox" name="nu" ${f.nu ? "checked" : ""}> Include not useful (shows why each was rejected)</label>
@@ -221,6 +224,12 @@ export async function render(el, { params, ctx, isCurrent }) {
     apply();
   });
   form.addEventListener("click", (e) => {
+    if (e.target.closest("[data-fast-win]")) {
+      f.fast_win = !f.fast_win;
+      e.target.closest("[data-fast-win]").setAttribute("aria-pressed", String(f.fast_win));
+      apply();
+      return;
+    }
     const nmr = e.target.closest("[data-nmr]");
     if (nmr) {
       f.nmr = nmr.getAttribute("aria-pressed") !== "true";

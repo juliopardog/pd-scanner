@@ -331,6 +331,7 @@ def _geography(mode: str, lane_cfg: dict, loc: dict, targets: dict, title: str, 
 VET_CODES = ("SDVOSBC", "SDVOSBS", "VOSBC", "VOSB", "VSA", "VSS")   # Pardo: VetCert SDVOSB + VOSB
 HUBZONE_WATCH_TEXT = "HUBZone watch (certification pending, not bid-ready)"
 DISCOVERY_DEFAULTS = {
+    "fast_win": {"points": 8, "max_value": 25000, "flag": "FAST_WIN"},
     "vet_set_aside": {"points": 5, "codes": list(VET_CODES)},
     "va_nco7": {
         "points": 8, "flag": "VA_NCO7", "solicitation_prefixes": ["36C247"],
@@ -421,6 +422,16 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
     def tag(name: str) -> None:
         if name not in flags:
             flags.append(name)
+
+    cfg = _disc_block(profile, "fast_win")
+    if cfg:
+        from .fast_win import reason
+        why = reason(opp, cfg["max_value"])
+        if why:
+            p = float(cfg["points"])
+            boost += p
+            tag(cfg["flag"])
+            reasons.append(f"+{p:g} Fast win: {why}")
 
     cfg = _disc_block(profile, "vet_set_aside")
     if cfg and is_vet:
