@@ -489,6 +489,16 @@ def _system(now: Optional[datetime] = None) -> dict:
         status = "degraded" if status == "ok" else status
         problems.append(gpr_status["problem"])
     # ---- end GPR ----
+    # ---- Public NC / FL / PA / VA listings ----
+    try:
+        from .sled.schedule import system_status as _sled_status
+        sled_status = _sled_status(now)
+    except Exception as e:  # the state listings must never break /system
+        sled_status = {"enabled": None, "problem": f"Public state listing status unavailable ({type(e).__name__})"}
+    if sled_status.get("problem"):
+        status = "degraded" if status == "ok" else status
+        problems.append(sled_status["problem"])
+    # ---- end public state listings ----
 
     budget = api_budget()
     budget["last_call"] = _iso(budget["last_call"])
@@ -536,6 +546,7 @@ def _system(now: Optional[datetime] = None) -> dict:
         "alerts_24h": {"sent": sum(sent_24h.values()), "failed": failed_alerts,
                        "sent_by_channel": sent_24h, "failed_by_channel": failed_24h},
         "gpr": gpr_status,
+        "sled": sled_status,
         # Which commit is running (scanner/buildinfo.py; ops/stamp-build.sh writes it).
         "build": buildinfo.get(),
     }
