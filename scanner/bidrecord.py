@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -47,6 +48,9 @@ AWARD_EVIDENCE_KINDS = ("award_history", "awards_check")
 GUARDED_TRACKS = ("cloud_it", "resell_supply")
 GUARDED_LANES = ("B", "C")
 GUARDED_NAICS = ("42", "5112", "5132", "517", "5182", "5415", "334")
+
+
+log = logging.getLogger(__name__)
 
 
 class RecordError(Exception):
@@ -415,6 +419,11 @@ def decide_many(proposal_ids: list[int], who: str, accept: bool, note: Optional[
             row = decide_proposal(pid_, who, accept, note, recheck_first=False)
         except RecordError as e:
             skipped.append({"id": pid_, "notice_id": bid_of.get(pid_), "reason": e.message, "code": e.status})
+            continue
+        except Exception:       # one bad row must not stop the group or leave the rest unlogged
+            log.exception("deciding proposal %s failed", pid_)
+            skipped.append({"id": pid_, "notice_id": bid_of.get(pid_), "code": 500,
+                            "reason": "the scanner hit an error on this one; try it again on its own"})
             continue
         rows[pid_] = row
         decided.append({"id": row["id"], "notice_id": row["notice_id"], "status": row["status"],

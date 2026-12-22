@@ -56,6 +56,7 @@ def test_rundown_groups_counts_and_soonest_deadline(client):
     out = rundown(client)
     r = out["rundown"]
     assert r["kinds"]["proposals"] == 4 and r["kinds"]["questions"] == 1 and r["kinds"]["staged"] == 0
+    assert r["kinds"]["proposal_bids"] == 4
     assert r["kinds"]["questions_next_due"][:10] == (NOW + timedelta(days=30)).date().isoformat()
     by_status = {g["status"]: g for g in r["by_status"]}
     assert [g["status"] for g in r["by_status"]] == ["bid", "research", "no_bid"]
@@ -149,3 +150,25 @@ def test_decide_many_validates_its_input(client):
                        json={"decision": "maybe", "ids": [1]}).status_code == 422
     assert client.post("/status-proposals/decide-many", headers=OWNER,
                        json={"decision": "accept", "ids": list(range(1, 502))}).status_code == 422
+
+
+def test_one_failing_row_does_not_stop_the_group(client, monkeypatch):
+    seed(notice("n1"), notice("n2"))
+    a = propose(client, "n1", "no_bid", SPIN_A)
+    b = propose(client, "n2", "no_bid", SPIN_A)
+    from scanner import bidrecord
+    real = bidrecord.decide_proposal
+
+    def flaky(pid_, *args, **kw):
+        if pid_ == a:
+            raise RuntimeError("database hiccup")
+        return real(pid_, *args, **kw)
+
+    monkeypatch.setattr(bidrecord, "decide_proposal", flaky)
+    body = client.post("/status-proposals/decide-many", headers=OWNER, json={"decision": "accept", "ids": [a, b]}).json()
+    assert [d["id"] for d in body["decided"]] == [b]
+    assert body["skipped"][0]["id"] == a and body["skipped"][0]["code"] == 500
+    with engine.connect() as conn:
+        logged = conn.execute(select(audit_log.c.path, audit_log.c.status)
+                              .where(audit_log.c.event == "PATCH /status-proposals/{proposal_id}")).all()
+    assert sorted(logged) == sorted([(f"/status-proposals/{a}", 500), (f"/status-proposals/{b}", 200)])

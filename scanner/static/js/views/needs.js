@@ -160,8 +160,7 @@ export async function render(el, { ctx, isCurrent }) {
   }
 
   /** Ask first: how many, what changes, and that each is logged like a single tap. */
-  function confirmGroup(box, ids, accept, what) {
-    const bids = new Set(data.items.filter((i) => i.proposals.some((p) => ids.includes(p.id))).map((i) => i.notice_id)).size;
+  function confirmGroup(box, ids, bids, accept, what) {
     const n = ids.length;
     const verb = accept ? "Accept" : "Reject";
     mount(box, html`
@@ -197,10 +196,13 @@ export async function render(el, { ctx, isCurrent }) {
         if (onGroup(e)) return;
         const all = e.target.closest("[data-accept-all]");
         if (!all) return;
+        // Ids come from the rundown, which covers every proposal (the list itself is capped).
         const s = all.dataset.acceptAll;
-        const props = data.items.flatMap((i) => i.proposals).filter((p) => s === "all" || p.status === s);
+        const r = data.rundown;
+        const g = s === "all" ? { ids: r.by_status.flatMap((x) => x.ids), bids: r.kinds.proposal_bids }
+          : r.by_status.find((x) => x.status === s);
         const what = s === "all" ? ["proposal", "proposals"] : [`${statusWord(s, 1)} proposal`, `${statusWord(s, 2)} proposals`];
-        if (props.length) confirmGroup(top.querySelector(".rundown-confirm"), props.map((p) => p.id), true, what);
+        if (g && g.ids.length) confirmGroup(top.querySelector(".rundown-confirm"), g.ids, g.bids, true, what);
       });
     }
     const bar = el.querySelector(".rundown-filter");
@@ -210,8 +212,8 @@ export async function render(el, { ctx, isCurrent }) {
         const b = e.target.closest("[data-group-decide]");
         if (!b) return;
         const g = groupsOf(data.rundown, data.items).get(active);
-        if (g && g.ids) confirmGroup(bar.querySelector(".rundown-confirm"), [...g.ids], b.dataset.groupDecide === "accept",
-          ["proposal", "proposals"]);
+        if (g && g.ids) confirmGroup(bar.querySelector(".rundown-confirm"), [...g.ids], g.bids,
+          b.dataset.groupDecide === "accept", ["proposal", "proposals"]);
       });
     }
     const list = el.querySelector(".needs-list");

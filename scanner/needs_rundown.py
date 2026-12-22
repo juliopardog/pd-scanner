@@ -109,7 +109,8 @@ def build(props: list[dict], questions: list[dict], items: list[dict],
     q_bids = sorted({q["notice_id"] for q in questions})
     return {
         "kinds": {
-            "proposals": len(props), "questions": len(questions),
+            "proposals": len(props), "proposal_bids": len({p["notice_id"] for p in props}),
+            "questions": len(questions),
             "questions_next_due": _soonest(due_of.get(n) for n in q_bids),
             "staged": (staged or {}).get("count", 0),
             "staged_next_due": (staged or {}).get("next_due"),
