@@ -589,6 +589,10 @@ GET    /actions/{id}                  -> one item with its history
 PATCH  /actions/{id}                  -> change content, or (bots) {"status": "completed", "note": "..."}
 POST   /actions/{id}/withdraw         -> take back an item still pending or held (archived, not erased)
 DELETE /actions/{id}                  -> Julio only: archive
+PUT    /actions/{id}/files?filename=x -> upload one file behind the item (raw body, max 20 MB, 20 per item)
+GET    /actions/{id}/files            -> the item's files
+GET    /actions/{id}/files/{file_id}  -> download (?inline=true opens PDF, text, CSV, pictures in the browser)
+DELETE /actions/{id}/files/{file_id}  -> remove a file you uploaded (archived, not erased)
 ```
 
 | Field | Meaning |
@@ -620,6 +624,20 @@ curl -s -X POST "$SCANNER_URL/actions" -H "Authorization: Bearer $SCANNER_API_TO
     "qa_status": "pass", "qa_note": "0E/0W PASS by BidSculper",
     "deadline_at": "2026-12-22T17:00:00-05:00"}'
 ```
+
+Upload the files so Julio can open them in Approvals (Dec 22). Adding or removing a file
+after he approved or held the item sends it back to pending, like any other change:
+
+```bash
+curl -s -X PUT "$SCANNER_URL/actions/42/files?filename=rfq-supplier-a.pdf" \
+  -H "Authorization: Bearer $SCANNER_API_TOKEN_BID_WRITER" -H "Content-Type: application/pdf" \
+  --data-binary @/workspace/pardo/bids/columbus-27-0015/rfq-supplier-a.pdf
+```
+
+The scanner also stages supplier quote request drafts itself (owner `bidsculper`,
+`external_key` starting `scanner:quote:`): one per distributor for an Interested hardware
+lead whose summary lists line items. Approving sends nothing; BidSculper sends it, then marks
+it completed.
 
 See what Julio approved for you, then mark it done after you send:
 

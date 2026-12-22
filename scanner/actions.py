@@ -412,8 +412,12 @@ def listing(*, status: Optional[list[str]] = None, notice_id: Optional[str] = No
         pending = conn.execute(select(func.count()).select_from(action_items).where(
             action_items.c.status == "pending", action_items.c.archived_at.is_(None))).scalar()
         titles = _titles(conn, rows)
-    return {"total": total, "pending_count": pending, "limit": limit, "offset": offset,
-            "items": [item(r, titles) for r in rows]}
+    items = [item(r, titles) for r in rows]
+    from .action_files import for_actions      # local: action_files imports this module
+    files = for_actions([i["id"] for i in items])
+    for i in items:
+        i["files"] = files.get(i["id"], [])
+    return {"total": total, "pending_count": pending, "limit": limit, "offset": offset, "items": items}
 
 
 def one(action_id: int) -> dict:

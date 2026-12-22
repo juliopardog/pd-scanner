@@ -12,9 +12,10 @@ from datetime import datetime
 from typing import Any, Callable, Optional, Union
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import actions, audit
+from . import action_files, actions, audit
 from .record_api import _deliver
 
 ListOrText = Optional[Union[list[str], str]]
@@ -90,8 +91,64 @@ def make_router(auth: Callable, resolve: Callable[[str], str]) -> APIRouter:
 
     @r.get("/actions/{action_id}")
     def get_action(action_id: int, who=Depends(auth)) -> dict:
-        """One item with its full history (who changed what, when)."""
-        return call(actions.one, action_id)
+        """One item with its full history (who changed what, when) and its files."""
+        out = call(actions.one, action_id)
+        out["files"] = call(action_files.listing, action_id)
+        return out
+
+    @r.put("/actions/{action_id}/files", status_code=201)
+    async def upload_file(action_id: int, request: Request, tasks: BackgroundTasks,
+                          filename: str = Query(min_length=1, max_length=255,
+                                                description="the file's name, e.g. RFQ-Columbus.pdf"),
+                          who=Depends(auth)) -> dict:
+        """Upload one file behind an item: the raw bytes as the request body
+        (curl --data-binary @file), the name in ?filename=. At most 20 MB and
+        20 files per item. An approved or held item goes back to pending."""
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > action_files.MAX_BYTES:
+            raise HTTPException(413, f"Files are limited to {action_files.MAX_BYTES // (1024 * 1024)} MB.")
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > action_files.MAX_BYTES:
+                raise HTTPException(413, f"Files are limited to {action_files.MAX_BYTES // (1024 * 1024)} MB.")
+            chunks.append(chunk)
+        out = call(action_files.upload, action_id, filename, b"".join(chunks),
+                   request.headers.get("content-type"), who.name, kind(who))
+        tasks.add_task(_deliver)
+        return out
+
+    @r.get("/actions/{action_id}/files")
+    def list_files(action_id: int, include_archived: bool = False, who=Depends(auth)) -> dict:
+        return {"items": call(action_files.listing, action_id, include_archived)}
+
+    @r.get("/actions/{action_id}/files/{file_id}")
+    def get_file(action_id: int, file_id: int, inline: bool = False, who=Depends(auth)):
+        """Download a file. inline=1 opens PDFs, plain text, CSV and pictures in
+        the browser (sandboxed); every other type always downloads."""
+        info, path = call(action_files.open_file, action_id, file_id)
+        show = inline and info.get("preview") is not None
+        ct = info["content_type"] if show else "application/octet-stream"
+        if show and info["preview"] == "text":
+            ct += "; charset=utf-8"
+        resp = FileResponse(path, media_type=ct, filename=info["filename"] or "file",
+                            content_disposition_type="inline" if show else "attachment")
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        if show and info["preview"] == "pdf":
+            # browsers' PDF viewers refuse to render under a sandbox; the type
+            # was checked from the bytes, and nothing else may load
+            resp.headers["Content-Security-Policy"] = "default-src 'none'; object-src 'self'; frame-ancestors 'none'"
+        else:   # a sandboxed page runs no script
+            resp.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; img-src 'self'"
+        resp.headers["Cache-Control"] = "private, no-store"
+        return resp
+
+    @r.delete("/actions/{action_id}/files/{file_id}")
+    def remove_file(action_id: int, file_id: int, tasks: BackgroundTasks, who=Depends(auth)) -> dict:
+        """Archive a file (Julio, or the bot that uploaded it). Nothing is erased."""
+        out = call(action_files.archive, action_id, file_id, who.name, kind(who), who.is_owner)
+        tasks.add_task(_deliver)
+        return out
 
     @r.patch("/actions/{action_id}")
     def patch_action(action_id: int, body: ActionPatch, request: Request, tasks: BackgroundTasks,
