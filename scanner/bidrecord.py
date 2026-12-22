@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -47,6 +48,9 @@ AWARD_EVIDENCE_KINDS = ("award_history", "awards_check")
 GUARDED_TRACKS = ("cloud_it", "resell_supply")
 GUARDED_LANES = ("B", "C")
 GUARDED_NAICS = ("42", "5112", "5132", "517", "5182", "5415", "334")
+
+
+log = logging.getLogger(__name__)
 
 
 class RecordError(Exception):
@@ -352,11 +356,14 @@ def _proposal(r) -> dict:
     return d
 
 
-def decide_proposal(proposal_id: int, who: str, accept: bool, note: Optional[str] = None) -> dict:
+def decide_proposal(proposal_id: int, who: str, accept: bool, note: Optional[str] = None,
+                    recheck_first: bool = True) -> dict:
     # A proposal made before the notice changed is stale: the bot is asked to look
     # again and it can't be accepted (Julio can still set the status himself).
+    # decide_many runs the recheck once for the whole group (recheck_first=False).
     from . import recheck
-    recheck.run()
+    if recheck_first:
+        recheck.run()
     with engine.begin() as conn:
         p = conn.execute(select(status_proposals).where(status_proposals.c.id == proposal_id)).first()
         if not p:
@@ -385,6 +392,44 @@ def decide_proposal(proposal_id: int, who: str, accept: bool, note: Optional[str
         from .subscriptions import emit
         emit(conn, "status.decided", p.notice_id, who, payload={"proposal": out})
     return out
+
+
+DECIDE_MANY_MAX = 500
+
+
+def decide_many(proposal_ids: list[int], who: str, accept: bool, note: Optional[str] = None) -> dict:
+    """Julio accepts or rejects a group of proposals at once (the Needs Julio rundown).
+    Each one is decided exactly as a single Accept or Reject would be, in its own
+    transaction, so each gets its own status row, decision record and status.decided
+    event. One that can't be decided (already decided, stale, gone) is skipped with
+    the reason and the rest still go through. Nothing is sent outside the scanner."""
+    ids = list(dict.fromkeys(int(i) for i in proposal_ids))      # keep his order, drop repeats
+    if not ids:
+        raise RecordError(422, "send at least one proposal id")
+    if len(ids) > DECIDE_MANY_MAX:
+        raise RecordError(422, f"at most {DECIDE_MANY_MAX} proposals at a time")
+    from . import recheck
+    recheck.run()
+    with engine.connect() as conn:
+        bid_of = dict(conn.execute(select(status_proposals.c.id, status_proposals.c.notice_id)
+                                   .where(status_proposals.c.id.in_(ids))).all())
+    decided, skipped, rows = [], [], {}
+    for pid_ in ids:
+        try:
+            row = decide_proposal(pid_, who, accept, note, recheck_first=False)
+        except RecordError as e:
+            skipped.append({"id": pid_, "notice_id": bid_of.get(pid_), "reason": e.message, "code": e.status})
+            continue
+        except Exception:       # one bad row must not stop the group or leave the rest unlogged
+            log.exception("deciding proposal %s failed", pid_)
+            skipped.append({"id": pid_, "notice_id": bid_of.get(pid_), "code": 500,
+                            "reason": "the scanner hit an error on this one; try it again on its own"})
+            continue
+        rows[pid_] = row
+        decided.append({"id": row["id"], "notice_id": row["notice_id"], "status": row["status"],
+                        "state": row["state"]})
+    return {"decision": "accept" if accept else "reject", "decided": decided, "skipped": skipped,
+            "counts": {"decided": len(decided), "skipped": len(skipped)}, "rows": rows}
 
 
 def list_proposals(notice_id: Optional[str] = None, state: Optional[str] = "pending") -> list[dict]:
@@ -738,8 +783,10 @@ def recent_research(limit: int = 10) -> dict:
 
 # ----------------------------------------------------------- needs julio ---
 
-def needs_julio(limit: int = 200) -> dict:
-    """Pending status proposals and open questions, grouped by bid, soonest first."""
+def needs_julio(limit: int = 200, rundown: bool = False) -> dict:
+    """Pending status proposals and open questions, grouped by bid, soonest first.
+    With `rundown`, also a grouped summary (needs_rundown) and the bids in decision
+    order: questions and bid proposals first, plain no-bids last."""
     with engine.connect() as conn:
         props = [_proposal(r) for r in conn.execute(
             select(status_proposals).where(status_proposals.c.state == "pending").order_by(status_proposals.c.id))]
@@ -765,5 +812,12 @@ def needs_julio(limit: int = 200) -> dict:
                                "source_url": q["source_url"]} for q in qs if q["notice_id"] == nid],
             })
     items.sort(key=lambda i: (i["due"] is None, i["due"] or ""))
-    return {"counts": {"proposals": len(props), "questions": len(qs), "bids": len(items)},
-            "items": items[:limit]}
+    out = {"counts": {"proposals": len(props), "questions": len(qs), "bids": len(items)}}
+    if rundown:
+        from . import actions, needs_rundown
+        for p in props:
+            p["reason_key"], p["reason_label"] = needs_rundown.reason_group(p["reason"])
+        out["rundown"] = needs_rundown.build(props, qs, items, actions.pending_summary())
+        items = needs_rundown.decision_order(items)
+    out["items"] = items[:limit]
+    return out
