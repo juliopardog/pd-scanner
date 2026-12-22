@@ -69,7 +69,7 @@ INTAKE_KEYS = {"hardware_only_541519", "sba_hardware_points", "uncertified_set_a
                "capture_phrase_opening_chars", "lanes", "naics_lanes", "excluded_naics",
                "flooring_rule", "review_flags", "out_of_capability", "non_fit_trades", "spin_required",
                "clearance_text", "restricted_vehicles"}
-RESTRICTED_VEHICLE_KEYS = {"enabled", "held", "holders_only_regex", "mention_regex"}
+RESTRICTED_VEHICLE_KEYS = {"enabled", "held", "holders_only_regex", "mention_regex", "not_limited_regex"}
 FINALIST_KEYS = {"enabled", "mode", "reject", "demote", "flag"}
 FINALIST_BLOCKERS = {"clearance_required", "restricted_vehicle", "locked_channel", "bonding_required",
                      "taa_required", "section_889"}
@@ -558,7 +558,7 @@ def _check_restricted_vehicles(cfg: Any) -> list[str]:
         errors.append(f"{w}.enabled must be true or false")
     if "held" in cfg and not (isinstance(cfg["held"], list) and all(isinstance(x, str) for x in cfg["held"])):
         errors.append(f"{w}.held must be a list of vehicle names (may be empty: [])")
-    for k in ("holders_only_regex", "mention_regex"):
+    for k in ("holders_only_regex", "mention_regex", "not_limited_regex"):
         if k in cfg:
             errors += _regex_error(f"{w}.{k}", cfg[k])
     return errors

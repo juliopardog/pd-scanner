@@ -505,7 +505,9 @@ def linecard_brands(opp: dict, profile: dict) -> tuple[list[str], list[str]]:
     return on, [g.get("name") or g["key"] for g in tags["gaps"]]
 
 
-_QTY = re.compile(r"\b(?:qty|quantity)\s*(?:of|:|=|-)?\s*\(?(\d{1,6})\b|\b(\d{1,6})\s*(?:each|ea)\b")
+# Only a stated quantity ("Qty: 24", "quantity of 40"); "3 each annual inspections"
+# is not an order size.
+_QTY = re.compile(r"\b(?:qty|quantity)\s*(?:of|:|=|-)?\s*\(?(\d{1,6})\b")
 _ARO = re.compile(r"\b(?:within\s+)?(\d{1,3})\s*(?:calendar\s+|business\s+|working\s+)?days?\s*"
                   r"(?:aro\b|after (?:receipt|award) of (?:the )?order|after (?:contract )?award\b|"
                   r"after receipt of (?:the )?(?:purchase order|award))")
@@ -531,7 +533,7 @@ def _winnability(opp: dict, body: str, cfg: dict, flag, reasons: list[str]) -> t
             down += p
             flag(str(cfg["flag"]), f"about ${value:,.0f}: far above the cash and credit line; -{p:g}, "
                                    "down-ranked only (distributor terms or a partner needed)")
-    qty = [int(a or b) for a, b in _QTY.findall(body or "")]
+    qty = [int(a) for a in _QTY.findall(body or "")]
     if qty and 0 < max(qty) <= int(cfg["quantity_max"]):
         p = float(cfg["quantity_points"])
         boost += p
@@ -665,7 +667,8 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
                 reasons.append(f"no OEM-resale penalty: {code} set-aside ('{m.group(0)}')")
             elif partner:
                 reasons.append(f"no OEM-resale penalty: {partner} is a partner/distributor on file ('{m.group(0)}')")
-            elif lc_cfg and (brands if brands is not None else linecard_brands(opp, profile))[0]:
+            elif (lc_cfg and track_id in (lc_cfg.get("tracks") or [])
+                  and (brands if brands is not None else linecard_brands(opp, profile))[0]):
                 on_card = (brands if brands is not None else linecard_brands(opp, profile))[0]
                 p = float(lc_cfg["oem_points"])
                 down += p
@@ -725,14 +728,22 @@ def restricted_vehicle(title: str, body: str, profile: dict) -> tuple[str, str] 
     if not isinstance(cfg, dict) or not cfg.get("enabled", True):
         return None
     held = [str(h).lower() for h in cfg.get("held") or [] if str(h).strip()]
-    text = f"{title}\n{body}"
-    for kind, key in (("reject", "holders_only_regex"), ("flag", "mention_regex")):
-        rx = cfg.get(key)
-        for m in _rx(str(rx)).finditer(text) if rx else ():
-            said = m.group(0)
-            if not any(h in said.lower() for h in held):
-                return kind, said.strip()
-    return None
+    neg = _rx(str(cfg["not_limited_regex"])) if cfg.get("not_limited_regex") else None
+    found = None
+    for sentence in _SENTENCE.split(f"{title}\n{body}"):
+        # "open to holders and non-holders alike", "need not be a GSA schedule
+        # holder": the sentence says the vehicle is NOT a limit, so no reject
+        limited = not (neg and neg.search(sentence))
+        for kind, key in (("reject", "holders_only_regex"), ("flag", "mention_regex")):
+            rx = cfg.get(key)
+            for m in _rx(str(rx)).finditer(sentence) if rx else ():
+                said = m.group(0)
+                if any(h in said.lower() for h in held):
+                    continue
+                if kind == "reject" and limited:
+                    return "reject", said.strip()
+                found = found or ("flag", said.strip())
+    return found
 
 
 # Your latest label on a notice beats the judgement filters (relevance, flooring,

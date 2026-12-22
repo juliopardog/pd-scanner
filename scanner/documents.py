@@ -109,7 +109,7 @@ def _xlsx_text(z: zipfile.ZipFile, budget: int) -> str:
             shared = [_xl_text(si) for si in re.findall(r"<si\b[^>]*>(.*?)</si>", xml, re.S)]
     sheets = sorted((n for n in names if re.match(r"xl/worksheets/sheet\d+\.xml$", n)),
                     key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)))
-    out = []
+    out, chars = [], 0
     for name in sheets:
         info = z.getinfo(name)
         if info.file_size > budget:
@@ -135,7 +135,8 @@ def _xlsx_text(z: zipfile.ZipFile, budget: int) -> str:
             line = " | ".join(c.strip() for c in cells if c and c.strip())
             if line:
                 out.append(line)
-            if sum(map(len, out)) > MAX_CHARS_PER_FILE:
+                chars += len(line) + 1
+            if chars > MAX_CHARS_PER_FILE:
                 return "\n".join(out)
     return "\n".join(out) if out else "\n".join(shared)
 
