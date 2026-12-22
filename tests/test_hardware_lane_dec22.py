@@ -138,7 +138,9 @@ def test_clearance_in_description_rejects_a_bid(profile):
 
 
 @pytest.mark.parametrize("text", ["A DD 254 is not required.", "DD Form 254: N/A.",
-                                  "No security clearance is required for delivery."])
+                                  "No security clearance is required for delivery.",
+                                  "Security Clearance: None", "Security clearance required: No",
+                                  "DD 254: None"])
 def test_clearance_said_not_needed_is_not_a_reject(profile, text):
     r = s(notice(**IT_BUY, description=f"Deliver 24 laptops. {text}"), profile)
     assert r["rejected_by"] is None and "CLEARANCE" not in r["flags"], r["reasons"]
@@ -190,3 +192,11 @@ def test_brand_off_the_line_card_is_flagged(profile):
     r = s(notice(title="Zebra ZT411 barcode printers", naics="334118", psc="7025", pop_state="GA",
                  description="Deliver 12 Zebra ZT411 thermal label printers."), profile)
     assert "SECOND_DISTRIBUTOR" in r["flags"] and "LINECARD" not in r["flags"], r["reasons"]
+
+
+def test_linecard_discount_stays_on_the_supply_track(profile):
+    """The line-card OEM discount is for resale; cloud/IT services keep the full penalty."""
+    r = s(notice(title="Cloud migration services", naics="541512", set_aside_code=None,
+                 description="Migrate the agency to AWS. Offeror must be an authorized partner of Cisco."), profile)
+    assert r["track"] == "cloud_it" and "OEM_AUTHORIZATION" in r["flags"], r["reasons"]
+    assert not any("TD SYNNEX line card, so -5" in x for x in r["reasons"])

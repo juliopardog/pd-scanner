@@ -376,9 +376,17 @@ def load(path: Optional[Path] = None) -> dict:
     return _load(str(p), p.stat().st_mtime)
 
 
+@lru_cache(maxsize=4)
+def _file_version(path: str, mtime: float) -> str:
+    return hashlib.sha256(json.dumps(_load(path, mtime), sort_keys=True).encode()).hexdigest()[:16]
+
+
 def data_version(data: Optional[dict] = None) -> str:
-    d = data if data is not None else load()
-    return hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()[:16]
+    if data is None:
+        # cached per file and mtime: scoring asks for it on every supply notice
+        p = LINECARD_PATH
+        return _file_version(str(p), p.stat().st_mtime)
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def config(profile: Optional[dict]) -> Optional[dict]:

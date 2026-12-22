@@ -442,7 +442,8 @@ intake:
   clearance_text:
     enabled: true
     regex: '(ts/sci|top secret|secret (facility )?clearance|(security|facility|personnel) clearance|\bfcl\b|\bdd[- ]?(form )?254\b)'
-    not_required_regex: '(not (be )?(required|needed|necessary|applicable)|no (security |facility |personnel )?clearances?\b|\bn/?a\b|none required|does not require|do not require|will not require|without (a |any )?(security )?clearance|unclassified|no classified)'
+    # Form-style lines count too: "Security Clearance: None", "Clearance required: No", "DD 254: N/A".
+    not_required_regex: '(not (be )?(required|needed|necessary|applicable)|no (security |facility |personnel )?clearances?\b|\bn/?a\b|none required|does not require|do not require|will not require|without (a |any )?(security )?clearance|unclassified|no classified|(clearance|254)( level)?( required)?\s*[:=-]\s*(none|no|not applicable|n/?a)\b|required\s*[:=?]\s*no\b)'
     documents_flag: true
 
   # Non-fit trades (Sprint 10). A notice whose TITLE names one of these trades
