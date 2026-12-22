@@ -17,6 +17,7 @@ PID = "pardo-digital"
 def fresh_db(monkeypatch):
     metadata.drop_all(engine)
     metadata.create_all(engine)
+    SCORES.clear()
     monkeypatch.setattr(settings, "alert_emails", "")
     monkeypatch.setattr(settings, "smtp_host", "")
     monkeypatch.setattr(settings, "gemini_api_key", "test-key")
@@ -51,10 +52,15 @@ class FakeGemini:
         pass
 
 
+SCORES: dict = {}     # each seed() rescores every notice, so test scores are set again after it
+
+
 def lead(nid, title, score=60, bucket="interested", label=None):
     seed(notice(nid, title=title, solicitation_number=f"SOL-{nid}"))
+    SCORES[nid] = (score, bucket)
     with engine.begin() as conn:
-        conn.execute(update(scores).where(scores.c.notice_id == nid).values(score=score, bucket=bucket))
+        for n, (sc, bk) in SCORES.items():
+            conn.execute(update(scores).where(scores.c.notice_id == n).values(score=sc, bucket=bk))
         if label:
             conn.execute(insert(feedback).values(notice_id=nid, profile_id=PID, label=label, author="julio"))
 
