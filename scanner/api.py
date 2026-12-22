@@ -908,7 +908,8 @@ def list_opportunities(
                rej.c.profile_hash.label("rejection_profile_hash")]
             + _annotation_cols()
             + [jev_assessments.c.fit.label("jev_fit"), jev_assessments.c.flooring_main.label("jev_flooring_main"),
-               jev_assessments.c.it_remote.label("jev_it_remote"), jev_assessments.c.line.label("jev_line")]
+               jev_assessments.c.it_remote.label("jev_it_remote"), jev_assessments.c.line.label("jev_line"),
+               jev_assessments.c.cots_it.label("jev_cots_it")]
             + ([opportunities.c.description] if include_description else []))
     # A notice Julio marked (e.g. Bid) stays listed even when the scorer rated it lower.
     in_bucket = scores.c.bucket.in_(buckets)

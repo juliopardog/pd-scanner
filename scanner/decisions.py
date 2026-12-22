@@ -211,7 +211,7 @@ def jev_call(conn, *, row: dict, profile: dict) -> int:
     from .jev import abstains, menu
     m = menu(profile)
     detail = {"fit": row.get("fit"), "flooring_main": row.get("flooring_main"),
-              "it_remote": row.get("it_remote"), "line": row.get("line"), "mode": mode,
+              "it_remote": row.get("it_remote"), "cots_it": row.get("cots_it"), "line": row.get("line"), "mode": mode,
               "lane": row.get("lane"), "lane_confidence": row.get("lane_confidence"),
               "lane_margin": row.get("lane_margin"),
               "would_abstain": abstains(row.get("lane_confidence"), row.get("lane_margin"), m),

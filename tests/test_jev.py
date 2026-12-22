@@ -92,7 +92,7 @@ def test_waits_for_documents_then_assesses_with_them(monkeypatch):
     assert stats["assessed"] == 1 and stats["input_tokens"] == 1200 and stats["est_cost_usd"] > 0
     call = seen[0]
     assert call["auth"] == "Bearer test-jev-key" and call["model"] == settings.jev_model
-    assert set(call["questions"]) == {"fit", "flooring_main", "it_remote", "line", "lane"}   # lane: menu (shadow)
+    assert set(call["questions"]) == {"fit", "flooring_main", "it_remote", "cots_it", "line", "lane"}   # lane: menu (shadow)
     assert "luxury vinyl plank" in call["state"] and "TITLE: Replace Flooring" in call["state"]
     with engine.connect() as conn:
         r = conn.execute(select(jev_assessments)).one()
@@ -339,3 +339,22 @@ def test_excerpts_put_amendments_and_qa_before_the_original_scope():
     # Jev's smaller budget still gets the whole statement of work after both amendments
     assert "Amendment 0002" in small and "Amendment 0001" in small
     assert small.count("Statement of Work.pd") >= 7_029 // 21
+
+
+def test_brief_change_reasks_open_leads(monkeypatch):
+    """Dec 22: answers given under an older brief (the pre-hardware company text)
+    are asked again, so fixing the brief re-rates every open lead."""
+    import copy
+    seed(notice("f1"))
+    read_docs(monkeypatch, {"f1": SOW})
+    jev.run(load_profiles(), client=fake_jev([]))
+    assert jev.candidates(load_profiles()) == []                 # same brief: nothing to ask
+    with engine.connect() as conn:
+        stored = conn.execute(select(jev_assessments.c.brief_hash)).scalar()
+    assert stored == jev.brief_hash(load_profiles()["pardo-digital"])
+    changed = copy.deepcopy(load_profiles())
+    changed["pardo-digital"].setdefault("jev", {})["company"] = "Pardo Digital LLC resells IT hardware."
+    assert jev.candidates(changed) == [("f1", "pardo-digital")]
+    with engine.begin() as conn:                                  # rows from before the column: re-asked
+        conn.execute(jev_assessments.update().values(brief_hash=None))
+    assert jev.candidates(load_profiles()) == [("f1", "pardo-digital")]

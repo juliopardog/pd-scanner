@@ -1,5 +1,10 @@
 """SBA Nonmanufacturer Rule sweet spot (13 CFR 121.406(d)).
 
+Dec 22 tightening: a notice counts as IT hardware only when it names an IT
+product AND carries an IT product code (PSC 70xx / 7A-7K, or an IT hardware
+NAICS). DLA spare-part titles coded by FSC ("59--SWITCH,PRESSURE") never count,
+because their nouns ("switch", "monitor", "firewall") collide with IT words.
+
 An open-market Total Small Business set-aside under the $350,000 Simplified
 Acquisition Threshold is automatically exempt from the Nonmanufacturer Rule, so
 a small reseller may supply a large OEM's hardware without an SBA waiver.
@@ -29,11 +34,17 @@ SBA_TEXT = (
     "small business set aside",
 )
 
-# Hardware, product, IT and AV NAICS called out for the sweet spot.
+# Hardware, product, IT and AV NAICS called out for the sweet spot. 334220
+# (radio and antenna parts), 335311 (transformers) and 339940 (office supplies)
+# were dropped Dec 22: in real digests they lifted DLA parts, not IT buys.
 HARDWARE_NAICS = frozenset({
-    "334111", "334112", "334118", "334210", "334220", "334310",
-    "335311", "339940", "423430",
+    "334111", "334112", "334118", "334210", "334310", "423430",
 })
+
+# IT product codes: legacy FSC 70 and the 2020 IT product PSCs 7A..7K.
+_IT_PSC = re.compile(r"^(70|7[A-K])", re.I)
+# A DLA-style title that starts with its FSC: "59--SWITCH,PRESSURE", "25 -- PLATE,FIREWALL".
+_FSC_TITLE = re.compile(r"^\s*(\d{2})\s*-{2}")
 
 # A product buy filed under some other NAICS. Ordinary words like "equipment"
 # are left out so a flooring job is not pulled in.
@@ -42,7 +53,9 @@ _HARDWARE = re.compile(
     r"chromebooks?|monitors?|firewalls?|switches|routers?|"
     r"ups|pdu|pdus|nas|"
     r"audio[- ]visual|audiovisual|av equipment|"
-    r"it equipment|computer equipment|network equipment)\b",
+    r"it equipment|computer equipment|network equipment|"
+    r"computers?|tablets?|ipads?|access points?|wireless|storage|peripherals?|"
+    r"docking stations?|barcode|scanners?|projectors?|software licen[cs]es?)\b",
     re.I,
 )
 
@@ -105,16 +118,34 @@ def reseller_product(title: Optional[str], description: Optional[str]) -> bool:
     return False
 
 
+def it_code(naics: Optional[str], psc: Optional[str]) -> bool:
+    """IT product PSC (70xx, 7A-7K) or an IT hardware / reseller NAICS."""
+    code = (naics or "").strip()
+    return bool(_IT_PSC.match((psc or "").strip())) or code in HARDWARE_NAICS or code == "541519"
+
+
+def fsc_part_title(title: Optional[str]) -> Optional[str]:
+    """The FSC group of a DLA-style part title ("59" for "59--SWITCH,PRESSURE"),
+    or None. FSC 70 (IT equipment) is not a part title."""
+    m = _FSC_TITLE.match(title or "")
+    return m.group(1) if m and m.group(1) != "70" else None
+
+
 def is_hardware(naics: Optional[str], title: Optional[str] = None,
-                description: Optional[str] = None, notice_type: Optional[str] = None) -> bool:
+                description: Optional[str] = None, notice_type: Optional[str] = None,
+                psc: Optional[str] = None) -> bool:
+    """An IT product purchase: an IT product word in the title or description AND
+    an IT product code (PSC or NAICS). FSC-coded part titles never count."""
+    if fsc_part_title(title):
+        return False
     code = (naics or "").strip()
     if code == "541519":
         return reseller_product(title, description)
-    if code in HARDWARE_NAICS:
-        return True
+    if not it_code(code, psc):
+        return False
     blob = " ".join(x or "" for x in (title, description, notice_type))
     # Outside product NAICS, "desktop support" alone is not a delivery.
-    if _HARDWARE.search(blob) and not _SERVICE.search(blob):
+    if _HARDWARE.search(blob) and (code in HARDWARE_NAICS or not _SERVICE.search(blob)):
         return True
     return reseller_product(title, description)
 
@@ -137,12 +168,12 @@ def _known_amount(est: Optional[dict], award_amount: Any) -> Optional[float]:
 def assess(set_aside_code: Optional[str], naics: Optional[str], *,
            set_aside: Optional[str] = None, title: Optional[str] = None,
            description: Optional[str] = None, notice_type: Optional[str] = None,
-           est: Optional[dict] = None, award_amount: Any = None) -> dict:
+           est: Optional[dict] = None, award_amount: Any = None, psc: Optional[str] = None) -> dict:
     """`nmr_exempt_sweet_spot` and a short `nmr_exempt_reason` (or null)."""
     no = {"nmr_exempt_sweet_spot": False, "nmr_exempt_reason": None}
     if not is_total_small_business(set_aside_code, set_aside):
         return no
-    if not is_hardware(naics, title, description, notice_type):
+    if not is_hardware(naics, title, description, notice_type, psc=psc):
         return no
     amount = _known_amount(est, award_amount)
     if amount is not None and amount >= SAT:
@@ -161,13 +192,13 @@ def _from_row(row) -> dict:
     return assess(
         row.set_aside_code, row.naics, set_aside=row.set_aside, title=row.title,
         description=row.description, notice_type=row.type, est=_est(row),
-        award_amount=row.award_amount,
+        award_amount=row.award_amount, psc=row.psc,
     )
 
 
 _COLS = (
     opportunities.c.notice_id, opportunities.c.set_aside_code, opportunities.c.set_aside,
-    opportunities.c.naics, opportunities.c.title, opportunities.c.description,
+    opportunities.c.naics, opportunities.c.psc, opportunities.c.title, opportunities.c.description,
     opportunities.c.type, opportunities.c.award_amount,
     value_estimates.c.rung, value_estimates.c.est_value_low, value_estimates.c.est_value_high,
 )

@@ -138,11 +138,18 @@ def test_other_va_offices_get_no_nco7_boost(profile, kw):
 
 
 def test_nco7_boost_not_for_other_lanes(profile):
-    """Only IT/cloud and 238330 flooring: a laptop resale or a painting job is not boosted."""
-    for kw in (dict(title="Laptops", naics="334111", psc="7010", description="Deliver laptops."),
-               dict(title="Painting and Flooring", naics="238320", pop_state="GA", description="paint and flooring")):
-        base, va = s(notice(**kw), profile), s(notice(**kw, solicitation_number="36C24726Q0999"), profile)
-        assert va["score"] == base["score"] and "VA_NCO7" not in va["flags"], (kw, va["reasons"])
+    """Only IT/cloud, supply & resell (Dec 22) and 238330 flooring: a painting job is not boosted."""
+    kw = dict(title="Painting and Flooring", naics="238320", pop_state="GA", description="paint and flooring")
+    base, va = s(notice(**kw), profile), s(notice(**kw, solicitation_number="36C24726Q0999"), profile)
+    assert va["score"] == base["score"] and "VA_NCO7" not in va["flags"], (kw, va["reasons"])
+
+
+def test_nco7_boost_for_hardware_resale(profile):
+    """Dec 22 review: VA Southeast hardware buys (barcode printers 36C24727Q0150) got no NCO 7 boost."""
+    kw = dict(title="Laptops", naics="334111", psc="7010", description="Deliver laptops.")
+    base, va = s(notice(**kw), profile), s(notice(**kw, solicitation_number="36C24726Q0999"), profile)
+    assert va["track"] == "resell_supply" and "VA_NCO7" in va["flags"], va["reasons"]
+    assert va["score"] == min(100.0, base["score"] + pts(profile, "va_nco7"))
 
 
 # ------------------------------------------------------------- 1c HUBZone watch ---
@@ -299,7 +306,10 @@ def test_down_rank_never_hides_a_shown_notice(profile):
 @pytest.mark.parametrize("code", [None, "SBA", "SBP"])
 def test_oem_resale_penalised_for_unrestricted_and_non_vet(profile, phrase, code):
     kw = dict(RESELL, description=f"Deliver 40 laptops. {phrase}", set_aside_code=code)
-    # Keep the SBA hardware boost on both sides to isolate the OEM penalty.
+    # Keep the SBA hardware boost on both sides to isolate the OEM penalty. The
+    # line-card signal is off here: Dell is on the card (see the test below).
+    profile = copy.deepcopy(profile)
+    profile["discovery"]["linecard_sourcing"]["enabled"] = False
     plain = copy.deepcopy(profile)
     plain["discovery"]["oem_resale"]["enabled"] = False
     r, before = s(notice(**kw), profile), s(notice(**kw), plain)
@@ -317,8 +327,23 @@ def test_oem_resale_not_penalised_for_sdvosb_vosb(profile, plain, code):
     assert any("no OEM-resale penalty" in x for x in r["reasons"])
 
 
+def test_oem_resale_reduced_when_brand_on_linecard(profile):
+    """Dec 22: being on the TD SYNNEX line card is not OEM authorization, but the
+    product can be sourced, so the penalty is oem_points, not the blanket -15."""
+    kw = dict(RESELL, set_aside_code=None)
+    off = copy.deepcopy(profile)
+    off["discovery"]["oem_resale"]["enabled"] = False
+    r, before = s(notice(**kw), profile), s(notice(**kw), off)
+    assert "OEM_AUTHORIZATION" in r["flags"] and "LINECARD" in r["flags"], r["reasons"]
+    assert before["score"] - r["score"] == pytest.approx(profile["discovery"]["linecard_sourcing"]["oem_points"])
+    assert any("is on the TD SYNNEX line card, so -5 instead of -15" in x for x in r["reasons"])
+
+
 def test_oem_resale_not_penalised_when_partner_on_file(profile, plain):
-    assert profile["discovery"]["oem_resale"]["partners_on_file"] == []     # nothing claimed yet
+    # Julio, Dec 22: partner status or a letter on file for these two only.
+    assert profile["discovery"]["oem_resale"]["partners_on_file"] == ["HP", "Synology"]
+    profile = copy.deepcopy(profile)
+    profile["discovery"]["linecard_sourcing"]["enabled"] = False
     p = copy.deepcopy(profile)
     p["discovery"]["oem_resale"]["partners_on_file"] = ["Dell"]
     r = s(notice(**RESELL, set_aside_code=None), p)
@@ -330,6 +355,8 @@ def test_oem_resale_not_penalised_when_partner_on_file(profile, plain):
 
 
 def test_brand_name_or_equal_is_not_oem_resale(profile, plain):
+    profile = copy.deepcopy(profile)
+    profile["discovery"]["linecard_sourcing"]["enabled"] = False
     kw = dict(RESELL, description="Deliver 40 laptops, brand name or equal.", set_aside_code=None)
     r = s(notice(**kw), profile)
     assert "OEM_AUTHORIZATION" not in r["flags"]

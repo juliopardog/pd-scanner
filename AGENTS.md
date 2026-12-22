@@ -7,7 +7,7 @@ trust the code, say so in your PR, and fix this file in the same PR.
 ## What this is
 
 The federal-contract opportunity scanner for **Pardo Digital LLC** (Julio Pardo, Atlanta,
-SBA-certified SDVOSB; two lines of business: Cloud & IT, and commercial flooring). It pulls
+SBA-certified SDVOSB; three lines of business: IT hardware and software resale, Cloud & IT, and commercial flooring). It pulls
 notices from SAM.gov (and the Georgia Procurement Registry), scores them against
 `config/profiles/pardo-digital.yaml`, alerts Julio and his bots, and keeps one shared record
 per bid that the bots and the dashboard read and write.

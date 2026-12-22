@@ -30,7 +30,9 @@ jobs:
   test-postgres:
     name: Tests (Postgres 16, as in production)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 15 was the old limit; main's runs took 14.4-14.9 min (Dec 19), so any new
+    # test tipped it over and the job was cancelled, not failed.
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:16-alpine

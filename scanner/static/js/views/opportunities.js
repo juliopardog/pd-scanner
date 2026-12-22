@@ -89,7 +89,8 @@ function jevChip(o) {
   if (o.jev_fit == null) return "";
   const f = Math.round(o.jev_fit);
   const cls = f >= 60 ? "okb" : f >= 40 ? "warnb" : "muted";
-  const it = o.jev_line === "cloud_it" && o.jev_it_remote != null ? ` · remote IT ${Math.round(o.jev_it_remote * 100)}%` : "";
+  const it = o.jev_line === "cloud_it" && o.jev_it_remote != null ? ` · remote IT ${Math.round(o.jev_it_remote * 100)}%`
+    : o.jev_line === "it_hardware" && o.jev_cots_it != null ? ` · IT product ${Math.round(o.jev_cots_it * 100)}%` : "";
   return html`<span class="badge ${cls} jev-chip" title="Jev fit for Pardo (0–100), second opinion">Jev ${f}${it}</span>`;
 }
 

@@ -356,6 +356,10 @@ jev_assessments = Table(
     Column("lane", String(16), nullable=True),    # bid | watch | research | no_bid
     Column("lane_confidence", Float, nullable=True),
     Column("lane_margin", Float, nullable=True),
+    # Hardware lane (Dec 22): "commercial off-the-shelf IT product?" 0-1, and a
+    # hash of the questions asked, so a brief change re-asks old answers.
+    Column("cots_it", Float, nullable=True),
+    Column("brief_hash", String(16), nullable=True),
     Column("answers", JSON),                      # Jev's full answers (probabilities, confidence)
     Column("input_tokens", Integer),
     Column("latency_ms", Integer),
@@ -1557,7 +1561,8 @@ def ensure_schema() -> None:
         # Menu with abstain (shadow): Jev's lane pick.
         if "jev_assessments" in inspect(conn).get_table_names():
             have = {c["name"] for c in inspect(conn).get_columns("jev_assessments")}
-            for name, ddl in (("lane", "VARCHAR(16)"), ("lane_confidence", "FLOAT"), ("lane_margin", "FLOAT")):
+            for name, ddl in (("lane", "VARCHAR(16)"), ("lane_confidence", "FLOAT"), ("lane_margin", "FLOAT"),
+                              ("cots_it", "FLOAT"), ("brief_hash", "VARCHAR(16)")):
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE jev_assessments ADD COLUMN {name} {ddl}"))
         # Recheck before acting: which notice version a status or proposal was made on.

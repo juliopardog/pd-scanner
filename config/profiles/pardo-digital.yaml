@@ -83,7 +83,12 @@ jev:
   never_drop_set_asides: [SDVOSBC, SDVOSBS]
   max_per_cycle: 400
   remote_it_pass: 0.6
-  # company: "..."   # optional: override how Pardo Digital is described to Jev
+  # company: "..."   # optional: override how Pardo Digital is described to Jev.
+  #   The default (scanner/jev.py DEFAULT_COMPANY, Dec 22) names three lines with
+  #   IT hardware resale first. Changing the text re-asks every open lead.
+  # Jev's "commercial IT product?" answer (0-1) under this lets a low fit move a
+  # supply / resell (lane C) lead down; at or above it a low fit is only a flag.
+  cots_it_min: 0.5
   # Menu with abstain (review doc section 6, idea 3), test mode: Jev also picks a
   # lane. Its pick is stored and shown on the Bots > Jev tab; nothing moves.
   # Leave the two cutoffs empty until the decision log shows where to set them;
@@ -366,7 +371,12 @@ intake:
       track: resell_supply
       geography: delivery
       never_no_bid: true
-      delivery_regex: '\b(laptops?|computers?|desktops?|monitors?|workstations?|tablets?|servers?|printers?|equipment|hardware|supplies|brand name|carpet|flooring|floor covering|tile|vinyl)\b'
+      delivery_regex: '\b(laptops?|notebooks?|computers?|desktops?|monitors?|workstations?|tablets?|ipads?|chromebooks?|servers?|storage|nas|printers?|scanners?|barcode|switch(es)?|routers?|firewalls?|access points?|ups|docking stations?|peripherals?|keyboards?|headsets?|webcams?|displays?|projectors?|cameras?|licen[cs]es?|equipment|hardware|supplies|brand name|carpet|flooring|floor covering|tile|vinyl)\b'
+      # Dec 22: a product NAICS or PSC, or an IT product word in the description,
+      # also counts as delivery (the title-only test rejected SDVOSB / VA hardware).
+      delivery_naics: ["334111", "334112", "334118", "334210", "334310", "423430", "423220"]
+      delivery_psc_prefixes: ["70", "7A", "7B", "7C", "7D", "7E", "7F", "7G", "7H", "7J", "7K", "7220"]
+      delivery_text_regex: '\b(laptops?|notebook computers?|desktops? computers?|workstations?|tablets?|ipads?|chromebooks?|servers?|network switch(es)?|routers?|firewalls?|wireless access points?|barcode (printers?|scanners?)|label printers?|printers?|monitors?|docking stations?|software licen[cs]es?|it equipment|computer equipment|network equipment)\b'
     D:
       label: Drone / UAS (East Coast)
       track: drone
@@ -421,9 +431,19 @@ intake:
     major_electrical: '\b(switchgear|transformers?|generators?|high[- ]voltage|medium[- ]voltage)\b'
     plumbing_fire_sewer: '\b(plumbing|fire sprinklers?|sprinkler systems?|sewer)\b'
     heavy_civil: '\b(roofing|re-?roof|paving|runways?|bridges?|dredg\w*|earthwork)\b'
-    clearance: '(ts/sci|top secret|secret clearance|security clearance)'
+    clearance: '(ts/sci|top secret|secret (facility )?clearance|(security|facility|personnel) clearance|\bdd[- ]?(form )?254\b)'
     multiple_award_vehicle: '\b(matoc|satoc|macc|design[- ]build|joc|job order contract|multiple[- ]award)\b'
     whole_building: '(whole[- ]building|new construction|renovat\w* (of )?(the )?building|building renovation)'
+
+  # Clearance named in the DESCRIPTION (Dec 22): rejects a bid like the title
+  # rule above, unless the same sentence says it is not needed ("DD 254 not
+  # required"). In attachments it is only flagged (CLEARANCE_DOCS): files carry
+  # SECRET / DD 254 as boilerplate, and the finalist check reads them.
+  clearance_text:
+    enabled: true
+    regex: '(ts/sci|top secret|secret (facility )?clearance|(security|facility|personnel) clearance|\bfcl\b|\bdd[- ]?(form )?254\b)'
+    not_required_regex: '(not (be )?(required|needed|necessary|applicable)|no (security |facility |personnel )?clearances?\b|\bn/?a\b|none required|does not require|do not require|will not require|without (a |any )?(security )?clearance|unclassified|no classified)'
+    documents_flag: true
 
   # Non-fit trades (Sprint 10). A notice whose TITLE names one of these trades
   # goes to "not useful" (rejected_by: non_fit_trade, flags NON_FIT_TRADE and
@@ -489,13 +509,13 @@ discovery:
     points: 5
     codes: [SDVOSBC, SDVOSBS, VOSBC, VOSB, VSA, VSS]
   # 1b. VA Network Contract Office 7 (Southeast: GA/SC/AL), solicitation 36C247...
-  # or an office naming NCO 7, for the IT/cloud track and flooring (238330).
+  # or an office naming NCO 7, for IT/cloud, supply & resell and flooring (238330).
   va_nco7:
     points: 8
     flag: VA_NCO7
     solicitation_prefixes: ["36C247"]
     office_regex: 'network contract office 0?7\b|\bnco[- ]?0?7\b'
-    tracks: [cloud_it]
+    tracks: [cloud_it, resell_supply]   # resell_supply added Dec 22 (VA Southeast hardware)
     naics: ["238330"]
   # 1c. HUBZone WATCH ONLY. 181 Lake Dr is a verified Qualified HUBZone location
   # but SBA HUBZone certification is IN PROGRESS, not approved. HZC/HZS stay in
@@ -531,7 +551,20 @@ discovery:
     flag: OEM_AUTHORIZATION
     regex: 'authori[sz]ed (re-?seller|distributor|dealer|partner)|letter of (authori[sz]ation|supply)|(oem|manufacturer)\W+(\w+\W+){0,4}?authori[sz]ation|brand[- ]name only'
     tracks: [resell_supply, cloud_it]
-    partners_on_file: []
+    # Brands with partner status or an authorization letter on file (Julio, Dec 22).
+    # Being on the TD SYNNEX line card is not OEM authorization: see linecard_sourcing.
+    partners_on_file: [HP, Synology]
+  # 4. TD SYNNEX line card as a sourcing signal (Dec 22, config/td_synnex_linecard.json).
+  # On the supply & resell track: a brand on the card earns points; a named brand
+  # off the card gets the gap flag (second distributor needed). An OEM-authorization
+  # notice for an on-card brand that is not a partner loses oem_points, not the full
+  # oem_resale points.
+  linecard_sourcing:
+    points: 3
+    flag: LINECARD
+    gap_flag: SECOND_DISTRIBUTOR
+    oem_points: 5
+    tracks: [resell_supply]
 
 # ---- SAM amendment / cancellation watcher (Gap 2) ----------------------------
 # Once a day, re-checks every tracked notice on SAM.gov's public (keyless)

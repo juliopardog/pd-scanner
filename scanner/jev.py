@@ -7,7 +7,9 @@ $0.042 per million input tokens. For each candidate notice we ask:
   fit            Score  how well the job fits Pardo Digital (0-100)
   flooring_main  Noul   is commercial flooring the MAIN work? (0-1)
   it_remote      Noul   is this IT work a small firm can do remotely? (0-1)
-  line           Choice flooring | cloud_it | other
+  cots_it        Noul   is it a commercial off-the-shelf IT product a reseller can
+                        source from a distributor? (0-1)
+  line           Choice flooring | cloud_it | it_hardware | other
 
 Shadow mode (profile `jev.mode: shadow`, the default): answers are stored and
 shown next to the rule score, and `report()` compares them with the rules and
@@ -53,14 +55,32 @@ AMENDMENT_NAME = re.compile(r"amend|\bamdt?\b|\bamd[\s_-]*\d|\bsf[\s_-]?30\b|\bm
 
 DEFAULT_COMPANY = (
     "Pardo Digital LLC is a small, service-disabled veteran-owned business (SDVOSB) in Atlanta, GA "
-    "with two lines of work: (1) Cloud & IT services: AWS cloud, cloud migration, DevOps and "
-    "infrastructure as code, web and software development, databases, IT help desk; performed "
-    "remotely for clients anywhere in the US; no security clearances. (2) Commercial flooring: "
-    "installing, repairing and replacing carpet, carpet tile, luxury vinyl (LVT/LVP), VCT, resilient "
-    "flooring and rubber base, on site in GA, AL, FL, SC, NC, TN and MS. It does not do other "
-    "construction trades as the main work (electrical, HVAC, plumbing, roofing, paving, demolition), "
-    "medical or laboratory equipment, classified work, or specialized defense systems."
+    "with three lines of work: (1) Commercial IT hardware and software resale: new, factory-sealed "
+    "products bought from authorized US distributors such as TD SYNNEX and delivered anywhere in the "
+    "US: computers, laptops, tablets, servers, storage, networking (switches, routers, firewalls, "
+    "wireless access points), printers, barcode and label printers, scanners, monitors, peripherals, "
+    "audio-visual equipment, UPS and software licenses. (2) Cloud & IT services: AWS cloud, cloud "
+    "migration, DevOps and infrastructure as code, web and software development, databases, IT help "
+    "desk; performed remotely for clients anywhere in the US; no security clearances. (3) Commercial "
+    "flooring: installing, repairing and replacing carpet, carpet tile, luxury vinyl (LVT/LVP), VCT, "
+    "resilient flooring and rubber base, on site in GA, AL, FL, SC, NC, TN and MS. It does not supply "
+    "specialized military spare parts ordered by NSN, weapon-system spares, medical or laboratory "
+    "equipment, or repair and overhaul work, and it does not do other construction trades as the main "
+    "work (electrical, HVAC, plumbing, roofing, paving, demolition), classified work, or specialized "
+    "defense systems."
 )
+
+# How the answers are used in scoring (scoring.JEV_LINE_TRACKS, scoring.COTS_IT_MIN):
+# line "it_hardware" stands for the resell_supply track, and a low fit on that
+# track only moves a lead down when cots_it says it is not a commercial IT product.
+
+
+def brief_hash(profile: dict) -> str:
+    """Changes whenever the questions Jev is asked change (company text, lines,
+    menu). An answer given under another brief is re-asked."""
+    import hashlib
+    import json
+    return hashlib.sha256(json.dumps(questions(profile), sort_keys=True).encode()).hexdigest()[:16]
 
 
 def questions(profile: dict) -> dict:
@@ -83,7 +103,7 @@ def _base_questions(company: str) -> dict:
             "instructions": f"{company}\n\nHow well does this contract opportunity fit Pardo Digital, "
                             "judged by the actual work required?",
             "criteria": [
-                "Not a fit: the work is outside both of Pardo's lines",
+                "Not a fit: the work is outside all of Pardo's lines",
                 "Weak fit: loosely related, but the main work is something Pardo does not do",
                 "Possible fit: one of Pardo's lines is a real, sizable part of the work",
                 "Strong fit: the core work is exactly one of Pardo's lines",
@@ -106,13 +126,27 @@ def _base_questions(company: str) -> dict:
                          "false": "Not IT services, or needs on-site staff, clearances, hardware, or "
                                   "specialized defense-system expertise"},
         },
+        "cots_it": {
+            "type": "noul",
+            "instructions": "Is this a purchase of commercial off-the-shelf IT products (computers, servers, "
+                            "storage, networking, printers, peripherals, audio-visual equipment or software "
+                            "licenses) that a reseller can source from a distributor such as TD SYNNEX and "
+                            "deliver, as opposed to a military spare part ordered by NSN, a repair or "
+                            "overhaul, or work done on site?",
+            "criteria": {"true": "A commercial IT product purchase a reseller can source and deliver",
+                         "false": "Not a commercial IT product: a military or industrial part, a repair, "
+                                  "services, construction or other on-site work"},
+        },
         "line": {
             "type": "choice",
             "instructions": "Which kind of work is this contract mainly for?",
             "criteria": {
                 "flooring": "Commercial flooring installation, repair or replacement",
                 "cloud_it": "IT services: cloud, software, web, data or IT support",
-                "other": "Anything else (other construction trades, equipment, supplies, services)",
+                "it_hardware": "Commercial IT products to deliver: computers, servers, storage, networking, "
+                               "printers, peripherals, audio-visual equipment or software licenses",
+                "other": "Anything else (other construction trades, military or industrial spare parts, "
+                         "medical or laboratory equipment, other supplies, services)",
             },
         },
     }
@@ -238,6 +272,7 @@ def parse(answers: dict) -> dict:
         "fit": round(100 * float(fit["score"]) / (n_levels - 1), 1) if fit.get("score") is not None else None,
         "flooring_main": (a.get("flooring_main") or {}).get("noul"),
         "it_remote": (a.get("it_remote") or {}).get("noul"),
+        "cots_it": (a.get("cots_it") or {}).get("noul"),
         "line": (a.get("line") or {}).get("choice"),
         "lane": None, "lane_confidence": None, "lane_margin": None,
     }
@@ -260,11 +295,14 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
     if not active:
         return []
     eligible = documents.eligible({pid: profiles[pid] for pid in active}, now)
+    # An answer given under an older brief (company text, lines, menu) is
+    # re-asked: after a brief change every open candidate is asked again.
+    briefs = {pid: brief_hash(profiles[pid]) for pid in active}
     with engine.connect() as conn:
         checks = {r.notice_id: (r.notice_version, r.chars or 0) for r in conn.execute(select(document_checks))}
-        done = {r.notice_id: (r.notice_version, r.doc_chars or 0, r.error) for r in conn.execute(
+        done = {r.notice_id: (r.notice_version, r.doc_chars or 0, r.error, r.brief_hash) for r in conn.execute(
             select(jev_assessments.c.notice_id, jev_assessments.c.notice_version,
-                   jev_assessments.c.doc_chars, jev_assessments.c.error))}
+                   jev_assessments.c.doc_chars, jev_assessments.c.error, jev_assessments.c.brief_hash))}
     out, seen = [], set()
     for nid, version, pid, _key in eligible:
         chk = checks.get(nid)
@@ -272,8 +310,8 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
             continue                      # wait until its documents have been read
         seen.add(nid)
         prev = done.get(nid)
-        if prev and prev[0] == version and prev[1] == chk[1] and not prev[2]:
-            continue                      # already assessed on the same text
+        if prev and prev[0] == version and prev[1] == chk[1] and not prev[2] and prev[3] == briefs[pid]:
+            continue                      # already assessed on the same text and brief
         out.append((nid, pid))
     # Then every other open notice that passed the hard filters (set-aside,
     # type, deadline) on its description alone, so Jev can catch what the
@@ -299,7 +337,7 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
         chk = checks.get(r.notice_id)
         if chk and chk[0] == r.version:
             continue                      # handled above once documents are read
-        if prev and prev[0] == r.version and not prev[2]:
+        if prev and prev[0] == r.version and not prev[2] and prev[3] == briefs[r.profile_id]:
             continue
         out.append((r.notice_id, r.profile_id))
     return out
@@ -337,8 +375,9 @@ def run(profiles: dict[str, dict], client: Optional[httpx.Client] = None,
             row = {"notice_id": nid, "profile_id": pid, "notice_version": opp["version"],
                    "doc_chars": doc_chars, "model": None, "answers": None, "input_tokens": None,
                    "latency_ms": None, "error": None, "assessed_at": utcnow(),
-                   "fit": None, "flooring_main": None, "it_remote": None, "line": None,
-                   "lane": None, "lane_confidence": None, "lane_margin": None}
+                   "fit": None, "flooring_main": None, "it_remote": None, "cots_it": None, "line": None,
+                   "lane": None, "lane_confidence": None, "lane_margin": None,
+                   "brief_hash": brief_hash(profiles[pid])}
             started = time.monotonic()
             try:
                 res = ask(build_state(opp, docs), questions(profiles[pid]), client)
@@ -364,7 +403,8 @@ def run(profiles: dict[str, dict], client: Optional[httpx.Client] = None,
                     stats["rescore"] = stats.get("rescore", 0) + (res.rowcount or 0)
             if echo:
                 echo(f"{nid}: fit={row['fit']} flooring_main={row['flooring_main']} "
-                     f"it_remote={row['it_remote']} line={row['line']} {row['error'] or ''}")
+                     f"it_remote={row['it_remote']} cots_it={row['cots_it']} line={row['line']} "
+                     f"{row['error'] or ''}")
             if stats["errors"] >= 5 and stats["assessed"] == 0:
                 stats["stopped"] = "5 errors in a row; check JEV_API_KEY / service status"
                 break
