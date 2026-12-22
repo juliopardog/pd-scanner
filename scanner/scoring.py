@@ -1415,10 +1415,12 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                          .where(jev_assessments.c.error.is_(None)))}
 
         from .db import lead_attachments, notice_summaries
-        finalists = {r.notice_id: (r.notice_version, (r.summary or {}).get("blockers"))
+        # a failed rewrite keeps the last good summary on the row (with an error):
+        # its blockers still count, as they do for sourcing and the line card
+        finalists = {r.notice_id: (r.notice_version, r.summary.get("blockers"))
                      for r in conn.execute(select(notice_summaries.c.notice_id, notice_summaries.c.notice_version,
-                                                  notice_summaries.c.summary)
-                                           .where(notice_summaries.c.error.is_(None)))}
+                                                  notice_summaries.c.summary))
+                     if isinstance(r.summary, dict)}
 
         def finalist_for(opp: dict) -> dict | None:
             got = finalists.get(opp["notice_id"])

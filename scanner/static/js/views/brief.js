@@ -197,6 +197,17 @@ function pursuingTab(items) {
     ${section("Won", won)}`;
 }
 
+const RULE_KIND = { clearance: "clearance", restricted_vehicle: "contract vehicle", finalist: "AI blocker check" };
+
+/** Open leads the Dec 22 rules rejected, so a wrong reject is easy to catch. */
+function ruleRejectsLine(r) {
+  if (!r || !r.total) return "";
+  const parts = Object.entries(r.counts || {}).filter(([, n]) => n).map(([k, n]) => `${n} ${RULE_KIND[k] || k}`);
+  return html`<details class="small" style="margin-top:6px"><summary class="label warn">${plural(r.total, "open lead")} rejected by the new rules (${parts.join(", ")}). Check none of them should stay.</summary>
+    <ul class="small" style="margin:6px 0 0;padding-left:18px">${(r.items || []).map((i) => html`<li><a href="#/opp/${encodeURIComponent(i.notice_id)}">${i.title}</a> <span class="muted">· ${RULE_KIND[i.kind] || i.kind}${i.reason ? ` · ${i.reason}` : ""}</span></li>`)}</ul>
+    ${r.total > (r.items || []).length ? html`<p class="muted small" style="margin:4px 0 0">Showing the ${(r.items || []).length} due soonest.</p>` : ""}</details>`;
+}
+
 export async function render(el, { params = {}, ctx, isCurrent }) {
   mount(el, html`<div class="hero">${skeleton()}</div><div class="section">${skeleton(2)}</div>`);
   let tab = TABS.includes(params.tab) ? params.tab : "new";
@@ -224,10 +235,12 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       get("/bot-moves", { hours: 24 }).catch(() => ({ items: [], counts: {} })),
       // Bids marked submitted (an older server just shows none).
       get("/submitted-bids").catch(() => ({ items: [] })),
+      // Open leads the Dec 22 rules rejected (an older server just shows none).
+      get("/rejects/new-rules", { limit: 10 }).catch(() => null),
     ]);
   }
 
-  function draw([sys, act, picks, maybes, pursuing, interested, research, tracking, rejected, moves, submitted]) {
+  function draw([sys, act, picks, maybes, pursuing, interested, research, tracking, rejected, moves, submitted, ruleRejects]) {
     // A bid he marked submitted leaves Pursuing for the Submitted tab (a Won stays in Pursuing).
     const sent = new Set(((submitted && submitted.items) || []).map((b) => b.notice_id));
     pursuing = { ...pursuing, items: pursuing.items.filter((o) => !(o.label === "bid" && sent.has(o.notice_id))) };
@@ -264,6 +277,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
         <p class="summary">${sinceTxt} ${summarySentence(s)}</p>
         <div class="label" style="margin-top:12px">Last scan ${ago(sys.last_cycle_at)} · next ${nextScan} · digest ${sys.digest_sent_today ? "sent today" : untilText(sys.next_digest_at)}</div>
         ${(sys.scan_warnings || []).map((w) => html`<div class="label warn" style="margin-top:6px">${w}</div>`)}
+        ${ruleRejectsLine(ruleRejects)}
         ${samCancelled ? html`<div class="label danger" style="margin-top:6px">${plural(samCancelled, "tracked notice")} cancelled on SAM.gov. Open Pursuing or Interested to mark ${samCancelled === 1 ? "it" : "them"} Cancelled.</div>` : ""}
       </section>
       <div class="kpis">

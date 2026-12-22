@@ -35,8 +35,8 @@ from sqlalchemy import delete, func, insert, or_, select, update
 from . import documents
 from .config import settings
 from .db import (
-    as_utc, document_checks, engine, feedback, jev_assessments, notice_documents, opportunities,
-    scores, utcnow,
+    as_utc, document_checks, engine, feedback, jev_assessments, lead_attachments, notice_documents,
+    opportunities, scores, utcnow,
 )
 from .scoring import rescue_worthy
 
@@ -221,12 +221,41 @@ def _excerpt_rank(name: str) -> int:
     return 3 if SCOPE_NAME.search(name) else 4
 
 
+def lead_doc_chars(conn, notice_ids: Optional[list[str]] = None) -> dict[str, int]:
+    """Characters of attachment text read for GPR / hand-added leads
+    (scanner.attachments -> lead_attachments), per notice. These leads have no
+    notice_documents or document_checks rows (scanner.documents reads SAM.gov
+    files only), so this is what tells Jev and the summaries that their files
+    were read, and when more were."""
+    q = (select(lead_attachments.c.notice_id, func.sum(lead_attachments.c.extracted_chars))
+         .where(lead_attachments.c.status == "parsed", lead_attachments.c.extracted_chars > 0)
+         .group_by(lead_attachments.c.notice_id))
+    if notice_ids is not None:
+        q = q.where(lead_attachments.c.notice_id.in_(list(notice_ids)))
+    return {nid: int(n or 0) for nid, n in conn.execute(q)}
+
+
+def doc_chars_for(conn, notice_id: str) -> int:
+    """Attachment text read for one notice: SAM.gov files, else a lead's own files."""
+    row = conn.execute(select(document_checks.c.chars).where(document_checks.c.notice_id == notice_id)).first()
+    if row is not None:          # a SAM notice scanner.documents checked, even one with 0 chars
+        return int(row.chars or 0)
+    return lead_doc_chars(conn, [notice_id]).get(notice_id, 0)
+
+
 def _doc_excerpts(conn, notice_id: str, total: int = DOC_CHARS_TOTAL,
                   per_file: int = DOC_CHARS_PER_FILE) -> str:
     rows = conn.execute(select(notice_documents.c.name, notice_documents.c.text)
                         .where(notice_documents.c.notice_id == notice_id,
                                notice_documents.c.status == "ok")
                         .order_by(notice_documents.c.posted_at.desc(), notice_documents.c.id)).all()
+    if not rows:
+        # GPR / hand-added leads: the files scanner.attachments downloaded and read
+        rows = conn.execute(select(lead_attachments.c.filename.label("name"),
+                                   lead_attachments.c.extracted_text.label("text"))
+                            .where(lead_attachments.c.notice_id == notice_id,
+                                   lead_attachments.c.status == "parsed")
+                            .order_by(lead_attachments.c.id)).all()
     # amendments and Q&A first, then the statement of work / spec, then the solicitation
     # itself, then the rest (newest first within each), so a long solicitation can't
     # crowd the scope out of a small budget
@@ -316,6 +345,7 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
     briefs = {pid: brief_hash(profiles[pid]) for pid in active}
     with engine.connect() as conn:
         checks = {r.notice_id: (r.notice_version, r.chars or 0) for r in conn.execute(select(document_checks))}
+        lead_chars = lead_doc_chars(conn)
         done = {r.notice_id: (r.notice_version, r.doc_chars or 0, r.error, r.brief_hash) for r in conn.execute(
             select(jev_assessments.c.notice_id, jev_assessments.c.notice_version,
                    jev_assessments.c.doc_chars, jev_assessments.c.error, jev_assessments.c.brief_hash))}
@@ -353,8 +383,9 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
         chk = checks.get(r.notice_id)
         if chk and chk[0] == r.version:
             continue                      # handled above once documents are read
-        if prev and prev[0] == r.version and not prev[2] and prev[3] == briefs[r.profile_id]:
-            continue
+        if prev and prev[0] == r.version and not prev[2] and prev[3] == briefs[r.profile_id] \
+                and prev[1] >= lead_chars.get(r.notice_id, 0):
+            continue                      # (a lead's own files read since: ask again with them)
         out.append((r.notice_id, r.profile_id))
     return out
 
@@ -386,8 +417,7 @@ def run(profiles: dict[str, dict], client: Optional[httpx.Client] = None,
                     continue
                 opp = dict(opp._mapping)
                 docs = _doc_excerpts(conn, nid)
-                doc_chars = conn.execute(select(document_checks.c.chars)
-                                         .where(document_checks.c.notice_id == nid)).scalar() or 0
+                doc_chars = doc_chars_for(conn, nid)
             row = {"notice_id": nid, "profile_id": pid, "notice_version": opp["version"],
                    "doc_chars": doc_chars, "model": None, "answers": None, "input_tokens": None,
                    "latency_ms": None, "error": None, "assessed_at": utcnow(),

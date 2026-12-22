@@ -31,7 +31,10 @@ jobs:
     name: Tests (Postgres 16, as in production)
     runs-on: ubuntu-latest
     # 15 was the old limit; main's runs took 14.4-14.9 min (Dec 19), so any new
-    # test tipped it over and the job was cancelled, not failed.
+    # test tipped it over and the job was cancelled, not failed. Running it on 4
+    # pytest-xdist workers (Dec 22) made it slower on the 2-core runner (17.7 min
+    # against 12.7 serial), so it stays serial; locally `pip install pytest-xdist`
+    # and `pytest -n 4` work (conftest gives each worker its own database).
     timeout-minutes: 30
     services:
       postgres:

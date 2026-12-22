@@ -1067,4 +1067,4 @@ linecard:
   enabled: true
   credit_threshold: 25000
   max_per_cycle: 500
-  include_attachment_text: false
+  include_attachment_text: true   # Dec 22: brands named inside schedules and BOMs count; submission boilerplate ("Microsoft Word", "Adobe PDF") is ignored

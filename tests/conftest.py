@@ -14,8 +14,30 @@ OWNER_TOKEN = "test-owner-token-456"   # acts as Julio (name "julio", role owner
 
 # CI also runs the suite on Postgres (production's database) by setting
 # SCANNER_TEST_DATABASE_URL to an empty, throwaway database.
+
+
+def _worker_database(url: str) -> str:
+    """Under pytest-xdist each worker gets its own fresh Postgres database
+    (<name>_gw0, <name>_gw1 ...), so parallel workers never share rows.
+    SQLite already gets one temp file per worker process."""
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    if not url or not worker or not url.startswith("postgresql"):
+        return url
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.engine import make_url
+    base = make_url(url)
+    name = f"{base.database}_{worker}"
+    admin = create_engine(base, isolation_level="AUTOCOMMIT")
+    with admin.connect() as conn:
+        conn.execute(text(f'DROP DATABASE IF EXISTS "{name}"'))
+        conn.execute(text(f'CREATE DATABASE "{name}"'))
+    admin.dispose()
+    return base.set(database=name).render_as_string(hide_password=False)
+
+
 os.environ.update({
-    "SCANNER_DATABASE_URL": os.environ.get("SCANNER_TEST_DATABASE_URL") or f"sqlite:///{_tmp / 'test.db'}",
+    "SCANNER_DATABASE_URL": _worker_database(os.environ.get("SCANNER_TEST_DATABASE_URL", ""))
+    or f"sqlite:///{_tmp / 'test.db'}",
     "SCANNER_DATA_DIR": str(_tmp),
     "SCANNER_API_TOKENS": f"grok-test:{BOT_TOKEN},julio:{OWNER_TOKEN}:owner",
     "SCANNER_BOT_STATUS_SETTERS": "grok-test,bidsculper,board-keeper",
