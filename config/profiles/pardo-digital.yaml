@@ -555,6 +555,8 @@ intake:
     enabled: true
     held: []
     holders_only_regex: '((only|limited to|restricted to|open to|available to|eligible)\b[^.;]{0,60}\b(sewp|gsa|federal supply schedule|schedule 70|mas|cio[- ]?cs|cio[- ]?sp3|ites[- ]?\w*|2git|first ?source|bpa)\b[^.;]{0,30}\b(holders?|awardees?|contractors?|vendors?)\b|(issued|placed|competed|solicited|awarded) (under|against|through|via|on) (the )?(nasa )?(sewp( v| vi)?|gsa (mas|multiple award schedule|schedule|ebuy)|ebuy|cio[- ]?cs|cio[- ]?sp3|nitaac|ites[- ]?\w*|2git))'
+    # a sentence that says the vehicle is NOT a limit is never a reject
+    not_limited_regex: '(non-?holders?|need not|not required to (be|hold|have)|do(es)? not (need|have) to (be|hold|have)|not (be )?(limited|restricted) to|regardless of|whether or not|is not a requirement)'
     mention_regex: '\b((nasa )?sewp|gsa (mas|multiple award schedule|schedules?|ebuy)|ebuy|federal supply schedule|schedule 70|cio[- ]?cs|cio[- ]?sp3|nitaac|ites[- ]?(3h|sw2|\d)|2git|first ?source ii)\b'
 
   # Non-fit trades (Sprint 10). A notice whose TITLE names one of these trades
