@@ -25,13 +25,14 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q tests
+      - run: python -m pytest -q tests -n 4 --dist loadfile
 
   test-postgres:
     name: Tests (Postgres 16, as in production)
     runs-on: ubuntu-latest
     # 15 was the old limit; main's runs took 14.4-14.9 min (Dec 19), so any new
-    # test tipped it over and the job was cancelled, not failed.
+    # test tipped it over and the job was cancelled, not failed. Since Dec 22 the
+    # suite runs on 4 workers (pytest-xdist), each with its own database.
     timeout-minutes: 30
     services:
       postgres:
@@ -54,7 +55,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: pip install -r requirements-postgres.txt
-      - run: python -m pytest -q tests
+      - run: python -m pytest -q tests -n 4 --dist loadfile
 
   profile-check:
     name: Scoring profiles are valid

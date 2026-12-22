@@ -33,6 +33,13 @@ def _load_dotenv(path: Path) -> None:
 _load_dotenv(ROOT / ".env")
 
 
+def default_daily_calls(key_cap: int) -> int:
+    """The scanner's own SAM.gov API allowance when SAM_API_DAILY_CALLS is unset."""
+    if key_cap >= 100:          # a key with an entity role (1,000 a day)
+        return key_cap // 5
+    return 4
+
+
 def calendar_label_list(raw: str) -> tuple:
     """SCANNER_CALENDAR_LABELS: blank means the default (bid, interested)."""
     return tuple(n.strip().lower() for n in ((raw or "").strip() or "bid,interested").split(",") if n.strip())
@@ -45,11 +52,16 @@ class Settings:
     sam_api_key: str = os.getenv("SAM_API_KEY", "")
     # Max SAM.gov API calls the scanner may use per UTC day. The key may be shared
     # with the bots (a key with no entity role gets only 10/day), so keep headroom.
-    sam_api_daily_calls: int = int(os.getenv("SAM_API_DAILY_CALLS", "4") or 0)
     # SAM.gov's own cap for the key (10/day for a personal key without an entity
-    # role, resets 00:00 UTC). Shown as "calls used today of cap"; the scanner
-    # never goes past min(SAM_API_DAILY_CALLS, this).
+    # role, 1,000/day with a role on the entity; resets 00:00 UTC). Shown as
+    # "calls used today of cap"; the scanner never goes past
+    # min(SAM_API_DAILY_CALLS, this).
     sam_api_key_daily_cap: int = int(os.getenv("SAM_API_KEY_DAILY_CAP", "10") or 0)
+    # When SAM_API_DAILY_CALLS is not set: 4 a day on a 10-call key (headroom for
+    # the bots), a fifth of the cap on a key with an entity role (200 of 1,000),
+    # so raising SAM_API_KEY_DAILY_CAP alone turns on same-day search every scan.
+    sam_api_daily_calls: int = int(os.getenv("SAM_API_DAILY_CALLS", "") or default_daily_calls(
+        int(os.getenv("SAM_API_KEY_DAILY_CAP", "10") or 0)))
     # Broad keyed searches per run (no NAICS filter, ptype below, 1000 rows each).
     sam_api_max_per_run: int = int(os.getenv("SAM_API_MAX_PER_RUN", "2") or 0)
     sam_api_ptype: str = os.getenv("SAM_API_PTYPE", "o,k,p,r").strip()

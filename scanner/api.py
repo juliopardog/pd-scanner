@@ -1840,6 +1840,16 @@ def add_feedback(notice_id: str, body: FeedbackIn, background: BackgroundTasks,
     return out
 
 
+@app.get("/rejects/new-rules")
+def new_rule_rejects(profile: Optional[str] = None, limit: int = Query(default=20, ge=1, le=200),
+                     who: str = Depends(caller)) -> dict:
+    """Open leads rejected by the Dec 22 rules (clearance in the description,
+    holders-only contract vehicle, the AI finalist check), with counts by rule,
+    so a false reject is easy to spot. Read only."""
+    from . import rejects
+    return rejects.recent(_profile_id(profile), limit=limit)
+
+
 @app.get("/bot-moves")
 def bot_moves(hours: float = Query(default=24, gt=0, le=168), profile: Optional[str] = None,
               who: Who = Depends(owner)) -> dict:

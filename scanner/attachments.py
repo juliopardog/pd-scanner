@@ -82,14 +82,16 @@ STORED_TEXT_CHARS = pdf_traps.DEFAULT_MAX_CHARS
 RETRY_STATUS = {429, 500, 502, 503, 504}
 REDIRECT_STATUS = {301, 302, 303, 307, 308}
 
-# Content types refused before the body is read (unless the name says PDF/TXT/DOCX).
+# Content types refused before the body is read (unless the name says a supported
+# type). Excel and CSV are read since Dec 22: bills of materials and price sheets
+# on Georgia and hand-added leads are often spreadsheets.
 _UNSUPPORTED_TYPES = ("image/", "video/", "audio/", "application/zip", "application/x-zip",
-                      "application/x-rar", "application/x-7z", "application/vnd.ms-excel",
-                      "application/vnd.openxmlformats-officedocument.spreadsheetml",
+                      "application/x-rar", "application/x-7z",
                       "application/vnd.openxmlformats-officedocument.presentationml",
                       "application/vnd.ms-powerpoint", "application/msword", "text/html",
-                      "application/xhtml", "text/csv", "application/x-msdownload", "application/javascript")
-_SUPPORTED_EXT = (".pdf", ".txt", ".docx")
+                      "application/xhtml", "application/x-msdownload", "application/javascript")
+_SUPPORTED_EXT = (".pdf", ".txt", ".docx", ".xlsx", ".xls", ".csv")
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"     # old Office binary (.xls / .doc)
 
 
 # =============================================================== URL safety ===
@@ -565,17 +567,26 @@ def fetch(client: httpx.Client, url: str, max_bytes: int, name_hint: Optional[st
 
 
 def classify(data: bytes, content_type: Optional[str], filename: Optional[str]) -> Optional[str]:
-    """pdf | text | docx, from the bytes first (magic), then type and name; None = unsupported."""
+    """pdf | text | docx | xlsx | xls | csv, from the bytes first (magic), then type and
+    name; None = unsupported."""
     head = data[:1024]
     if b"%PDF-" in head:
         return "pdf"
     ext, ct = _ext(filename), (content_type or "").lower()
     if head[:2] == b"PK" and (ext == ".docx" or "wordprocessingml" in ct):
         return "docx"
+    if head[:2] == b"PK" and (ext == ".xlsx" or "spreadsheetml" in ct):
+        return "xlsx"
+    if head[:8] == _OLE_MAGIC and (ext == ".xls" or "ms-excel" in ct):
+        return "xls"
     sniff = head.lstrip()[:15].lower()
     if sniff.startswith((b"<!doctype", b"<html", b"<?xml", b"<head", b"<body")):
         return None
-    if (ct.startswith("text/plain") or ext == ".txt") and b"\x00" not in data[:4096]:
+    if b"\x00" in data[:4096]:
+        return None
+    if ct.startswith("text/csv") or ext == ".csv":
+        return "csv"
+    if ct.startswith("text/plain") or ext == ".txt":
         return "text"
     return None
 
@@ -674,12 +685,23 @@ def covers(row: dict, opts: Options) -> bool:
 def _extract(kind: str, data: bytes, opts: Options) -> dict:
     if kind == "pdf":
         return pdf_traps.extract_pdf_text(data, max_pages=opts.max_pages, max_chars=opts.max_chars)
-    if kind == "docx":
+    if kind in ("docx", "xlsx", "xls"):
+        # documents.extract_text reads every sheet cell by cell (numbers included)
         from .documents import extract_text
-        res = pdf_traps.text_pages(extract_text(data, "docx"), max_chars=opts.max_chars)
-        res["extractor_used"] = "docx"
+        res = pdf_traps.text_pages(extract_text(data, kind), max_chars=opts.max_chars)
+        res["extractor_used"] = kind
         return res
-    return pdf_traps.text_pages(data.decode("utf-8", "replace"), max_chars=opts.max_chars)
+    res = pdf_traps.text_pages(data.decode("utf-8", "replace"), max_chars=opts.max_chars)
+    if kind == "csv":
+        res["extractor_used"] = "csv"
+    return res
+
+
+def _newly_supported(row: dict) -> bool:
+    """A file skipped before Dec 22 that is read now (Excel or CSV): try it again."""
+    ct = (row.get("content_type") or "").lower()
+    return _ext(row.get("filename")) in (".xlsx", ".xls", ".csv") or any(
+        t in ct for t in ("spreadsheetml", "ms-excel", "text/csv"))
 
 
 def process_candidate(client: httpx.Client, notice_id: str, cand: Candidate, opts: Options) -> dict:
@@ -690,7 +712,8 @@ def process_candidate(client: httpx.Client, notice_id: str, cand: Candidate, opt
     if existing and not opts.force:
         if existing["status"] == "parsed" and covers(existing, opts):
             return {"outcome": "unchanged", "status": "parsed"}
-        if existing["status"] in ("skipped_unsupported", "downloaded"):    # downloaded = no text layer
+        if existing["status"] == "downloaded" or (                         # downloaded = no text layer
+                existing["status"] == "skipped_unsupported" and not _newly_supported(existing)):
             return {"outcome": "unchanged", "status": existing["status"]}
         if existing["status"] == "skipped_too_large" and (existing.get("size_bytes") or 0) > opts.max_bytes:
             return {"outcome": "unchanged", "status": existing["status"]}
@@ -721,7 +744,8 @@ def process_candidate(client: httpx.Client, notice_id: str, cand: Candidate, opt
         meta = {"content_type": (got.content_type or None) and got.content_type[:128], "size_bytes": len(data),
                 "sha256": sha}
         if kind is None:
-            return record("skipped_unsupported", f"not a PDF or text file ({got.content_type or 'no type'})", **meta)
+            return record("skipped_unsupported",
+                          f"not a PDF, Word, Excel, CSV or text file ({got.content_type or 'no type'})", **meta)
         disk_name = safe_filename(name)
         if kind == "pdf" and not disk_name.lower().endswith(".pdf"):
             disk_name += ".pdf"

@@ -59,7 +59,7 @@ from .db import (
 )
 
 LINECARD_PATH = ROOT / "config" / "td_synnex_linecard.json"
-MATCHER_VERSION = 2          # bump when the matching rules change, so every notice is re-tagged
+MATCHER_VERSION = 3          # bump when the matching rules change, so every notice is re-tagged
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
@@ -750,6 +750,24 @@ def split_tiers(vendors: list[dict]) -> tuple[str, list[dict], list[dict]]:
     return overall, direct, shared
 
 
+# Submission and meeting boilerplate that names a brand without buying it:
+# "submit in Microsoft Word or Adobe PDF", "pricing in Microsoft Excel", "a
+# Microsoft Teams call", "Google Chrome". Removed before matching unless a
+# purchase word follows within three words ("Microsoft Office 365 licenses").
+_PURCHASE = r"(?!(?:[\s\-/]+[\w.+]+){0,3}?[\s\-/]+(?:licen[cs]es?|subscriptions?|seats?|renewals?|software|users?|upgrades?|maintenance|support)\b)"
+_BOILERPLATE = re.compile(
+    r"\b(?:Microsoft|MS)\s+(?:Word|Excel|PowerPoint|Teams|Outlook|Edge|Forms|Office)\b" + _PURCHASE
+    + r"|\bAdobe\s+(?:Acrobat\s+)?(?:Reader|PDF|Acrobat)\b" + _PURCHASE
+    + r"|\bGoogle\s+(?:Chrome|Meet|Docs|Drive|Maps|Forms|Earth)\b" + _PURCHASE,
+    re.I)
+DOC_TEXT_MAX = 200_000          # attachment text read per notice (the start of each file first)
+
+
+def scrub_boilerplate(text: str) -> str:
+    """Text with submission / meeting boilerplate brand mentions blanked out."""
+    return _BOILERPLATE.sub(" ", text or "")
+
+
 def tag_text(fields: dict[str, str], m: Matcher) -> dict:
     """Line-card vendors and gaps named in these pieces of text ({source: text})."""
     vendors: dict[str, dict] = {}
@@ -757,6 +775,7 @@ def tag_text(fields: dict[str, str], m: Matcher) -> dict:
     for source, text in fields.items():
         if not text:
             continue
+        text = scrub_boilerplate(text)
         for al, said in m.match(text):
             if al.kind == "vendor":
                 b = m.brands[al.target]
@@ -775,7 +794,7 @@ def tag_text(fields: dict[str, str], m: Matcher) -> dict:
                 v["matched_as"].append(al.text)
             if source not in v["sources"]:
                 v["sources"].append(source)
-    order = {"title": 0, "description": 1, "documents": 2}
+    order = {"title": 0, "description": 1, "line_items": 2, "documents": 3}
     rank = lambda v: (min(order.get(s, 9) for s in v["sources"]), v.get("display") or v["name"])  # noqa: E731
     ranked = sorted(vendors.values(), key=rank)
     tier, direct, shared = split_tiers(ranked)
@@ -867,9 +886,33 @@ def _inputs(conn, notice_id: str, cfg: dict) -> Optional[dict]:
     aw = conn.execute(select(award_lookups.c.result).where(award_lookups.c.notice_id == notice_id)).scalar()
     doc_text = "\n".join(d.name or "" for d in docs)
     if cfg.get("include_attachment_text"):
-        doc_text += "\n" + "\n".join((d.text or "") for d in docs if d.status == "ok")
-    return {"fields": {"title": o.title or "", "description": o.description or "", "documents": doc_text},
+        texts = [(d.text or "") for d in docs if d.status == "ok" and d.text]
+        per = max(DOC_TEXT_MAX // max(len(texts), 1), 5_000)
+        doc_text = (doc_text + "\n" + "\n".join(t[:per] for t in texts))[:DOC_TEXT_MAX + 10_000]
+    fields = {"title": o.title or "", "description": o.description or "", "documents": doc_text}
+    items = summary_items(conn, notice_id, o.version)
+    if items:
+        fields["line_items"] = items
+    return {"fields": fields,
             "est": dict(est._mapping) if est else None, "award_amount": o.award_amount, "awards": aw}
+
+
+def summary_items(conn, notice_id: str, version: Optional[int] = None) -> str:
+    """The summary's line items and brand-or-equal answer as one text ('' if none).
+    Only a summary of the current notice version counts."""
+    from .db import notice_summaries
+    r = conn.execute(select(notice_summaries.c.summary, notice_summaries.c.notice_version)
+                     .where(notice_summaries.c.notice_id == notice_id)).first()
+    if not r or not isinstance(r.summary, dict) or (version is not None and r.notice_version != version):
+        return ""
+    lines = []
+    for it in r.summary.get("line_items") or []:
+        if isinstance(it, dict) and it.get("item"):
+            lines.append(str(it["item"])[:300])
+    boe = r.summary.get("brand_or_equal")
+    if lines and isinstance(boe, str) and boe and boe != "not stated":
+        lines.append(boe)
+    return "\n".join(lines[:200])
 
 
 def _hash(i: dict, cfg: dict, vcfg: Optional[dict]) -> str:

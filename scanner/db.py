@@ -381,6 +381,8 @@ notice_summaries = Table(
     Column("latency_ms", Integer),
     Column("error", Text),
     Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("prompt_hash", String(16), nullable=True),   # which instructions wrote it (summaries.prompt_hash)
+    Column("fail_count", Integer, nullable=True),       # failures in a row (retry backoff)
 )
 
 # Past awards for similar work ("Who won this before"), from USAspending.gov
@@ -1320,7 +1322,7 @@ lead_attachments = Table(
     # downloaded | parsed | skipped_too_large | skipped_unsupported | failed
     Column("status", String(32), nullable=False, index=True),
     Column("error_message", Text),
-    Column("extractor_used", String(32)),            # pypdf | pdftotext | text | docx
+    Column("extractor_used", String(32)),            # pypdf | pdftotext | text | docx | xlsx | xls | csv
     Column("page_count", Integer),
     Column("extracted_chars", Integer),
     Column("truncated", Boolean, default=False),
@@ -1558,6 +1560,12 @@ def ensure_schema() -> None:
             for name, ddl in extra:
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        # Summaries: which instructions wrote each one, and failures in a row (Dec 22).
+        if "notice_summaries" in inspect(conn).get_table_names():
+            have = {c["name"] for c in inspect(conn).get_columns("notice_summaries")}
+            for name, ddl in (("prompt_hash", "VARCHAR(16)"), ("fail_count", "INTEGER")):
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE notice_summaries ADD COLUMN {name} {ddl}"))
         # Menu with abstain (shadow): Jev's lane pick.
         if "jev_assessments" in inspect(conn).get_table_names():
             have = {c["name"] for c in inspect(conn).get_columns("jev_assessments")}

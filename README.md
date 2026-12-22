@@ -242,10 +242,14 @@ that many failures, the last one a 404, are set GONE on the next watcher run wit
 call. **Check SAM.gov now** still checks a GONE notice; if SAM answers, it is back to normal.
 
 **SAM API key and scan health.** The daily CSV is the backbone; the keyed search only adds
-same-day postings. A personal key gets 10 calls a day (resets 00:00 UTC). The scanner counts
+same-day postings. A personal key gets 10 calls a day, or 1,000 once its account has a role on
+your SAM.gov entity (resets 00:00 UTC). Set `SAM_API_KEY_DAILY_CAP=1000` after adding the role and
+leave `SAM_API_DAILY_CALLS` blank: the scanner then uses a fifth of the cap (200) and searches
+every scan instead of twice a day. The scanner counts
 every keyed call locally, makes at most `SAM_API_MAX_PER_RUN` (2) broad searches per scan
 (`ptype=o,k,p,r`, posted today, no NAICS filter: filtering is local) and never more than
-`SAM_API_DAILY_CALLS` (4, leaving the rest for the bots) or `SAM_API_KEY_DAILY_CAP` (10). A 429
+`SAM_API_DAILY_CALLS` (blank: 4 on a 10-call key, leaving the rest for the bots) or
+`SAM_API_KEY_DAILY_CAP` (10). A 429
 pauses keyed calls until SAM's Retry-After (else 00:00 UTC). A 401/403 means the key expired or
 was revoked: keyed calls stop for the rest of the UTC day, a "SAM.gov API key rejected" health
 problem opens, and `--retry-key` tries again after you update `SAM_API_KEY`. Whenever the
