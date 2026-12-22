@@ -45,7 +45,8 @@ def test_the_summary_sits_inside_the_agency_fence(monkeypatch):
     text = bidrecord.brief_text(bidrecord.build_brief("f1", use_cache=False))
     from scanner.untrusted import END, START
     job_at, end_at = text.index("JOB SUMMARY"), text.rindex(END)
-    assert text.rindex(START, 0, job_at) < job_at < end_at < text.index("OPEN ATTACHMENTS")
+    assert text.index("OPEN ATTACHMENTS") < text.rindex(START, 0, job_at) < job_at < end_at
+    assert text.rstrip().endswith(END)          # the agency-text block stays last
 
 
 def test_a_likely_bid_opens_the_attachments(monkeypatch):

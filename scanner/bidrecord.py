@@ -750,11 +750,12 @@ def brief_text(b: dict) -> str:
     from .outreach import brief_lines
     outside += brief_lines(b.get("outreach"))
     from .review_plan import brief_lines as plan_lines
-    job_lines, plan_after = plan_lines(b)
+    job_lines, plan_lines_ = plan_lines(b)
     outside += job_lines
+    # The scanner's own review plan goes before the agency-text block, which stays last.
+    lines += plan_lines_
     if outside:
         lines.append(fence("\n".join(outside)))
-    lines += plan_after
     if (b.get("bot_assessment") or {}).get("stale"):
         lines.append(f"NOTE: the latest fit assessment is stale ({b['bot_assessment']['stale_why']}); "
                      "read the notice again and post a new one.")
