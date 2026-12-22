@@ -62,6 +62,15 @@ def test_offices_are_grouped_by_office_code_and_ranked():
     assert not buyers.due(NOW) and buyers.due(NOW + timedelta(days=8))
 
 
+def test_a_cut_short_list_says_how_far_back_it_reaches(monkeypatch):
+    monkeypatch.setattr(buyers, "PAGES", 1)
+    page = [_row(f"36C24725P{i:04d}", 100, "A", f"2026-{1 + i % 12:02d}-01") for i in range(100)]
+    usa = FakeUsa([page, page])
+    out = buyers.refresh(usa=usa, now=NOW)
+    assert out["complete"] is False and out["window_start"] == "2026-01-01"
+    assert buyers.listing()["window_start"] == "2026-01-01"
+
+
 def test_outage_keeps_the_last_list():
     buyers.refresh(usa=FakeUsa([[_row("36C24725P0001", 1, "A", "2026-10-01")]]), now=NOW)
 
@@ -109,6 +118,14 @@ def test_sources_sought_get_a_reply_reminder_once(monkeypatch):
     assert sourcing.stage_sources_sought(load_profiles())["staged"] == 0
 
 
+def test_only_new_reminders_count_against_the_limit(monkeypatch):
+    monkeypatch.setattr(actions, "_emit", lambda *a, **k: None)
+    for i in range(3):
+        _capture(f"ss{i}", days=5 + i)
+    assert sourcing.stage_sources_sought(load_profiles(), limit=2)["staged"] == 2
+    assert sourcing.stage_sources_sought(load_profiles(), limit=2)["staged"] == 1
+
+
 def test_no_reminder_once_julio_passed(monkeypatch):
     monkeypatch.setattr(actions, "_emit", lambda *a, **k: None)
     _capture("ss1", label="not_interested")
@@ -135,6 +152,9 @@ def test_lower_a_keyword_that_lifts_leads_he_passes_on():
     hits = [{"track": "resell_supply", "rules_reasons": ["+10 'switch' in title"]}] * 2
     assert not [p for p in proposals.build(fps, hits, [], profile) if p["item"] == "switch"]
     assert proposals.build(fps[:2], [], [], profile) == []          # too few cases
+    # a weight already at 1 has nothing to lower
+    low = {"tracks": {"resell_supply": {"keywords": {"switch": 1}}}}
+    assert proposals.build(fps, [], [], low) == []
 
 
 def test_review_a_rule_that_rejects_leads_he_wants():

@@ -314,9 +314,10 @@ def stage_sources_sought(profiles: Optional[dict] = None, now: Optional[datetime
         seen.add(r.notice_id)
         if (labels.get(r.profile_id) or {}).get(r.notice_id) in passed:
             continue
-        stats["candidates"] += 1
-        if stats["candidates"] > limit:
+        if stats["staged"] >= limit:        # only new reminders count against the limit
+            stats["deferred"] = True
             break
+        stats["candidates"] += 1
         due = as_utc(r.response_deadline)
         data = {"external_key": f"scanner:sources-sought:{r.notice_id}:v{r.version}",
                 "notice_id": r.notice_id, "action_type": "rfi_response", "owner_bot": RESEARCH_OWNER,

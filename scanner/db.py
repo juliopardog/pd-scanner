@@ -1408,6 +1408,7 @@ buyer_offices = Table(
     Column("last_award_date", String(32)),
     Column("recent", JSON),                          # agency text (untrusted)
     Column("rank", Integer),
+    Column("window_start", String(32)),              # oldest award read when the list was cut short
     Column("refreshed_at", DateTime(timezone=True), index=True),
 )
 

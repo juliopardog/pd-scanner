@@ -96,6 +96,8 @@ def build(false_positives: list[dict], hits: list[dict], misses: list[dict], pro
         if w is None or w <= 0:
             continue
         new = max(1.0, round(w / 2))
+        if new >= w:                         # already at the floor: nothing to propose
+            continue
         what = f"'{item}'" if kind == "keyword" else f"NAICS {item}"
         out.append({"key": key_of("lower_" + kind, track, item), "kind": "lower_keyword", "track": track,
                     "item": item, "lanes": sorted({str(r.get("lane")) for r in rows if r.get("lane")}),
