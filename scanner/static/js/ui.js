@@ -180,6 +180,19 @@ export const FLAGS = {
   NON_FIT_TRADE: "Title names a trade Pardo does not do (roofing, janitorial, staffing...)",
   NEGATIVE_KEYWORD: "Title has a word from the non-fit trade list",
   SPIN_REQUIRED: "E-Rate / USAC work: bidding needs a USAC SPIN (service provider number). Score unchanged",
+  SECOND_DISTRIBUTOR: "A named brand is not on the TD SYNNEX line card or an active distributor's brand list",
+  CLEARANCE_DOCS: "An attachment mentions a clearance: check it before you bid",
+  RESTRICTED_VEHICLE: "Mentions a contract vehicle Pardo does not hold: check who may bid",
+  BIG_DEAL: "Over $150K: ranked lower, never hidden",
+  FAST_DELIVERY: "Delivery under 10 days after the order: check distributor lead times",
+  FINALIST_BLOCKER: "The AI summary found a hard blocker",
+  FINALIST_REVIEW: "The AI summary found something to review before bidding",
+  FINALIST_NOTE: "The AI summary found a sourcing rule (TAA or Section 889)",
+  TAA: "Trade Agreements Act: country of origin matters",
+  SECTION_889: "Section 889: no Huawei, ZTE, Hikvision, Dahua or Hytera equipment",
+  BUY_AMERICAN: "Buy American applies",
+  BRAND_NAME_OR_EQUAL: "Brand name or equal",
+  NEW_ONLY: "New, factory-sealed products only",
 };
 export const laneBadge = (l) => (l ? html`<span class="badge lane" title="Lane ${l}: ${LANES[l] || ""}">Lane ${l}</span>` : "");
 const ORIGIN_LABEL = { sam: "SAM.gov", fedconnect: "FedConnect", gpr: "Georgia GPR", dibbs: "DIBBS", other: "Other portal" };

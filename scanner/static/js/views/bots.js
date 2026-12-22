@@ -1,4 +1,4 @@
-import { get, patch } from "../api.js";
+import { get, patch, post } from "../api.js";
 import { ago, empty, errorBox, fmtWhen, html, labelBadge, mount, noteBody, noteLabel, plural, skeleton, staleNoteBadge, toast } from "../ui.js";
 
 function proposalCard(p) {
@@ -117,14 +117,35 @@ export async function render(el, { params, ctx, isCurrent }) {
     const list = (items, why) => items.length ? html`<div class="card flush list">${items.map((t) => html`
       <a class="list-item" href="#/opp/${encodeURIComponent(t.notice_id)}"><div class="grow"><div class="t">${t.title}</div>
       <div class="s">${labelBadge(t.label)} by ${t.author} · rules alone: ${Math.round(t.rules_score ?? t.score)} (${(t.rules_bucket || t.bucket).replace("_", " ")})${(t.rules_rejected_by ?? t.rejected_by) ? ` · rejected: ${(t.rules_rejected_by ?? t.rejected_by).replace(/_/g, " ")}` : ""}${t.note ? ` · “${t.note}”` : ""}</div></div></a>`)}</div>` : empty("None.", why);
+    const props = tuning.proposals || [];
     mount(body, html`
-      <p class="small muted" style="margin-top:0">Where your labels (or the bots') disagree with what the rules alone would say, before any label keeps a lead in view. This is what rule proposals should fix.</p>
+      <div class="section-head"><h2>Weight proposals</h2><span class="label">${props.length}</span></div>
+      <p class="small muted" style="margin-top:0">Built from your labels each time this page opens. Accepting records your decision; the profile change itself comes as a pull request, so scoring never changes on its own.</p>
+      ${props.length ? html`<div class="card flush list">${props.map((p) => html`<div class="list-item" data-prop="${p.key}">
+        <div class="grow"><div class="t">${p.text}${p.new_this_week ? html` <span class="badge warnb">${p.new_this_week} new this week</span>` : ""}${p.decision === "accepted" ? html` <span class="badge okb">Accepted, waiting for a profile change</span>` : ""}</div>
+          <div class="s">${(p.lanes || []).length ? `Lane ${p.lanes.join(", ")} · ` : ""}${(p.examples || []).map((e, i) => html`${i ? ", " : ""}<a href="#/opp/${encodeURIComponent(e.notice_id)}">${e.title || e.notice_id}</a>`)}</div></div>
+        ${p.decision === "accepted" ? "" : html`<button class="btn sm" data-decide="accepted">Accept</button> <button class="btn ghost sm" data-decide="dismissed">Dismiss</button>`}
+      </div>`)}</div>` : empty("No proposals.", "One appears once at least 3 labelled leads point the same way.")}
+      <p class="small muted section">Where your labels (or the bots') disagree with what the rules alone would say, before any label keeps a lead in view. This is what rule proposals should fix.</p>
       <div class="section-head"><h2>Good ones the rules missed</h2><span class="label">${tuning.missed_good_opportunities.length}</span></div>
       ${list(tuning.missed_good_opportunities, "Nothing labeled interested/bid that the rules scored as not useful.")}
       <div class="section-head section"><h2>False alarms</h2><span class="label">${tuning.false_positives.length}</span></div>
       ${list(tuning.false_positives, "Nothing labeled not interested / no-bid that the rules scored as interested.")}
       <div class="section-head section"><h2>Marked for research</h2><span class="label">${(tuning.research || []).length}</span></div>
       ${list(tuning.research || [], "Nothing labeled research.")}`);
+    body.querySelectorAll("[data-decide]").forEach((b) => b.addEventListener("click", async () => {
+      const row = b.closest("[data-prop]");
+      row.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+      try {
+        await post(`/tuning/pardo-digital/proposals/${row.dataset.prop}`, { decision: b.dataset.decide });
+        toast(b.dataset.decide === "accepted" ? "Accepted. The profile change comes as a pull request." : "Dismissed.");
+        if (b.dataset.decide === "dismissed") row.remove();
+        else row.querySelectorAll("button").forEach((x) => x.remove());
+      } catch (err) {
+        toast(err.message, { error: true });
+        row.querySelectorAll("button").forEach((x) => { x.disabled = false; });
+      }
+    }));
   }
 }
 

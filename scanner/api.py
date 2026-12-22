@@ -1862,6 +1862,21 @@ def new_rule_rejects(profile: Optional[str] = None, limit: int = Query(default=2
     return rejects.recent(_profile_id(profile), limit=limit)
 
 
+@app.get("/buyers")
+def buyer_offices_list(limit: int = Query(default=50, ge=1, le=200), who: str = Depends(caller)) -> dict:
+    """Buying offices that award small IT hardware to SDVOSBs and VOSBs (USAspending,
+    last 3 years, $1K-$250K), ranked by number of awards. Read only."""
+    from . import buyers
+    return buyers.listing(limit)
+
+
+@app.post("/buyers/refresh")
+def buyer_offices_refresh(who: Who = Depends(owner)) -> dict:
+    """Julio: refresh the buying offices list now (USAspending only, never SAM.gov)."""
+    from . import buyers
+    return buyers.refresh()
+
+
 @app.get("/bot-moves")
 def bot_moves(hours: float = Query(default=24, gt=0, le=168), profile: Optional[str] = None,
               who: Who = Depends(owner)) -> dict:
@@ -2066,12 +2081,13 @@ def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
     latest = (select(feedback.c.notice_id, func.max(feedback.c.id).label("fid"))
               .where(feedback.c.profile_id == profile_id, counts()).group_by(feedback.c.notice_id).subquery())
     q = (select(feedback.c.notice_id, feedback.c.label, feedback.c.note, feedback.c.author,
+                feedback.c.created_at.label("labelled_at"),
                 scores.c.score, scores.c.bucket, scores.c.track, scores.c.reasons, scores.c.rejected_by,
-                opportunities.c.title, opportunities.c.naics, opportunities.c.psc)
+                scores.c.lane, opportunities.c.title, opportunities.c.naics, opportunities.c.psc)
          .join(latest, latest.c.fid == feedback.c.id)
          .join(scores, and_(scores.c.notice_id == feedback.c.notice_id, scores.c.profile_id == profile_id))
          .join(opportunities, opportunities.c.notice_id == feedback.c.notice_id))
-    misses, false_positives, research = [], [], []
+    misses, false_positives, research, hits = [], [], [], []
     with engine.connect() as conn:
         rows = [_row(r) for r in conn.execute(q)]
         opps = {r.notice_id: dict(r._mapping) for r in conn.execute(
@@ -2102,6 +2118,7 @@ def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
             d["rules_bucket"] = rules["bucket"] if rules else d["bucket"]
             d["rules_score"] = rules["score"] if rules else d["score"]
             d["rules_rejected_by"] = rules["rejected_by"] if rules else d["rejected_by"]
+            rules_reasons = rules["reasons"] if rules else d.get("reasons")
             if d["label"] == "research":
                 research.append(d)
                 continue
@@ -2109,10 +2126,34 @@ def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
             if positive and d["rules_bucket"] == "not_useful":
                 misses.append(d)
             elif not positive and d["rules_bucket"] == "interested":
-                false_positives.append(d)
-    from . import decisions
+                false_positives.append({**d, "rules_reasons": rules_reasons})
+            elif positive:
+                hits.append({"track": d.get("track"), "rules_reasons": rules_reasons})
+    from . import decisions, proposals
+    props = proposals.with_decisions(profile_id, proposals.build(false_positives, hits, misses, profile))
+    for d in false_positives:     # used for the proposals above; not part of the reply
+        d.pop("rules_reasons", None)
     return {"profile": profile_id, "missed_good_opportunities": misses, "false_positives": false_positives,
-            "research": research, "decisions": decisions.summary(profile_id)}
+            "research": research, "proposals": props, "decisions": decisions.summary(profile_id)}
+
+
+class ProposalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["accepted", "dismissed"]
+    note: Optional[str] = Field(default=None, max_length=1000)
+
+
+@app.post("/tuning/{profile_id}/proposals/{key}")
+def decide_proposal(profile_id: str, key: str, body: ProposalDecision, who: Who = Depends(owner)) -> dict:
+    """Julio accepts or dismisses one weight proposal. Accepting records the
+    decision only: the profile change itself goes in a reviewed pull request."""
+    pid = _profile_id(profile_id)
+    current = {p["key"]: p for p in tuning(pid, who.name)["proposals"]}
+    if key not in current:
+        raise HTTPException(404, "no such proposal now (the labels behind it may have changed)")
+    from . import proposals
+    return proposals.decide(pid, key, body.decision, who.name, current[key]["cases"], current[key]["text"],
+                            body.note)
 
 
 class SubmittedIn(BaseModel):

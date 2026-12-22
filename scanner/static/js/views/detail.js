@@ -5,7 +5,7 @@ import {
   labelBadge, fitStaleBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, samCancelledBadge, scoreRing,
   setAsideBadge, skeleton, staleNoteBadge, toast, trackName, TZ,
 } from "../ui.js";
-import { compsTable, intelSection, recompeteBadge } from "./awardintel.js";
+import { compsTable, intelSection, recompeteBadge, usd } from "./awardintel.js";
 import { actionBlock, bindActionButtons } from "./approvals.js";
 
 const WATCH_STATUS = {
@@ -268,7 +268,23 @@ function documentsCard(docs, check, source) {
   </section>`;
 }
 
-function summaryCard(sm, noticeId) {
+/** Dec 22: a price anchor beside the line items, from award history already
+ * loaded (likely incumbent and recent comps). Facts only; nothing estimated. */
+function priceAnchor(intel, comps) {
+  const parts = [];
+  const inc = intel && Array.isArray(intel.incumbent) ? intel.incumbent[0] : null;
+  if (inc && inc.obligated != null) {
+    parts.push(html`<li>Likely incumbent ${inc.name || "unknown"}: ${usd(inc.obligated)}${inc.offers != null ? ` with ${inc.offers} offer${inc.offers === 1 ? "" : "s"}` : ""} <span class="muted">(${inc.confidence || "unrated"} confidence)</span></li>`);
+  }
+  if (comps && comps.median_amount != null && comps.count) {
+    const amts = (comps.items || []).map((c) => c.amount).filter((a) => a != null);
+    const range = amts.length > 1 ? ` (${usd(Math.min(...amts))} to ${usd(Math.max(...amts))} in the ones shown)` : "";
+    parts.push(html`<li>Similar awards: median ${usd(comps.median_amount)} of ${comps.count}${range}</li>`);
+  }
+  return parts.length ? html`<ul class="plain">${parts}</ul><div class="small muted">Whole-award totals from USAspending, not unit prices. Check named part numbers on GSA Advantage too.</div>` : "";
+}
+
+function summaryCard(sm, noticeId, anchor = "") {
   const head = (extra = "") => html`<div class="section-head"><h2>What this job is</h2>${extra}</div>`;
   if (!sm || !sm.enabled) return "";
   const it = sm.item;
@@ -292,6 +308,7 @@ function summaryCard(sm, noticeId) {
     ${row("Watch out", list(s.watch_out))}
     ${row("Fit for Pardo", s.fit_for_pardo)}
     ${s.line_items && s.line_items.length ? row("Line items", html`<ul class="plain">${s.line_items.map((x) => html`<li>${x.item} · qty ${x.quantity}</li>`)}</ul>`) : ""}
+    ${s.line_items && s.line_items.length && anchor ? row("Price anchor", anchor) : ""}
     ${s.brand_or_equal && s.brand_or_equal !== "not stated" ? row("Brand", s.brand_or_equal) : ""}
     ${s.sourcing_clauses && s.sourcing_clauses.length ? row("Sourcing rules", list(s.sourcing_clauses)) : ""}
     ${s.delivery && s.delivery !== "not stated" ? row("Delivery", s.delivery) : ""}
@@ -666,7 +683,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         ${hasOutreach ? outreachCard(d.outreach, d.outreach_summary, o.notice_id) : ""}
 
-        ${summaryCard(d.summary, o.notice_id)}
+        ${summaryCard(d.summary, o.notice_id, priceAnchor(d.award_intel, d.comps))}
 
         ${valueCard(d.value)}
 
