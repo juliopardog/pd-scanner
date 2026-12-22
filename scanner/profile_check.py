@@ -21,7 +21,7 @@ TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
     "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts", "value_ladder",
-    "deadlines", "discovery", "award_intel", "linecard", "finalist",
+    "deadlines", "discovery", "award_intel", "linecard", "finalist", "prescreen",
     "gpr",   # Georgia Procurement Registry source (scanner/gpr_fit.py validates it)
 }
 # reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these

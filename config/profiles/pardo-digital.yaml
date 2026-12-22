@@ -707,6 +707,16 @@ discovery:
 # only flags. mode: shadow = flags only. A locked channel naming a brand in
 # discovery.oem_resale.partners_on_file, or a vehicle in
 # intake.restricted_vehicles.held, is never held against a lead.
+# Gemini pre-screen (scanner/prescreen.py, Dec 22): Gemini 3.5 Flash-Lite answers
+# review / skip for each open lead before BidSculper is woken. Marked leads (bid,
+# research, interested) always bypass it; unsure or any error means review.
+# mode: shadow only records verdicts; active holds back skipped leads from the
+# webhook and the backlog. Run `python -m scanner prescreen --backtest` first.
+# SCANNER_PRESCREEN_MODE in .env overrides mode. Needs GEMINI_API_KEY.
+prescreen:
+  enabled: true
+  mode: shadow
+
 finalist:
   enabled: true
   mode: active

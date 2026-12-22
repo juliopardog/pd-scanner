@@ -94,6 +94,9 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Deadlines and alerts | `scanner/deadlines.py`, `scanner/alerting.py`, `scanner/notify.py` |
 | Attachments and the document gate | `scanner/documents.py`, `scanner/gate.py` |
 | Bot webhooks and subscriptions (status.decided batching) | `scanner/subscriptions.py` |
+| Who gets BidSculper's full review: marked leads at any score, skip reviewed leads (Dec 22) | `scanner/review_gate.py`, `scanner/notify.py`, `scanner/backlog.py` |
+| Two-step review: job summary, attachment check and OPEN ATTACHMENTS line in the brief | `scanner/review_plan.py`, `scanner/bidrecord.py` |
+| Gemini pre-screen (review / skip before BidSculper; `prescreen --backtest`) | `scanner/prescreen.py`, `prescreen:` in the profile |
 | Distributor credit lines and quotes | `scanner/distributors.py`, `scanner/distributors_api.py` |
 | Expiring-contract radar (USAspending) | `scanner/recompetes.py`, `GET /api/recompetes`, `python -m scanner scan-recompetes` |
 | Bid readiness countdown, checklist, hygiene archive | `scanner/readiness.py`, `scanner/readiness_api.py`, `static/js/views/readiness.js` |

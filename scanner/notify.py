@@ -346,7 +346,16 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, 
                     sent = failed = skipped = 0
                     from .review_gate import current_fit_notes
                     reviewed = current_fit_notes(conn, pid, [r["notice_id"] for r in rows])
+                    from .prescreen import held_back
+                    screened_out = held_back(conn, profile, [r["notice_id"] for r in rows], marks)
+                    prescreen_skips = 0
                     for row in rows:
+                        if row["notice_id"] in screened_out and row["notice_id"] not in reviewed:
+                            # Dec 22: the active Gemini pre-screen said skip (marked leads bypass it)
+                            prescreen_skips += 1
+                            if not dry_run:
+                                _record(conn, row, pid, "webhook", "skipped", screened_out[row["notice_id"]])
+                            continue
                         if row["notice_id"] in reviewed:
                             # Dec 22: a rescore that lifts an already reviewed lead over the
                             # line does not start a new full review. An amendment makes the
@@ -370,7 +379,8 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, 
                         else:
                             failed += 1   # not in notifications -> retried next run (capped)
                             _record_failure(conn, row, pid, "webhook", detail)
-                    s["webhook"] = {"sent": sent, "failed": failed, "skipped_reviewed": skipped}
+                    s["webhook"] = {"sent": sent, "failed": failed, "skipped_reviewed": skipped,
+                                    "skipped_prescreen": prescreen_skips}
                     if gave_up:
                         s["webhook"]["gave_up"] = gave_up
 
