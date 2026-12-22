@@ -57,8 +57,9 @@ DEADLINE_EXTRACT = {"ORAL", "AMENDMENT_ACK"}
 LINECARD_KEYS = {"enabled", "credit_threshold", "max_per_cycle", "include_attachment_text", "extra_gaps", "extra_aliases"}
 WATCH_LABELS = {"interested", "not_interested", "research", "bid", "no_bid", "won", "lost", "cancelled"}
 REQUIRED = ("id", "tracks", "thresholds")
-TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
-POINT_MAPS = ("naics", "psc_prefixes", "keywords", "negative_keywords")
+TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords",
+              "guarded_keywords", "guarded_psc_prefixes", "product_exempt_negatives"}
+POINT_MAPS = ("naics", "psc_prefixes", "keywords", "negative_keywords", "guarded_keywords", "guarded_psc_prefixes")
 JEV_KEYS = {"enabled", "mode", "promote_at", "drop_below", "max_per_cycle", "remote_it_pass", "company",
             "never_drop_set_asides", "menu", "cots_it_min"}
 MENU_KEYS = {"enabled", "mode", "lanes", "abstain_below", "abstain_margin"}
@@ -67,14 +68,15 @@ THRESHOLD_KEYS = {"interested", "maybe", "instant_alert"}
 INTAKE_KEYS = {"hardware_only_541519", "sba_hardware_points", "uncertified_set_asides", "capture_types", "capture_phrases",
                "capture_phrase_opening_chars", "lanes", "naics_lanes", "excluded_naics",
                "flooring_rule", "review_flags", "out_of_capability", "non_fit_trades", "spin_required",
-               "clearance_text"}
+               "clearance_text", "restricted_vehicles"}
+RESTRICTED_VEHICLE_KEYS = {"enabled", "held", "holders_only_regex", "mention_regex"}
 CLEARANCE_TEXT_KEYS = {"enabled", "regex", "not_required_regex", "documents_flag"}
 NON_FIT_KEYS = {"enabled", "trades", "protect_regex", "protect_naics", "protect_psc_prefixes",
                 "protect_hardware_delivery", "strict_trades", "strict_protect_regex"}
 SPIN_KEYS = {"enabled", "regex", "case_sensitive_regex", "sources"}
 LANE_KEYS = {"label", "track", "geography", "flooring_dominant", "never_no_bid", "remote_regex",
              "delivery_regex", "title_regex", "states", "min_bucket",
-             "delivery_naics", "delivery_psc_prefixes", "delivery_text_regex"}
+             "delivery_naics", "delivery_psc_prefixes", "delivery_text_regex", "tight_deadline_days"}
 LANE_GEOGRAPHY = {"onsite", "remote", "delivery", "states"}
 # discovery re-aim (Dec 12 audit; scanner/scoring.py DISCOVERY_DEFAULTS): sub-block -> its keys
 DISCOVERY_BLOCKS = {
@@ -87,6 +89,9 @@ DISCOVERY_BLOCKS = {
     "fast_win": {"enabled", "points", "flag", "max_value"},
     "oem_resale": {"enabled", "points", "flag", "regex", "tracks", "partners_on_file"},
     "linecard_sourcing": {"enabled", "points", "flag", "gap_flag", "oem_points", "tracks"},
+    "winnability": {"enabled", "points", "min_value", "max_value", "big_value", "big_points", "flag",
+                    "quantity_max", "quantity_points", "delivery_days_ok", "delivery_points",
+                    "fast_delivery_days", "fast_flag", "tracks"},
 }
 FLOORING_RULE_KEYS = {"title_regex", "exclude_title_regex", "min_description_matches",
                       "construction_naics_prefixes", "construction_psc_prefixes"}
@@ -322,13 +327,21 @@ def _check_track(tid: str, t: Any, warnings: list[str]) -> list[str]:
                               "with a positive number instead")
             if m == "naics" and not (str(key).isdigit() and 2 <= len(str(key)) <= 6):
                 errors.append(f"tracks.{tid}.naics: '{key}' is not a NAICS code (2-6 digits; quote it)")
-            if m in ("keywords", "negative_keywords") and (not isinstance(key, str) or not key.strip()):
+            if m in ("keywords", "negative_keywords", "guarded_keywords") and (not isinstance(key, str) or not key.strip()):
                 errors.append(f"tracks.{tid}.{m}: {key!r} must be a word or phrase (quote numbers)")
     kws = {str(k).lower() for k in (t.get("keywords") or {})}
     negs = {str(k).lower() for k in (t.get("negative_keywords") or {})}
     both = sorted(kws & negs)
     if both:
         warnings.append(f"tracks.{tid}: {', '.join(both)} is both a keyword and a negative keyword")
+    pen = t.get("product_exempt_negatives")
+    if pen is not None:
+        if not (isinstance(pen, list) and all(isinstance(x, str) and x.strip() for x in pen)):
+            errors.append(f"tracks.{tid}.product_exempt_negatives must be a list of negative keywords")
+        else:
+            missing = sorted({x.lower() for x in pen} - negs)
+            if missing:
+                warnings.append(f"tracks.{tid}.product_exempt_negatives: {', '.join(missing)} is not a negative keyword")
     if not (t.get("naics") or t.get("keywords")):
         warnings.append(f"tracks.{tid} has no NAICS codes and no keywords, so nothing can match it")
     return errors
@@ -442,6 +455,9 @@ def _check_intake(profile: dict, intake: Any, warnings: list[str]) -> list[str]:
                 warnings.append(f"{w}: geography delivery without delivery_regex acts like on-site")
             if cfg.get("min_bucket") not in (None, "maybe"):
                 errors.append(f"{w}.min_bucket can only be 'maybe', got {cfg.get('min_bucket')!r}")
+            td = cfg.get("tight_deadline_days")
+            if td is not None and (not _num(td) or td < 0):
+                errors.append(f"{w}.tight_deadline_days must be a number of days >= 0, got {td!r}")
         laned = {cfg.get("track") for cfg in lanes.values() if isinstance(cfg, dict)}
         for tid in tracks:
             if tid not in laned:
@@ -503,6 +519,25 @@ def _check_intake(profile: dict, intake: Any, warnings: list[str]) -> list[str]:
     errors += _check_non_fit(intake.get("non_fit_trades"))
     errors += _check_spin(intake.get("spin_required"))
     errors += _check_clearance_text(intake.get("clearance_text"))
+    errors += _check_restricted_vehicles(intake.get("restricted_vehicles"))
+    return errors
+
+
+def _check_restricted_vehicles(cfg: Any) -> list[str]:
+    if cfg is None:
+        return []
+    w = "intake.restricted_vehicles"
+    if not isinstance(cfg, dict):
+        return [f"{w} must be a mapping ({', '.join(sorted(RESTRICTED_VEHICLE_KEYS))})"]
+    errors = [f"unknown key {w}.{k} (known: {', '.join(sorted(RESTRICTED_VEHICLE_KEYS))})"
+              for k in cfg if k not in RESTRICTED_VEHICLE_KEYS]
+    if "enabled" in cfg and not isinstance(cfg["enabled"], bool):
+        errors.append(f"{w}.enabled must be true or false")
+    if "held" in cfg and not (isinstance(cfg["held"], list) and all(isinstance(x, str) for x in cfg["held"])):
+        errors.append(f"{w}.held must be a list of vehicle names (may be empty: [])")
+    for k in ("holders_only_regex", "mention_regex"):
+        if k in cfg:
+            errors += _regex_error(f"{w}.{k}", cfg[k])
     return errors
 
 
@@ -900,7 +935,13 @@ def _check_discovery(profile: dict, d: Any) -> list[str]:
                 errors.append(f"{w}.flag must be FAST_WIN")
         if "points" in b and (not _num(b["points"]) or not 0 <= b["points"] <= 50):
             errors.append(f"{w}.points must be a number from 0 to 50, got {b['points']!r}")
-        for fk in ("flag", "gap_flag"):
+        for nk in ("big_points", "quantity_points", "delivery_points"):
+            if nk in b and (not _num(b[nk]) or not 0 <= b[nk] <= 50):
+                errors.append(f"{w}.{nk} must be a number from 0 to 50, got {b[nk]!r}")
+        for nk in ("min_value", "max_value", "big_value", "quantity_max", "delivery_days_ok", "fast_delivery_days"):
+            if nk in b and (not _num(b[nk]) or b[nk] < 0):
+                errors.append(f"{w}.{nk} must be a number >= 0, got {b[nk]!r}")
+        for fk in ("flag", "gap_flag", "fast_flag"):
             if fk in b and not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(b[fk])):
                 errors.append(f"{w}.{fk} '{b[fk]}' must be UPPER_SNAKE_CASE")
         if "oem_points" in b and (not _num(b["oem_points"]) or not 0 <= b["oem_points"] <= 50):

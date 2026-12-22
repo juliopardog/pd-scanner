@@ -73,6 +73,7 @@ def _score_track(opp: dict, track: dict, title: str, body: str,
         if psc.startswith(str(prefix).upper()):
             pts += p; why.append(f"+{p} PSC {psc}")
             break
+    code_pts = pts
     use_docs = bool(docs and doc_cfg)
     kw_pts, doc_pts = 0.0, 0.0
     for word, p in (track.get("keywords") or {}).items():
@@ -86,14 +87,42 @@ def _score_track(opp: dict, track: dict, title: str, body: str,
             if n >= doc_cfg["min_mentions"]:
                 add = min(p * doc_cfg["weight"], doc_cfg["max_points"] - doc_pts)
                 doc_pts += add; why.append(f"+{add:g} '{word}' in documents ({n}x)")
+    word_pts = kw_pts
+    # Guarded words and codes (Dec 22): product nouns that collide with parts and
+    # plain English ("switch", "monitor", "hp", PSC 58xx / 6130) count only when
+    # something else already says IT: the track's NAICS or PSC points, or an
+    # ordinary keyword in the title or description. A DLA part title coded by FSC
+    # ("59--SWITCH,PRESSURE") never earns them.
+    guarded = track.get("guarded_keywords") or {}
+    guarded_psc = track.get("guarded_psc_prefixes") or {}
+    if (guarded or guarded_psc) and not nmr.fsc_part_title(title):
+        if code_pts > 0 or word_pts > 0:
+            for word, p in guarded.items():
+                rx = _kw_rx(str(word))
+                if rx.search(title):
+                    kw_pts += 2 * p; why.append(f"+{2 * p} '{word}' in title")
+                elif rx.search(body):
+                    kw_pts += p; why.append(f"+{p} '{word}' in description")
+        if word_pts > 0 and code_pts == 0:
+            for prefix, p in sorted(guarded_psc.items(), key=lambda kv: -len(kv[0])):
+                if psc.startswith(str(prefix).upper()):
+                    pts += p; why.append(f"+{p} PSC {psc} (with an IT product word)")
+                    break
     kw_pts += doc_pts
     if kw_pts > MAX_KEYWORD_POINTS:
         why.append(f"(keywords capped at {MAX_KEYWORD_POINTS})")
         kw_pts = MAX_KEYWORD_POINTS
     neg = 0.0
+    # Service words that only count when nothing is being delivered (Dec 22): a
+    # laptop buy with "technical support" in its warranty terms is still goods.
+    exempt = {str(w).lower() for w in track.get("product_exempt_negatives") or []}
+    product = bool(exempt) and nmr.reseller_product(title, body)
     for word, p in (track.get("negative_keywords") or {}).items():
         rx = _kw_rx(str(word))
         if rx.search(title) or rx.search(body):
+            if product and str(word).lower() in exempt:
+                why.append(f"'{word}' not counted: a product is being delivered")
+                continue
             neg += p; why.append(f"-{p} '{word}'")
         elif use_docs:
             n = len(rx.findall(docs))
@@ -388,6 +417,16 @@ DISCOVERY_DEFAULTS = {
         "points": 3, "flag": "LINECARD", "gap_flag": "SECOND_DISTRIBUTOR", "oem_points": 5,
         "tracks": ["resell_supply"],
     },
+    # Dec 22: deal size and winnability for resale. A posted or estimated value in
+    # the sweet spot (what Pardo's cash and the $25K TD SYNNEX credit line carry)
+    # earns points; far above it is down-ranked (never hidden). A small stated
+    # quantity and a delivery window of 30+ days earn a little; under 10 days is a flag.
+    "winnability": {
+        "points": 4, "min_value": 3000, "max_value": 35000, "big_value": 150000, "big_points": 4,
+        "flag": "BIG_DEAL", "quantity_max": 100, "quantity_points": 2, "delivery_days_ok": 30,
+        "delivery_points": 2, "fast_delivery_days": 10, "fast_flag": "FAST_DELIVERY",
+        "tracks": ["resell_supply"],
+    },
     "oem_resale": {
         "points": 15, "flag": "OEM_AUTHORIZATION",
         "regex": r"authori[sz]ed (re-?seller|distributor|dealer|partner)|letter of (authori[sz]ation|supply)"
@@ -464,6 +503,49 @@ def linecard_brands(opp: dict, profile: dict) -> tuple[list[str], list[str]]:
         return [], []
     on = [v.get("display") or v["name"] for v in tags["vendors"] if v.get("tier") in ("direct", "shared")]
     return on, [g.get("name") or g["key"] for g in tags["gaps"]]
+
+
+_QTY = re.compile(r"\b(?:qty|quantity)\s*(?:of|:|=|-)?\s*\(?(\d{1,6})\b|\b(\d{1,6})\s*(?:each|ea)\b")
+_ARO = re.compile(r"\b(?:within\s+)?(\d{1,3})\s*(?:calendar\s+|business\s+|working\s+)?days?\s*"
+                  r"(?:aro\b|after (?:receipt|award) of (?:the )?order|after (?:contract )?award\b|"
+                  r"after receipt of (?:the )?(?:purchase order|award))")
+
+
+def _winnability(opp: dict, body: str, cfg: dict, flag, reasons: list[str]) -> tuple[float, float]:
+    """(boost, down) for deal size, quantity and delivery window. Facts only from
+    the notice and the value ladder; nothing is guessed."""
+    from .fast_win import estimate, metadata
+    boost = down = 0.0
+    value = estimate(opp, metadata(opp))
+    est = opp.get("est") or {}
+    if value is None and est.get("rung") not in (None, "unknown") and est.get("est_value_low") is not None:
+        value = float(est.get("est_value_high") if est.get("est_value_high") is not None else est["est_value_low"])
+    if value is not None:
+        if float(cfg["min_value"]) <= value <= float(cfg["max_value"]):
+            p = float(cfg["points"])
+            boost += p
+            reasons.append(f"+{p:g} deal size ${value:,.0f} fits Pardo's cash and credit line "
+                           f"(${float(cfg['min_value']):,.0f}-${float(cfg['max_value']):,.0f})")
+        elif value > float(cfg["big_value"]):
+            p = float(cfg["big_points"])
+            down += p
+            flag(str(cfg["flag"]), f"about ${value:,.0f}: far above the cash and credit line; -{p:g}, "
+                                   "down-ranked only (distributor terms or a partner needed)")
+    qty = [int(a or b) for a, b in _QTY.findall(body or "")]
+    if qty and 0 < max(qty) <= int(cfg["quantity_max"]):
+        p = float(cfg["quantity_points"])
+        boost += p
+        reasons.append(f"+{p:g} small quantity ({max(qty)}): easy to source and ship")
+    days = [int(d) for d in _ARO.findall(body or "")]
+    if days:
+        n = min(days)
+        if n >= int(cfg["delivery_days_ok"]):
+            p = float(cfg["delivery_points"])
+            boost += p
+            reasons.append(f"+{p:g} delivery window {n} days after the order: room for distributor lead times")
+        elif n < int(cfg["fast_delivery_days"]):
+            flag(str(cfg["fast_flag"]), f"delivery due {n} days after the order; check stock before bidding")
+    return boost, down
 
 
 def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None, title: str, body: str,
@@ -551,6 +633,12 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
             flag(str(cfg["flag"]), f"NAICS {naics} is low priority (general construction); -{p:g}, "
                                    "down-ranked only, never hidden")
 
+    cfg = _disc_block(profile, "winnability")
+    if cfg and track_id in (cfg.get("tracks") or []):
+        b, d = _winnability(opp, body, cfg, flag, reasons)
+        boost += b
+        down += d
+
     lc_cfg = _disc_block(profile, "linecard_sourcing")
     brands: tuple[list[str], list[str]] | None = None
     if lc_cfg and track_id in (lc_cfg.get("tracks") or []):
@@ -622,6 +710,29 @@ def clearance_mentions(text: str, cfg: dict) -> list[str]:
             if neg is None or not neg.search(sentence):
                 out.append(m.group(0))
     return out
+
+
+# ----------------------------------------- restricted vehicles (Dec 22) ---
+# intake.restricted_vehicles: a buy placed through a contract vehicle Pardo does
+# not hold (NASA SEWP, GSA schedules / eBuy, NITAAC CIO-CS / CIO-SP3, Army ITES,
+# 2GIT ...). holders_only_regex ("only SEWP V contract holders may quote",
+# "issued under GSA MAS") rejects a bid; a plain mention is the RESTRICTED_VEHICLE
+# flag. Vehicles named in `held` (none today) never reject. No block = rule off.
+
+def restricted_vehicle(title: str, body: str, profile: dict) -> tuple[str, str] | None:
+    """('reject' | 'flag', matched text) or None."""
+    cfg = _intake(profile).get("restricted_vehicles")
+    if not isinstance(cfg, dict) or not cfg.get("enabled", True):
+        return None
+    held = [str(h).lower() for h in cfg.get("held") or [] if str(h).strip()]
+    text = f"{title}\n{body}"
+    for kind, key in (("reject", "holders_only_regex"), ("flag", "mention_regex")):
+        rx = cfg.get(key)
+        for m in _rx(str(rx)).finditer(text) if rx else ():
+            said = m.group(0)
+            if not any(h in said.lower() for h in held):
+                return kind, said.strip()
+    return None
 
 
 # Your latest label on a notice beats the judgement filters (relevance, flooring,
@@ -1031,6 +1142,13 @@ def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, do
         if in_docs and clr.get("documents_flag", True):
             flag("CLEARANCE_DOCS", f"attachments mention '{in_docs[0]}' ({len(in_docs)}x). Not rejected: "
                                    "attachments often carry it as boilerplate; the finalist check reads the files")
+    veh = restricted_vehicle(title, body, profile)
+    if veh and veh[0] == "reject" and pursuit == "bid" and not keep:
+        return reject("restricted_vehicle", f"only holders of a contract vehicle Pardo Digital does not hold "
+                                            f"can bid ('{veh[1]}')")
+    if veh:
+        flag("RESTRICTED_VEHICLE", f"names a contract vehicle Pardo Digital does not hold ('{veh[1]}'); "
+                                   "check whether only its holders can bid")
     for name, rx in (intake.get("review_flags") or {}).items():
         m = _rx(str(rx)).search(title)
         if m:
@@ -1065,7 +1183,10 @@ def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, do
     total += best["geo_pts"]; reasons.append(best["geo_why"])
     if loc.get("confidence") in ("MEDIUM", "LOW") and loc["basis"] in ("text", "zip", "office"):
         reasons.append(f"location {loc['confidence']} confidence: {loc.get('note')}")
-    if days_left is not None and days_left < profile.get("tight_deadline_days", 0):
+    # A lane may set its own tight-deadline line (Dec 22: hardware RFQs run 2-7
+    # days and a distributor quote takes hours, so lane C only loses points under 2).
+    tight_days = lane_cfg.get("tight_deadline_days", profile.get("tight_deadline_days", 0))
+    if days_left is not None and days_left < tight_days:
         total -= 10; reasons.append(f"-10 tight deadline ({days_left:.1f} days)")
 
     # ---- discovery re-aim (profile `discovery:`): boosts, watch flags, down-ranks

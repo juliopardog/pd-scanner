@@ -16,7 +16,8 @@ useful notice it stores structured fields in `document_gates`:
   TOO_LARGE (low end >= 1M on a bid) / SIZE (> 150K) / SMALL (< 5K)
 * Davis-Bacon and Service Contract Act: an explicit "does not apply" wins over
   clause references; an explicit "applies" plus "does not apply" = AMBIGUOUS
-* other flags: bonding, past performance, 52.219-14, VAAR 852.219-75/-76, licensing, IDIQ minimum
+* other flags: bonding, past performance, 52.219-14, VAAR 852.219-75/-76, licensing, IDIQ minimum,
+  and for hardware (Dec 22): TAA, Section 889, Buy American, brand name or equal, new only
 * multi-trade / whole-building detector (construction/facility notices only)
 * response-deadline rules (< 2 days on a bid = DEADLINE fail, < 7 = flag)
 
@@ -415,7 +416,12 @@ def evaluate(opp: dict, docs: str, cfg: dict, pursuit: str = "bid", lane: Option
     labels = {"BONDING": "bonds required", "PAST_PERFORMANCE": "past performance / experience required",
               "LIMITATIONS_ON_SUBCONTRACTING": "limitations on subcontracting (52.219-14)",
               "VA_SUBCONTRACTING_CERT": "VAAR 852.219-75/-76: signed certification due with offer",
-              "LICENSING": "license required", "IDIQ_MINIMUM": "IDIQ/BPA minimum stated"}
+              "LICENSING": "license required", "IDIQ_MINIMUM": "IDIQ/BPA minimum stated",
+              "TAA": "Trade Agreements Act: products from TAA countries only",
+              "SECTION_889": "Section 889: no covered telecom equipment (Huawei, ZTE ...)",
+              "BUY_AMERICAN": "Buy American: domestic end products",
+              "BRAND_NAME_OR_EQUAL": "brand name or equal: match the salient characteristics",
+              "NEW_ONLY": "new, authorized-channel products only (no refurbished or gray market)"}
     for code in flags:
         add(code, labels.get(code, code.lower().replace("_", " ")))
 

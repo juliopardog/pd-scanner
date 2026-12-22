@@ -52,7 +52,9 @@ SUPPORTED = {"pdf", "docx", "doc", "xlsx", "xls", "pptx", "txt", "rtf", "htm", "
 # Boilerplate that would only add noise to keyword scoring.
 # SF-30 is not in this list: it is the amendment form, and its block 14 often holds the
 # changes themselves (new due date, answers to questions, removed clauses).
-SKIP_NAME = re.compile(r"wage\s*determination|\bwd\s*\d|davis[- ]bacon|sf[- ]?1449|"
+# SF-1449 is not in this list either (Dec 22): for commercial buys it is often the
+# solicitation itself, with the line items, quantities and delivery terms.
+SKIP_NAME = re.compile(r"wage\s*determination|\bwd\s*\d|davis[- ]bacon|"
                        r"far\s*clauses|provisions?\s*and\s*clauses", re.I)
 
 logging.getLogger("pypdf").setLevel(logging.ERROR)
@@ -85,9 +87,64 @@ def _xml_text(xml: bytes) -> str:
     return html.unescape(re.sub(r"<[^>]+>", " ", s))
 
 
+_XL_CELL = re.compile(r"<c\b([^>]*?)(?:/>|>(.*?)</c>)", re.S)
+_XL_ROW = re.compile(r"<row\b[^>]*>(.*?)</row>", re.S)
+
+
+def _xl_text(fragment: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", "".join(re.findall(r"<t\b[^>]*>(.*?)</t>", fragment, re.S))))
+
+
+def _xlsx_text(z: zipfile.ZipFile, budget: int) -> str:
+    """Every sheet, one line per row, cells joined by ' | ': shared strings,
+    inline strings AND numbers (quantities, part numbers). Dec 22: reading only
+    the shared-strings table lost every number and the row structure."""
+    names = z.namelist()
+    shared: list[str] = []
+    if "xl/sharedStrings.xml" in names:
+        info = z.getinfo("xl/sharedStrings.xml")
+        if info.file_size <= budget:
+            budget -= info.file_size
+            xml = z.read(info).decode("utf-8", "ignore")
+            shared = [_xl_text(si) for si in re.findall(r"<si\b[^>]*>(.*?)</si>", xml, re.S)]
+    sheets = sorted((n for n in names if re.match(r"xl/worksheets/sheet\d+\.xml$", n)),
+                    key=lambda n: int(re.search(r"(\d+)\.xml$", n).group(1)))
+    out = []
+    for name in sheets:
+        info = z.getinfo(name)
+        if info.file_size > budget:
+            break
+        budget -= info.file_size
+        xml = z.read(info).decode("utf-8", "ignore")
+        for row in _XL_ROW.findall(xml):
+            cells = []
+            for attrs, inner in _XL_CELL.findall(row):
+                inner = inner or ""
+                kind = re.search(r'\bt="([^"]+)"', attrs)
+                kind = kind.group(1) if kind else "n"
+                v = re.search(r"<v>(.*?)</v>", inner, re.S)
+                if kind == "s" and v:
+                    try:
+                        cells.append(shared[int(v.group(1))])
+                    except (ValueError, IndexError):
+                        continue
+                elif kind == "inlineStr":
+                    cells.append(_xl_text(inner))
+                elif v:
+                    cells.append(html.unescape(v.group(1)))
+            line = " | ".join(c.strip() for c in cells if c and c.strip())
+            if line:
+                out.append(line)
+            if sum(map(len, out)) > MAX_CHARS_PER_FILE:
+                return "\n".join(out)
+    return "\n".join(out) if out else "\n".join(shared)
+
+
 def _zip_text(data: bytes, ftype: str) -> str:
+    if ftype == "xlsx":
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return _xlsx_text(z, 40 * 1024 * 1024)        # guard against zip bombs
     want = {"docx": r"word/(document|header\d*|footer\d*)\.xml$",
-            "xlsx": r"xl/sharedStrings\.xml$",
             "pptx": r"ppt/slides/slide\d+\.xml$"}[ftype]
     out, budget = [], 40 * 1024 * 1024          # guard against zip bombs
     with zipfile.ZipFile(io.BytesIO(data)) as z:
