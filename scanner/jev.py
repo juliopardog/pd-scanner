@@ -208,6 +208,9 @@ SCHEDULE_NAME = re.compile(r"\bsf[\s_-]?1449\b|schedule|\bclins?\b|line[\s_-]?it
                            r"salient", re.I)
 
 
+SCHEDULE_CHARS = 8_000
+
+
 def _excerpt_rank(name: str) -> int:
     if AMENDMENT_NAME.search(name):
         return 0
@@ -232,7 +235,10 @@ def _doc_excerpts(conn, notice_id: str, total: int = DOC_CHARS_TOTAL,
     for r in rows:
         if budget <= 500:
             break
-        text = re.sub(r"\s+\n", "\n", (r.text or ""))[: min(per_file, budget)]
+        # a price sheet read cell by cell can be long: its share stays small,
+        # so the statement of work still fits for services jobs
+        cap = min(per_file, SCHEDULE_CHARS) if _excerpt_rank(r.name or "") == 1 else per_file
+        text = re.sub(r"\s+\n", "\n", (r.text or ""))[: min(cap, budget)]
         parts.append(f"=== {r.name} ===\n{text}")
         budget -= len(text)
     return "\n\n".join(parts)

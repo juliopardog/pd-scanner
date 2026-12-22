@@ -207,15 +207,15 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       ctx.refreshSystem(),
       get("/activity"),
       // Revenue side: real solicitations only.
-      get("/opportunities", { mine: true, unanswered: true, bucket: "interested", pursuit: "bid", limit: 50 }),
-      get("/opportunities", { mine: true, unanswered: true, bucket: "maybe", pursuit: "bid", limit: 50 }),
+      get("/opportunities", { mine: true, unanswered: true, hide_decided: true, bucket: "interested", pursuit: "bid", limit: 50 }),
+      get("/opportunities", { mine: true, unanswered: true, hide_decided: true, bucket: "maybe", pursuit: "bid", limit: 50 }),
       // Everything chosen to bid on, open or closed, until it is Won or rejected.
       get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["bid", "won"], pursuit: "bid",
                               open_only: false, sort: "deadline", limit: 200 }),
       get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["interested", "research"], pursuit: "bid",
                               sort: "deadline", limit: 100, keep_pinned: true }),
       // Market research side: not answered yet, then the ones being tracked or answered.
-      get("/opportunities", { mine: true, unanswered: true, bucket: ["interested", "maybe"], limit: 50,
+      get("/opportunities", { mine: true, unanswered: true, hide_decided: true, bucket: ["interested", "maybe"], limit: 50,
                               pursuit: "capture", sort: "deadline" }),
       get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["research", "interested", "bid", "won"],
                               pursuit: "capture", sort: "deadline", limit: 100, keep_pinned: true }),

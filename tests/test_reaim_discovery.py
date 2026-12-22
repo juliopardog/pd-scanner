@@ -463,7 +463,9 @@ def test_score_all_never_deletes_drops_hides_or_labels(fresh_db):
                 assert _table(conn, t) == before[t.name], f"{t.name} changed"
             got = {r.notice_id: r for r in conn.execute(select(scores))}
             assert conn.execute(select(scores.c.id)).all().__len__() == len(ids)
-            assert conn.execute(select(scores).where(scores.c.notice_id == "lead-1")).one() == lead_before
+            # Dec 22: a hand-added lead is rescored now, but never dropped from the board
+            lead = conn.execute(select(scores).where(scores.c.notice_id == "lead-1")).one()
+            assert lead.id == lead_before.id and lead.bucket != "not_useful"
     assert set(got) == ids                                     # one score row per notice, none dropped
     with engine.connect() as conn:
         assert {r.notice_id for r in conn.execute(select(opportunities))} == ids

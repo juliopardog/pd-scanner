@@ -112,6 +112,15 @@ def test_holders_only_vehicle_rejects_a_bid(profile, text):
     assert r["rejected_by"] == "restricted_vehicle", r["reasons"]
 
 
+@pytest.mark.parametrize("text", [
+    "This RFQ is open to all small businesses, GSA schedule holders and non-holders alike.",
+    "Eligible vendors need not be GSA schedule holders.",
+])
+def test_vehicle_said_not_to_limit_is_not_a_reject(profile, text):
+    r = s(notice(title="Dell laptops", naics="334111", description=text), profile)
+    assert r["rejected_by"] is None and "RESTRICTED_VEHICLE" in r["flags"], r["reasons"]
+
+
 def test_vehicle_mention_is_a_flag(profile):
     r = s(notice(title="Dell laptops", naics="334111", description="Prices must not exceed the GSA schedule."),
           profile)
@@ -144,6 +153,8 @@ def test_quantity_and_delivery_window(profile):
     fast = s(notice(title="Dell laptops", naics="334111", description="Deliver 5 days after receipt of order."),
              profile)
     assert "FAST_DELIVERY" in fast["flags"]
+    each = s(notice(title="Dell laptops", naics="334111", description="Provide 3 each annual inspections."), profile)
+    assert not any("small quantity" in x for x in each["reasons"])
 
 
 # ---------------------------------------------- 14. compliance flags (gate) ---
@@ -196,3 +207,7 @@ def test_line_item_schedule_is_read_before_the_sow():
 def test_gpr_words_cover_paging_and_chromebooks(profile):
     kws = profile["gpr"]["fit"]["keywords"]
     assert {"intercom", "paging", "chromebook", "barcode"} <= set(kws)
+
+
+def test_long_price_sheet_leaves_room_for_the_sow():
+    assert jev.SCHEDULE_CHARS < jev.DOC_CHARS_TOTAL // 2

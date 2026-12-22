@@ -543,7 +543,8 @@ intake:
   clearance_text:
     enabled: true
     regex: '(ts/sci|top secret|secret (facility )?clearance|(security|facility|personnel) clearance|\bfcl\b|\bdd[- ]?(form )?254\b)'
-    not_required_regex: '(not (be )?(required|needed|necessary|applicable)|no (security |facility |personnel )?clearances?\b|\bn/?a\b|none required|does not require|do not require|will not require|without (a |any )?(security )?clearance|unclassified|no classified)'
+    # Form-style lines count too: "Security Clearance: None", "Clearance required: No", "DD 254: N/A".
+    not_required_regex: '(not (be )?(required|needed|necessary|applicable)|no (security |facility |personnel )?clearances?\b|\bn/?a\b|none required|does not require|do not require|will not require|without (a |any )?(security )?clearance|unclassified|no classified|(clearance|254)( level)?( required)?\s*[:=-]\s*(none|no|not applicable|n/?a)\b|required\s*[:=?]\s*no\b)'
     documents_flag: true
 
   # Contract vehicles Pardo does not hold (Dec 22). holders_only_regex in the
@@ -554,6 +555,8 @@ intake:
     enabled: true
     held: []
     holders_only_regex: '((only|limited to|restricted to|open to|available to|eligible)\b[^.;]{0,60}\b(sewp|gsa|federal supply schedule|schedule 70|mas|cio[- ]?cs|cio[- ]?sp3|ites[- ]?\w*|2git|first ?source|bpa)\b[^.;]{0,30}\b(holders?|awardees?|contractors?|vendors?)\b|(issued|placed|competed|solicited|awarded) (under|against|through|via|on) (the )?(nasa )?(sewp( v| vi)?|gsa (mas|multiple award schedule|schedule|ebuy)|ebuy|cio[- ]?cs|cio[- ]?sp3|nitaac|ites[- ]?\w*|2git))'
+    # a sentence that says the vehicle is NOT a limit is never a reject
+    not_limited_regex: '(non-?holders?|need not|not required to (be|hold|have)|do(es)? not (need|have) to (be|hold|have)|not (be )?(limited|restricted) to|regardless of|whether or not|is not a requirement)'
     mention_regex: '\b((nasa )?sewp|gsa (mas|multiple award schedule|schedules?|ebuy)|ebuy|federal supply schedule|schedule 70|cio[- ]?cs|cio[- ]?sp3|nitaac|ites[- ]?(3h|sw2|\d)|2git|first ?source ii)\b'
 
   # Non-fit trades (Sprint 10). A notice whose TITLE names one of these trades
@@ -695,6 +698,21 @@ discovery:
     gap_flag: SECOND_DISTRIBUTOR
     oem_points: 5
     tracks: [resell_supply]
+
+# ---- Finalist check (Dec 22) --------------------------------------------------
+# Claude Haiku's summary (scanner/summaries.py) reads the files of the top open
+# matches (up to 30 per scan) and answers a few blocker questions. On the next
+# rescore: a blocker under `reject` drops a bid (a capture lead or one you
+# labelled interested/bid is only flagged), `demote` caps it at maybe, `flag`
+# only flags. mode: shadow = flags only. A locked channel naming a brand in
+# discovery.oem_resale.partners_on_file, or a vehicle in
+# intake.restricted_vehicles.held, is never held against a lead.
+finalist:
+  enabled: true
+  mode: active
+  reject: [clearance_required, restricted_vehicle]
+  demote: [locked_channel, bonding_required]
+  flag: [taa_required, section_889]
 
 # ---- SAM amendment / cancellation watcher (Gap 2) ----------------------------
 # Once a day, re-checks every tracked notice on SAM.gov's public (keyless)

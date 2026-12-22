@@ -21,7 +21,7 @@ TOP_LEVEL = {
     "id", "name", "uei", "cage", "set_asides", "notice_types", "min_relevance",
     "min_days_to_respond", "tight_deadline_days", "documents", "jev", "geography",
     "tracks", "thresholds", "notify", "intake", "watch", "document_gate", "site_visit_alerts", "value_ladder",
-    "deadlines", "discovery", "award_intel", "linecard",
+    "deadlines", "discovery", "award_intel", "linecard", "finalist",
     "gpr",   # Georgia Procurement Registry source (scanner/gpr_fit.py validates it)
 }
 # reason codes the document gate (Gap 4) can emit; document_gate.fail / .review must use these
@@ -69,7 +69,10 @@ INTAKE_KEYS = {"hardware_only_541519", "sba_hardware_points", "uncertified_set_a
                "capture_phrase_opening_chars", "lanes", "naics_lanes", "excluded_naics",
                "flooring_rule", "review_flags", "out_of_capability", "non_fit_trades", "spin_required",
                "clearance_text", "restricted_vehicles"}
-RESTRICTED_VEHICLE_KEYS = {"enabled", "held", "holders_only_regex", "mention_regex"}
+RESTRICTED_VEHICLE_KEYS = {"enabled", "held", "holders_only_regex", "mention_regex", "not_limited_regex"}
+FINALIST_KEYS = {"enabled", "mode", "reject", "demote", "flag"}
+FINALIST_BLOCKERS = {"clearance_required", "restricted_vehicle", "locked_channel", "bonding_required",
+                     "taa_required", "section_889"}
 CLEARANCE_TEXT_KEYS = {"enabled", "regex", "not_required_regex", "documents_flag"}
 NON_FIT_KEYS = {"enabled", "trades", "protect_regex", "protect_naics", "protect_psc_prefixes",
                 "protect_hardware_delivery", "strict_trades", "strict_protect_regex"}
@@ -250,6 +253,8 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
         errors += _check_award_intel(profile["award_intel"])
     if profile.get("linecard") is not None:
         errors += _check_linecard(profile["linecard"])
+    if profile.get("finalist") is not None:
+        errors += _check_finalist(profile["finalist"])
     if profile.get("site_visit_alerts") is not None:
         e, w = _check_site_visit_alerts(profile["site_visit_alerts"])
         errors += e
@@ -523,6 +528,24 @@ def _check_intake(profile: dict, intake: Any, warnings: list[str]) -> list[str]:
     return errors
 
 
+def _check_finalist(cfg: Any) -> list[str]:
+    if not isinstance(cfg, dict):
+        return [f"finalist must be a mapping ({', '.join(sorted(FINALIST_KEYS))})"]
+    errors = [f"unknown key finalist.{k} (known: {', '.join(sorted(FINALIST_KEYS))})"
+              for k in cfg if k not in FINALIST_KEYS]
+    if "enabled" in cfg and not isinstance(cfg["enabled"], bool):
+        errors.append("finalist.enabled must be true or false")
+    if cfg.get("mode", "shadow") not in ("shadow", "active"):
+        errors.append(f"finalist.mode must be 'shadow' or 'active', got {cfg.get('mode')!r}")
+    for k in ("reject", "demote", "flag"):
+        v = cfg.get(k)
+        if v is None:
+            continue
+        if not isinstance(v, list) or [x for x in v if x not in FINALIST_BLOCKERS]:
+            errors.append(f"finalist.{k} must list blockers from: {', '.join(sorted(FINALIST_BLOCKERS))}")
+    return errors
+
+
 def _check_restricted_vehicles(cfg: Any) -> list[str]:
     if cfg is None:
         return []
@@ -535,7 +558,7 @@ def _check_restricted_vehicles(cfg: Any) -> list[str]:
         errors.append(f"{w}.enabled must be true or false")
     if "held" in cfg and not (isinstance(cfg["held"], list) and all(isinstance(x, str) for x in cfg["held"])):
         errors.append(f"{w}.held must be a list of vehicle names (may be empty: [])")
-    for k in ("holders_only_regex", "mention_regex"):
+    for k in ("holders_only_regex", "mention_regex", "not_limited_regex"):
         if k in cfg:
             errors += _regex_error(f"{w}.{k}", cfg[k])
     return errors

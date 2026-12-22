@@ -24,6 +24,10 @@ GOOD = summaries.Summary(
     who_can_bid="Service-disabled veteran-owned small businesses only", what_to_send=["Price", "Past jobs"],
     watch_out=["Site visit required"], fit_for_pardo="Yes: this is a straight flooring job in Georgia.",
     jargon=[summaries.Term(term="LVP", meaning="Luxury vinyl plank, vinyl flooring that looks like wood.")],
+    line_items=[], brand_or_equal="not stated", sourcing_clauses=[], delivery="not stated", warranty="not stated",
+    blockers=summaries.Blockers(clearance_required=False, clearance_quote="", restricted_vehicle="",
+                                locked_channel=False, locked_channel_quote="", bonding_required=False,
+                                taa_required=False, section_889=False),
 )
 
 
@@ -146,3 +150,32 @@ def test_prompt_asks_for_exact_key_personnel_requirements():
     assert "key personnel" in summaries.SYSTEM and "years of experience" in summaries.SYSTEM
     desc = summaries.Summary.model_json_schema()["properties"]["who_can_bid"]["description"]
     assert "key personnel" in desc and "certifications" in desc
+
+
+def test_finalist_blocker_from_the_summary_rejects_on_the_next_rescore(monkeypatch):
+    """Dec 22 finalist check: Claude reads the files of a top match; a stated
+    clearance rejects the bid on the next scoring pass of the same cycle."""
+    blocked = GOOD.model_copy(update={"blockers": summaries.Blockers(
+        clearance_required=True, clearance_quote="Contractor must hold a SECRET facility clearance.",
+        restricted_vehicle="", locked_channel=False, locked_channel_quote="", bonding_required=False,
+        taa_required=True, section_889=False)})
+    seed_and_read(monkeypatch, notice("f1"))
+    fake = FakeClaude()
+    fake.parse = lambda **kw: SimpleNamespace(parsed_output=blocked, stop_reason="end_turn", model=kw["model"],
+                                              usage=SimpleNamespace(input_tokens=100, output_tokens=50))
+    fake.messages = SimpleNamespace(parse=fake.parse)
+    assert summaries.run(load_profiles(), client=fake)["written"] == 1
+    from scanner.db import scores
+    with engine.connect() as conn:
+        assert conn.execute(select(scores.c.profile_hash)).scalar() == "stale"
+    scoring.score_all(load_profiles())
+    with engine.connect() as conn:
+        row = conn.execute(select(scores.c.bucket, scores.c.rejected_by, scores.c.flags)).one()
+    assert row.rejected_by == "finalist" and row.bucket == "not_useful"
+    assert "FINALIST_BLOCKER" in row.flags and "FINALIST_NOTE" in row.flags
+
+
+def test_summary_prompt_knows_the_hardware_line():
+    assert "hardware and" in summaries.SYSTEM and "TD SYNNEX" in summaries.SYSTEM
+    assert {"line_items", "brand_or_equal", "sourcing_clauses", "delivery", "warranty", "blockers"} \
+        <= set(summaries.Summary.model_fields)

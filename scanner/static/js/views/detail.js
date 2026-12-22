@@ -281,9 +281,27 @@ function summaryCard(sm, noticeId) {
     ${row("What to send", list(s.what_to_send))}
     ${row("Watch out", list(s.watch_out))}
     ${row("Fit for Pardo", s.fit_for_pardo)}
+    ${s.line_items && s.line_items.length ? row("Line items", html`<ul class="plain">${s.line_items.map((x) => html`<li>${x.item} · qty ${x.quantity}</li>`)}</ul>`) : ""}
+    ${s.brand_or_equal && s.brand_or_equal !== "not stated" ? row("Brand", s.brand_or_equal) : ""}
+    ${s.sourcing_clauses && s.sourcing_clauses.length ? row("Sourcing rules", list(s.sourcing_clauses)) : ""}
+    ${s.delivery && s.delivery !== "not stated" ? row("Delivery", s.delivery) : ""}
+    ${s.warranty && s.warranty !== "not stated" ? row("Warranty", s.warranty) : ""}
+    ${blockerRow(s.blockers, row)}
     ${s.jargon && s.jargon.length ? row("Words to know", html`<dl class="jargon">${s.jargon.map((t) => html`<div><dt>${t.term}</dt><dd>${t.meaning}</dd></div>`)}</dl>`) : ""}
     <p class="small muted" style="margin:12px 0 0">Written by ${it.model} from the notice${it.doc_chars ? ` and ${it.doc_chars.toLocaleString()} characters of attachments` : ""} · ${fmtWhen(it.created_at)}. Check the real documents before you bid.</p>
   </section>`;
+}
+
+function blockerRow(b, row) {
+  if (!b) return "";
+  const out = [];
+  if (b.clearance_required) out.push(`Security clearance required${b.clearance_quote ? `: “${b.clearance_quote}”` : ""}`);
+  if (b.restricted_vehicle) out.push(`Only ${b.restricted_vehicle} holders can bid`);
+  if (b.locked_channel) out.push(`Only the maker's authorized partners can sell it${b.locked_channel_quote ? `: “${b.locked_channel_quote}”` : ""}`);
+  if (b.bonding_required) out.push("A bond is required");
+  if (b.taa_required) out.push("Trade Agreements Act products only");
+  if (b.section_889) out.push("Section 889 applies");
+  return out.length ? row("Blockers found", html`<ul class="plain">${out.map((x) => html`<li>${x}</li>`)}</ul>`) : "";
 }
 
 function money(v) {
