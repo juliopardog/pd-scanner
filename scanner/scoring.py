@@ -415,8 +415,10 @@ DISCOVERY_DEFAULTS = {
     # being on the card is not OEM authorization, but the product can be sourced.
     "linecard_sourcing": {
         # distributor_brands ({brand: distributor}) is filled at scoring time from
-        # the active distributor accounts' brand lists (score_all), never in YAML
-        "distributor_brands": {},
+        # the active distributor accounts' brand lists (score_all), never in YAML;
+        # None means "not filled in": score_notice then reads the accounts itself,
+        # so every path that scores a lead (GPR, hand-added, tuning) agrees
+        "distributor_brands": None,
         "points": 3, "flag": "LINECARD", "gap_flag": "SECOND_DISTRIBUTOR", "oem_points": 5,
         "tracks": ["resell_supply"],
     },
@@ -649,7 +651,10 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
     if lc_cfg and track_id in (lc_cfg.get("tracks") or []):
         brands = linecard_brands(opp, profile)
         on_card, off_card = brands
-        carried = lc_cfg.get("distributor_brands") or {}
+        carried = lc_cfg.get("distributor_brands")
+        if off_card and carried is None:
+            from .sourcing import carried_brands
+            carried = carried_brands()
         if off_card and carried:
             # a brand off the TD SYNNEX card that an active distributor carries
             from .sourcing import covered_by
@@ -1415,8 +1420,6 @@ def with_distributor_brands(profiles: dict[str, dict]) -> dict[str, dict]:
         carried = active_brands()
     except Exception:            # no table yet, DB hiccup: score without it
         carried = {}
-    if not carried:
-        return profiles
     out = {}
     for pid, p in profiles.items():
         d = p.get("discovery")
