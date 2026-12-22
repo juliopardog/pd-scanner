@@ -388,13 +388,15 @@
     flags: [OUT_OF_CAPABILITY]
 
 - id: out_of_capability_on_it_lane_is_only_a_flag
+  # Dec 22: software licenses are delivered goods, so the supply lane (C, also
+  # never auto-no-bid) wins over lane B; the point of the case is the flag.
   notice:
     title: Generator Monitoring Software Licenses
     naics: "541511"
     psc: DA01
   expect:
     rejected_by: null
-    lane: B
+    lane: C
     flags: [OUT_OF_CAPABILITY]
 
 - id: clearance_rejects_it_bid

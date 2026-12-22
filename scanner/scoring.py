@@ -117,6 +117,15 @@ def _jev_remote_pass(profile: dict) -> float | None:
     return float(v) if v is not None else None
 
 
+# Jev's "line" answer -> the track it stands for, when the names differ.
+JEV_LINE_TRACKS = {"it_hardware": "resell_supply"}
+# Jev's cots_it ("commercial off-the-shelf IT product a reseller can source?")
+# under this lets a low fit move a supply / resell lead down. At or above it, or
+# not asked yet, a low fit there is only a flag: the fit question judges Pardo's
+# lines, and until Dec 22 its brief did not mention hardware resale at all.
+COTS_IT_MIN = 0.5
+
+
 def _jev_gates(profile: dict) -> tuple[float | None, float | None]:
     """(promote_at, drop_below) when Jev is in active mode, else (None, None)."""
     cfg = profile.get("jev") or {}
@@ -276,8 +285,30 @@ def flooring_dominant(title: str, body: str, rule: dict, docs: str = "") -> tupl
     return False, f"no flooring word in title and only {n} in description (need {need})"
 
 
+def _delivery_goods(lane_cfg: dict, title: str, text: str, naics: str, psc: str) -> str | None:
+    """Why a delivery lane's notice ships anywhere, or None. A product word in the
+    title (delivery_regex), a product NAICS (delivery_naics) or PSC
+    (delivery_psc_prefixes), or an IT product word in the description
+    (delivery_text_regex). Dec 22: the title-only test rejected SDVOSB and VA
+    hardware buys (Cisco switches, Zebra scanners, iPads) on geography."""
+    rx = lane_cfg.get("delivery_regex")
+    m = _rx(rx).search(title) if rx else None
+    if m:
+        return f"'{m.group(0)}' in title"
+    if naics and naics in {str(n) for n in lane_cfg.get("delivery_naics") or []}:
+        return f"product NAICS {naics}"
+    if psc and any(psc.startswith(str(p).upper()) for p in lane_cfg.get("delivery_psc_prefixes") or []):
+        return f"product PSC {psc}"
+    rx = lane_cfg.get("delivery_text_regex")
+    m = _rx(rx).search(text) if rx else None
+    if m:
+        return f"'{m.group(0)}' in the description"
+    return None
+
+
 def _geography(mode: str, lane_cfg: dict, loc: dict, targets: dict, title: str, text: str,
-               remote_pass: float | None, jev_it_remote: float | None) -> tuple[float, str | None, str | None]:
+               remote_pass: float | None, jev_it_remote: float | None,
+               naics: str = "", psc: str = "") -> tuple[float, str | None, str | None]:
     """(points, reason, reject reason) for one lane's location rule."""
     state, basis = loc["state"], loc["basis"]
     strong = basis in STRONG_BASES
@@ -294,10 +325,9 @@ def _geography(mode: str, lane_cfg: dict, loc: dict, targets: dict, title: str, 
     if strong and state in targets:
         return targets[state], f"+{targets[state]} {state} ({where})", None
     if mode == "delivery":
-        rx = lane_cfg.get("delivery_regex")
-        m = _rx(rx).search(title) if rx else None
-        if m:
-            return 0, f"+0 delivery-only goods ('{m.group(0)}' in title): ships anywhere", None
+        why = _delivery_goods(lane_cfg, title, text, naics, psc)
+        if why:
+            return 0, f"+0 delivery-only goods ({why}): ships anywhere", None
     if mode == "remote":
         rx = lane_cfg.get("remote_regex")
         m = _rx(rx).search(text) if rx else None
@@ -338,7 +368,7 @@ DISCOVERY_DEFAULTS = {
     "va_nco7": {
         "points": 8, "flag": "VA_NCO7", "solicitation_prefixes": ["36C247"],
         "office_regex": r"network contract office 0?7\b|\bnco[- ]?0?7\b",
-        "tracks": ["cloud_it"], "naics": ["238330"],
+        "tracks": ["cloud_it", "resell_supply"], "naics": ["238330"],
     },
     "hubzone_watch": {
         "points": 4, "flag": "HUBZONE_WATCH", "set_aside_codes": ["HZC", "HZS"],
@@ -348,6 +378,15 @@ DISCOVERY_DEFAULTS = {
     },
     "low_priority_naics": {
         "points": 10, "flag": "LOW_PRIORITY_NAICS", "naics": ["236220"], "flooring_track": "flooring",
+    },
+    # Dec 22: the TD SYNNEX line card as a sourcing signal (scanner.linecard).
+    # A brand on the card earns `points`; a named brand that is off it gets the
+    # gap flag (a second distributor is needed). An OEM-authorization notice for
+    # an on-card brand loses `oem_points` instead of the full oem_resale penalty:
+    # being on the card is not OEM authorization, but the product can be sourced.
+    "linecard_sourcing": {
+        "points": 3, "flag": "LINECARD", "gap_flag": "SECOND_DISTRIBUTOR", "oem_points": 5,
+        "tracks": ["resell_supply"],
     },
     "oem_resale": {
         "points": 15, "flag": "OEM_AUTHORIZATION",
@@ -411,6 +450,22 @@ def hubzone_watch_on_reject(opp: dict, profile: dict, code: str | None) -> tuple
     return None
 
 
+def linecard_brands(opp: dict, profile: dict) -> tuple[list[str], list[str]]:
+    """(brands on the TD SYNNEX line card, named brands that are not) in the
+    notice's title and description. Pure: the line card is a local JSON file."""
+    from . import linecard
+    cfg = linecard.config(profile)
+    if cfg is None:
+        return [], []
+    try:
+        tags = linecard.tag_text({"title": opp.get("title") or "", "description": opp.get("description") or ""},
+                                 linecard.matcher(cfg))
+    except Exception:       # a missing or broken line-card file never breaks scoring
+        return [], []
+    on = [v.get("display") or v["name"] for v in tags["vendors"] if v.get("tier") in ("direct", "shared")]
+    return on, [g.get("name") or g["key"] for g in tags["gaps"]]
+
+
 def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None, title: str, body: str,
                       flag, flags: list[str], reasons: list[str]) -> tuple[float, float, float]:
     """(boost, down, hubzone) points for the winning track. Appends reasons/flags."""
@@ -437,7 +492,7 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
 
     cfg = _disc_block(profile, "sba_hardware")
     if (cfg and code == "SBA" and code in cfg["set_aside_codes"]
-            and (listed or track_id == "resell_supply" or nmr.is_hardware(naics, title, body, opp.get("type")))):
+            and (listed or nmr.is_hardware(naics, title, body, opp.get("type"), psc=psc))):
         from .fast_win import estimate, metadata
         value = estimate(opp, metadata(opp))
         if value is None or value <= cfg["max_value"]:
@@ -496,6 +551,20 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
             flag(str(cfg["flag"]), f"NAICS {naics} is low priority (general construction); -{p:g}, "
                                    "down-ranked only, never hidden")
 
+    lc_cfg = _disc_block(profile, "linecard_sourcing")
+    brands: tuple[list[str], list[str]] | None = None
+    if lc_cfg and track_id in (lc_cfg.get("tracks") or []):
+        brands = linecard_brands(opp, profile)
+        on_card, off_card = brands
+        if on_card:
+            p = float(lc_cfg["points"])
+            boost += p
+            tag(str(lc_cfg["flag"]))
+            reasons.append(f"+{p:g} TD SYNNEX line card: {', '.join(on_card[:3])} (Pardo can source it)")
+        elif off_card:
+            flag(str(lc_cfg["gap_flag"]), f"{', '.join(off_card[:3])} not on the TD SYNNEX line card: "
+                                          "a second distributor or an OEM partner quote is needed")
+
     cfg = _disc_block(profile, "oem_resale")
     if cfg and (not cfg.get("tracks") or track_id in cfg["tracks"]):
         rx = _rx(str(cfg.get("regex") or DISCOVERY_DEFAULTS["oem_resale"]["regex"]))
@@ -508,12 +577,51 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
                 reasons.append(f"no OEM-resale penalty: {code} set-aside ('{m.group(0)}')")
             elif partner:
                 reasons.append(f"no OEM-resale penalty: {partner} is a partner/distributor on file ('{m.group(0)}')")
+            elif lc_cfg and (brands if brands is not None else linecard_brands(opp, profile))[0]:
+                on_card = (brands if brands is not None else linecard_brands(opp, profile))[0]
+                p = float(lc_cfg["oem_points"])
+                down += p
+                flag(str(cfg["flag"]), f"'{m.group(0)}': OEM/manufacturer authorization may be needed under "
+                                       f"{code or 'no set-aside'}; {', '.join(on_card[:3])} is on the TD SYNNEX "
+                                       f"line card, so -{p:g} instead of -{float(cfg['points']):g}")
             else:
                 p = float(cfg["points"])
                 down += p
                 flag(str(cfg["flag"]), f"'{m.group(0)}': brand-name resale needing OEM/manufacturer "
                                        f"authorization under {code or 'no set-aside'}; -{p:g}, penalty only")
     return boost, down, hz
+
+
+# ------------------------------------------- clearance in the text (Dec 22) ---
+# intake.clearance_text: a clearance named in the DESCRIPTION rejects a bid the
+# same way the title rule does, unless the same sentence says it is not needed
+# ("DD 254 not required", "no security clearance is required"). Attachments
+# mention SECRET / DD 254 in boilerplate, so there it is only a flag
+# (CLEARANCE_DOCS) for the finalist check to settle. No block = rule off.
+_SENTENCE = re.compile(r"(?<=[.;!?])\s+|\n+")
+
+
+def _clearance_cfg(profile: dict) -> dict | None:
+    cfg = _intake(profile).get("clearance_text")
+    if not isinstance(cfg, dict) or not cfg.get("enabled", True) or not cfg.get("regex"):
+        return None
+    return cfg
+
+
+def clearance_mentions(text: str, cfg: dict) -> list[str]:
+    """The clearance phrases in text whose sentence does not say they are not needed."""
+    if not text:
+        return []
+    rx = _rx(str(cfg["regex"]))
+    if not rx.search(text):
+        return []
+    neg = _rx(str(cfg["not_required_regex"])) if cfg.get("not_required_regex") else None
+    out = []
+    for sentence in _SENTENCE.split(text):
+        for m in rx.finditer(sentence):
+            if neg is None or not neg.search(sentence):
+                out.append(m.group(0))
+    return out
 
 
 # Your latest label on a notice beats the judgement filters (relevance, flooring,
@@ -826,7 +934,8 @@ def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, do
     sweet = None
     if sam and code == "SBA" and intake.get("sba_hardware_points"):
         sweet = nmr.assess(code, naics, title=title, description=body, notice_type=opp.get("type"),
-                           est=opp.get("est"), award_amount=opp.get("award_amount"))["nmr_exempt_reason"]
+                           est=opp.get("est"), award_amount=opp.get("award_amount"),
+                           psc=opp.get("psc"))["nmr_exempt_reason"]
 
     for track_id, track in (profile.get("tracks") or {}).items():
         rel, why = _score_track(opp, track, title, body, docs, doc_cfg)
@@ -852,7 +961,8 @@ def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, do
         # geography is lane/track-specific (IT can be remote, flooring can't)
         mode = lane_cfg.get("geography") or ("remote" if track.get("remote_ok") else "onsite")
         geo_pts, geo_why, geo_reject = _geography(mode, lane_cfg, loc, targets, title, text,
-                                                  remote_pass, jev_it_remote)
+                                                  remote_pass, jev_it_remote, naics,
+                                                  (opp.get("psc") or "").strip().upper())
         if hardware_delivery and mode == "delivery" and (geo_reject or geo_pts < 0):
             geo_pts, geo_why = 0, "+0 hardware delivery ships nationwide"
         elif block is None and geo_reject:
@@ -873,7 +983,8 @@ def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, do
     if best["rel"] < min_relevance and promote:
         # Keywords missed it but Jev rates it a strong fit: use the track Jev
         # names (if its rules allow), else any track that allows it.
-        order = sorted(cands.values(), key=lambda c: (c["track"] != jev.get("line"), -c["rel"]))
+        jev_track = JEV_LINE_TRACKS.get(jev.get("line"), jev.get("line"))
+        order = sorted(cands.values(), key=lambda c: (c["track"] != jev_track, -c["rel"]))
         alt = next((c for c in order if c["block"] is None), None)
         if alt is not None:
             best, promoted_track = alt, True
@@ -907,6 +1018,19 @@ def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, do
     for name, word in hits:
         flag("CLEARANCE" if name == "clearance" else "OUT_OF_CAPABILITY",
              f"title suggests {name.replace('_', ' ')} ('{word}'); review")
+    clr = _clearance_cfg(profile)
+    if clr:
+        said = clearance_mentions(body, clr)
+        if said and pursuit == "bid" and not keep:
+            return reject("out_of_capability", f"the description says the work needs a clearance ('{said[0]}'), "
+                                               "and Pardo Digital holds none")
+        if said:
+            kept = f"you labelled it {label}" if keep else "capture lead"
+            flag("CLEARANCE", f"description names a clearance ('{said[0]}'); kept: {kept}; review")
+        in_docs = clearance_mentions(docs, clr) if docs else []
+        if in_docs and clr.get("documents_flag", True):
+            flag("CLEARANCE_DOCS", f"attachments mention '{in_docs[0]}' ({len(in_docs)}x). Not rejected: "
+                                   "attachments often carry it as boilerplate; the finalist check reads the files")
     for name, rx in (intake.get("review_flags") or {}).items():
         m = _rx(str(rx)).search(title)
         if m:
@@ -992,9 +1116,18 @@ def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, do
     if (drop_below is not None and jev_fit is not None and jev_fit < drop_below
             and result["bucket"] != "not_useful"):
         protected = {normalize_set_aside(c) for c in (profile.get("jev") or {}).get("never_drop_set_asides") or []}
+        cots = jev.get("cots_it")
+        cots_min = float((profile.get("jev") or {}).get("cots_it_min", COTS_IT_MIN))
         if keep:
             flag("JEV_LOW_FIT", f"Jev rates it not Pardo's work (fit {jev_fit:.0f} < {drop_below:g}); "
                                 f"kept because you labelled it {label}")
+        elif best["track"] == "resell_supply" and (cots is None or cots >= cots_min):
+            # Supply / resell: the fit question judges Pardo's lines. Unless Jev
+            # also says this is not a commercial IT product, the rules decide.
+            why = ("Jev has not been asked the hardware question for it yet" if cots is None
+                   else f"Jev rates it a commercial IT product a reseller can source ({cots:.0%})")
+            flag("JEV_LOW_FIT", f"Jev rates it a weak fit (fit {jev_fit:.0f} < {drop_below:g}); "
+                                f"not moved because {why}")
         elif code is not None and code in protected:
             flag("JEV_LOW_FIT", f"Jev rates it not Pardo's work (fit {jev_fit:.0f} < {drop_below:g}); "
                                 f"kept for review because Jev may not drop {code} set-asides")
@@ -1062,10 +1195,10 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
             opp["est"] = estimates.get(opp["notice_id"])
         with_docs = {r.notice_id for r in conn.execute(
             select(document_checks.c.notice_id).where(document_checks.c.chars > 0))}
-        jev_by_id = {r.notice_id: {"fit": r.fit, "it_remote": r.it_remote, "line": r.line}
+        jev_by_id = {r.notice_id: {"fit": r.fit, "it_remote": r.it_remote, "line": r.line, "cots_it": r.cots_it}
                      for r in conn.execute(
                          select(jev_assessments.c.notice_id, jev_assessments.c.fit,
-                                jev_assessments.c.it_remote, jev_assessments.c.line)
+                                jev_assessments.c.it_remote, jev_assessments.c.line, jev_assessments.c.cots_it)
                          .where(jev_assessments.c.error.is_(None)))}
 
         def docs_for(notice_id: str) -> str:

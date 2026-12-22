@@ -191,11 +191,15 @@ def test_nmr_sweet_spot_rules():
                          est={"rung": "unknown", "est_value_low": None, "est_value_high": None})
     assert unknown["nmr_exempt_sweet_spot"] is True
 
-    under = nmr.assess("SBA", "423430", award_amount="$120,000")
+    under = nmr.assess("SBA", "423430", title="Computer equipment", award_amount="$120,000")
     assert under["nmr_exempt_sweet_spot"] is True
+    # Dec 22: an IT NAICS alone, or an IT word without an IT PSC/NAICS, is not enough.
+    assert nmr.assess("SBA", "423430", award_amount="$120,000")["nmr_exempt_sweet_spot"] is False
 
     keyword = nmr.assess("sba", "999999", title="Laptop computers for the clinic")
-    assert keyword["nmr_exempt_sweet_spot"] is True
+    assert keyword["nmr_exempt_sweet_spot"] is False
+    coded = nmr.assess("sba", "999999", title="Laptop computers for the clinic", psc="7021")
+    assert coded["nmr_exempt_sweet_spot"] is True
 
     written = nmr.assess(None, "334118", set_aside="Total Small Business Set-Aside", title="Monitors")
     assert written["nmr_exempt_sweet_spot"] is True

@@ -60,18 +60,21 @@ REQUIRED = ("id", "tracks", "thresholds")
 TRACK_KEYS = {"label", "remote_ok", "no_set_aside", "naics", "psc_prefixes", "keywords", "negative_keywords"}
 POINT_MAPS = ("naics", "psc_prefixes", "keywords", "negative_keywords")
 JEV_KEYS = {"enabled", "mode", "promote_at", "drop_below", "max_per_cycle", "remote_it_pass", "company",
-            "never_drop_set_asides", "menu"}
+            "never_drop_set_asides", "menu", "cots_it_min"}
 MENU_KEYS = {"enabled", "mode", "lanes", "abstain_below", "abstain_margin"}
 DOC_KEYS = {"enabled", "weight", "min_mentions", "max_points", "negative_weight"}
 THRESHOLD_KEYS = {"interested", "maybe", "instant_alert"}
 INTAKE_KEYS = {"hardware_only_541519", "sba_hardware_points", "uncertified_set_asides", "capture_types", "capture_phrases",
                "capture_phrase_opening_chars", "lanes", "naics_lanes", "excluded_naics",
-               "flooring_rule", "review_flags", "out_of_capability", "non_fit_trades", "spin_required"}
+               "flooring_rule", "review_flags", "out_of_capability", "non_fit_trades", "spin_required",
+               "clearance_text"}
+CLEARANCE_TEXT_KEYS = {"enabled", "regex", "not_required_regex", "documents_flag"}
 NON_FIT_KEYS = {"enabled", "trades", "protect_regex", "protect_naics", "protect_psc_prefixes",
                 "protect_hardware_delivery", "strict_trades", "strict_protect_regex"}
 SPIN_KEYS = {"enabled", "regex", "case_sensitive_regex", "sources"}
 LANE_KEYS = {"label", "track", "geography", "flooring_dominant", "never_no_bid", "remote_regex",
-             "delivery_regex", "title_regex", "states", "min_bucket"}
+             "delivery_regex", "title_regex", "states", "min_bucket",
+             "delivery_naics", "delivery_psc_prefixes", "delivery_text_regex"}
 LANE_GEOGRAPHY = {"onsite", "remote", "delivery", "states"}
 # discovery re-aim (Dec 12 audit; scanner/scoring.py DISCOVERY_DEFAULTS): sub-block -> its keys
 DISCOVERY_BLOCKS = {
@@ -83,6 +86,7 @@ DISCOVERY_BLOCKS = {
     "low_priority_naics": {"enabled", "points", "flag", "naics", "flooring_track"},
     "fast_win": {"enabled", "points", "flag", "max_value"},
     "oem_resale": {"enabled", "points", "flag", "regex", "tracks", "partners_on_file"},
+    "linecard_sourcing": {"enabled", "points", "flag", "gap_flag", "oem_points", "tracks"},
 }
 FLOORING_RULE_KEYS = {"title_regex", "exclude_title_regex", "min_description_matches",
                       "construction_naics_prefixes", "construction_psc_prefixes"}
@@ -186,9 +190,10 @@ def check(profile: Any, name: str = "profile") -> tuple[list[str], list[str]]:
             nd = jev.get("never_drop_set_asides")
             if nd is not None and not (isinstance(nd, list) and all(isinstance(c, str) for c in nd)):
                 errors.append(f"jev.never_drop_set_asides must be a list of set-aside codes, got {nd!r}")
-            rp = jev.get("remote_it_pass")
-            if rp is not None and (not _num(rp) or not 0 <= rp <= 1):
-                errors.append(f"jev.remote_it_pass is a probability from 0 to 1, got {rp!r}")
+            for k in ("remote_it_pass", "cots_it_min"):
+                rp = jev.get(k)
+                if rp is not None and (not _num(rp) or not 0 <= rp <= 1):
+                    errors.append(f"jev.{k} is a probability from 0 to 1, got {rp!r}")
             mn = jev.get("menu")
             if mn is not None:
                 if not isinstance(mn, dict):
@@ -422,9 +427,12 @@ def _check_intake(profile: dict, intake: Any, warnings: list[str]) -> list[str]:
             for k in ("flooring_dominant", "never_no_bid"):
                 if k in cfg and not isinstance(cfg[k], bool):
                     errors.append(f"{w}.{k} must be true or false, got {cfg[k]!r}")
-            for k in ("remote_regex", "delivery_regex", "title_regex"):
+            for k in ("remote_regex", "delivery_regex", "title_regex", "delivery_text_regex"):
                 if k in cfg:
                     errors += _regex_error(f"{w}.{k}", cfg[k])
+            for k in ("delivery_naics", "delivery_psc_prefixes"):
+                if k in cfg:
+                    errors += _str_list(f"{w}.{k}", cfg[k])
             if g == "states":
                 st = cfg.get("states")
                 if not isinstance(st, list) or not st or not all(
@@ -494,6 +502,26 @@ def _check_intake(profile: dict, intake: Any, warnings: list[str]) -> list[str]:
             errors += _regex_error(f"intake.{key}.{name}", rx)
     errors += _check_non_fit(intake.get("non_fit_trades"))
     errors += _check_spin(intake.get("spin_required"))
+    errors += _check_clearance_text(intake.get("clearance_text"))
+    return errors
+
+
+def _check_clearance_text(cfg: Any) -> list[str]:
+    if cfg is None:
+        return []
+    w = "intake.clearance_text"
+    if not isinstance(cfg, dict):
+        return [f"{w} must be a mapping ({', '.join(sorted(CLEARANCE_TEXT_KEYS))})"]
+    errors = [f"unknown key {w}.{k} (known: {', '.join(sorted(CLEARANCE_TEXT_KEYS))})"
+              for k in cfg if k not in CLEARANCE_TEXT_KEYS]
+    for k in ("enabled", "documents_flag"):
+        if k in cfg and not isinstance(cfg[k], bool):
+            errors.append(f"{w}.{k} must be true or false")
+    if not cfg.get("regex"):
+        errors.append(f"{w}.regex is required")
+    for k in ("regex", "not_required_regex"):
+        if k in cfg:
+            errors += _regex_error(f"{w}.{k}", cfg[k])
     return errors
 
 
@@ -872,8 +900,11 @@ def _check_discovery(profile: dict, d: Any) -> list[str]:
                 errors.append(f"{w}.flag must be FAST_WIN")
         if "points" in b and (not _num(b["points"]) or not 0 <= b["points"] <= 50):
             errors.append(f"{w}.points must be a number from 0 to 50, got {b['points']!r}")
-        if "flag" in b and not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(b["flag"])):
-            errors.append(f"{w}.flag '{b['flag']}' must be UPPER_SNAKE_CASE")
+        for fk in ("flag", "gap_flag"):
+            if fk in b and not re.fullmatch(r"[A-Z][A-Z0-9_]*", str(b[fk])):
+                errors.append(f"{w}.{fk} '{b[fk]}' must be UPPER_SNAKE_CASE")
+        if "oem_points" in b and (not _num(b["oem_points"]) or not 0 <= b["oem_points"] <= 50):
+            errors.append(f"{w}.oem_points must be a number from 0 to 50, got {b['oem_points']!r}")
         for k in ("pscs", "codes", "solicitation_prefixes", "set_aside_codes", "naics"):
             if k in b:
                 errors += _str_list(f"{w}.{k}", b[k])
