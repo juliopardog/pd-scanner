@@ -13,6 +13,22 @@ const STATUS = { pending: "Waiting on you", approved: "Approved, bot to send", h
 
 function fileName(p) { return String(p).split(/[\\/]/).pop() || p; }
 
+function size(n) {
+  if (n == null) return "";
+  return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+/** Files a bot uploaded to the scanner: open (PDF, text, pictures) or download. */
+function uploaded(a) {
+  const files = a.files || [];
+  if (!files.length) return "";
+  const url = (f) => `/actions/${a.id}/files/${f.id}`;
+  return html`<ul class="small" style="margin:4px 0;padding-left:18px">${files.map((f) => html`<li>
+    <strong>${f.filename}</strong> <span class="muted">${size(f.size_bytes)}</span>
+    ${f.preview ? html` · <a href="${url(f)}?inline=true" target="_blank" rel="noopener noreferrer">Open</a>` : ""}
+    · <a href="${url(f)}" download>Download</a></li>`)}</ul>`;
+}
+
 /** One staged item. `withLead` shows the lead it belongs to (the Approvals list). */
 export function actionBlock(a, { withLead = true } = {}) {
   const [qaCls, qaText] = QA[a.qa_status] || QA.unverified;
@@ -29,7 +45,8 @@ export function actionBlock(a, { withLead = true } = {}) {
     <p class="needs-text" style="margin:0">${a.summary}</p>
     ${a.qa_note ? html`<div class="small muted">QA: ${a.qa_note}</div>` : ""}
     ${a.recipients.length ? html`<div class="small"><span class="muted">To:</span> ${a.recipients.join(", ")}</div>` : ""}
-    ${a.artifact_paths.length ? html`<div class="small"><span class="muted">Files:</span> ${a.artifact_paths.map((p, i) => html`${i ? ", " : ""}<span title="${p}">${fileName(p)}</span>`)}</div>` : ""}
+    ${uploaded(a)}
+    ${a.artifact_paths.length ? html`<div class="small"><span class="muted">${(a.files || []).length ? "Also on the bot's computer:" : "Files (on the bot's computer, not uploaded):"}</span> ${a.artifact_paths.map((p, i) => html`${i ? ", " : ""}<span title="${p}">${fileName(p)}</span>`)}</div>` : ""}
     <div class="label">${a.owner_bot || a.created_by} staged it · ${fmtWhen(a.created_at)}${a.content_version > 1 ? ` · changed ${a.content_version - 1}x` : ""}</div>
     ${a.decision_note ? html`<div class="small"><span class="muted">Your note:</span> ${a.decision_note}</div>` : ""}
     ${a.completion_note ? html`<div class="small"><span class="muted">${a.completed_by} did it:</span> ${a.completion_note}</div>` : ""}

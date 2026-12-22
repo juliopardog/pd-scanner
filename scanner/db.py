@@ -1397,6 +1397,22 @@ action_items = Table(
     Column("updated_at", DateTime(timezone=True), default=utcnow),
 )
 
+# Files behind a staged Approvals item (scanner/action_files.py, Dec 22).
+action_files = Table(
+    "action_files", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("action_id", Integer, ForeignKey("action_items.id"), nullable=False, index=True),
+    Column("filename", String(255)),
+    Column("content_type", String(128)),
+    Column("size_bytes", Integer),
+    Column("sha256", String(64)),
+    Column("local_path", Text),
+    Column("uploaded_by", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("archived_at", DateTime(timezone=True), nullable=True),
+    Column("archived_by", String(64), nullable=True),
+)
+
 # One row per change to an action item, like CloudTrail: who, when, the status
 # before and after, and which fields changed. Append-only.
 action_events = Table(
