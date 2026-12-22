@@ -44,6 +44,10 @@ def test_finalist_never_rejects_a_labelled_or_capture_lead(profile):
     hit = {**NONE, "clearance_required": True}
     kept = score_notice(LAPTOPS, profile, NOW, finalist=hit, label="bid")
     assert kept["rejected_by"] is None and "FINALIST_BLOCKER" in kept["flags"]
+    assert kept["bucket"] == "interested"                     # flagged only, not capped either
+    locked = score_notice(LAPTOPS, profile, NOW, label="interested",
+                          finalist={**NONE, "locked_channel": True, "locked_channel_quote": "Dell partners only"})
+    assert locked["bucket"] == "interested" and "FINALIST_REVIEW" in locked["flags"]
     cap = score_notice({**LAPTOPS, "type": "Sources Sought"}, profile, NOW, finalist=hit)
     assert cap["rejected_by"] is None and "FINALIST_BLOCKER" in cap["flags"]
 
@@ -57,6 +61,9 @@ def test_finalist_locked_channel_caps_at_maybe_unless_partner(profile):
     partner = score_notice(LAPTOPS, profile, NOW, finalist={**NONE, "locked_channel": True,
                                                              "locked_channel_quote": "Only authorized HP partners."})
     assert partner["bucket"] == "interested" and "FINALIST_REVIEW" not in partner["flags"]
+    mixed = score_notice(LAPTOPS, profile, NOW, finalist={**NONE, "locked_channel": True,
+                                                           "locked_channel_quote": "Only Dell or HP authorized partners."})
+    assert mixed["bucket"] == "maybe" and "FINALIST_REVIEW" in mixed["flags"]   # Dell is not a partner
 
 
 def test_finalist_held_vehicle_shadow_mode_and_notes(profile):

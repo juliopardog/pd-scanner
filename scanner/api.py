@@ -2039,6 +2039,7 @@ def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
     from .botmoves import counts
     from .db import value_estimates
     from .documents import document_text
+    from .leads import LEAD_SOURCES
     from .scoring import score_notice
     latest = (select(feedback.c.notice_id, func.max(feedback.c.id).label("fid"))
               .where(feedback.c.profile_id == profile_id, counts()).group_by(feedback.c.notice_id).subquery())
@@ -2067,7 +2068,9 @@ def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
                 continue
             opp = opps.get(d["notice_id"])
             rules = None
-            if opp is not None:
+            # GPR / hand-added leads keep their stored comparison: score_all never
+            # drops one that is shown, so a rules-only rescore would list them all
+            if opp is not None and (opp.get("source") or "") not in LEAD_SOURCES:
                 opp["est"] = ests.get(d["notice_id"])
                 try:
                     rules = score_notice(opp, profile, doc_text=document_text(conn, d["notice_id"]),

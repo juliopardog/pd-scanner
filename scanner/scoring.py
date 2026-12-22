@@ -946,8 +946,13 @@ def _finalist_hits(blockers: dict, keys, profile: dict) -> list[str]:
         if key == "restricted_vehicle" and any(h in str(val).lower() for h in held):
             continue
         if key == "locked_channel":
+            # a channel locked to a brand Pardo is a partner of is no blocker,
+            # but only when every brand the quote names is such a partner
             quote = str(blockers.get("locked_channel_quote") or "")
-            if any(_kw_rx(p.lower()).search(quote.lower()) for p in partners if p.strip()):
+            named = [p for p in partners if p.strip() and _kw_rx(p.lower()).search(quote.lower())]
+            on, off = linecard_brands({"title": "", "description": quote}, profile)
+            others = [b for b in on + off if not any(_kw_rx(p.lower()).search(b.lower()) for p in named)]
+            if named and not others:
                 continue
         quote = blockers.get("clearance_quote") if key == "clearance_required" else (
             blockers.get("locked_channel_quote") if key == "locked_channel" else
@@ -984,6 +989,8 @@ def _apply_finalist(profile: dict, result: dict, label: str | None, finalist: di
         result["rejected_by"] = "finalist"
         result["bucket"] = "not_useful"
         return
+    if label in KEEP_LABELS or result.get("pursuit") != "bid":
+        return      # a lead you labelled, or a capture lead, is only flagged
     if (reject or demote) and result.get("bucket") == "interested":
         reasons.append("capped at maybe: the finalist check found a blocker to review")
         result["bucket"] = "maybe"
