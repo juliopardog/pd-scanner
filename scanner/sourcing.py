@@ -272,3 +272,66 @@ def stage_quote_requests(profiles: Optional[dict] = None, now: Optional[datetime
                 continue
             stats["staged" if code == 201 or item.get("changed") else "unchanged"] += 1
     return stats
+
+
+# ------------------------------------------------ sources sought reminders
+
+RESEARCH_OWNER = "bid-writer"
+RESEARCH_TRACKS = ("resell_supply", "cloud_it")
+
+
+def stage_sources_sought(profiles: Optional[dict] = None, now: Optional[datetime] = None,
+                         limit: int = 20) -> dict:
+    """Stage a reply reminder in Approvals for each open sources sought, RFI or
+    presolicitation in Pardo's IT lanes (scores.pursuit capture, Interested or
+    Maybe) that nobody has passed on. At VA, enough SDVOSB replies are what turn
+    a buy into an SDVOSB set-aside, so a short capability reply shapes the bid
+    that follows. The reminder carries no drafted claims: Bid Writer drafts the
+    reply from Pardo's own capability statement and stages it for approval.
+    Idempotent per notice version; never sends anything."""
+    from . import actions
+    from .config import load_profiles
+    from .gate import _latest_labels
+    profiles = profiles or load_profiles()
+    now = now or datetime.now(timezone.utc)
+    stats = {"candidates": 0, "staged": 0, "unchanged": 0, "skipped": 0}
+    passed = {"no_bid", "not_interested", "not_useful", "cancelled", "lost"}
+    with engine.connect() as conn:
+        rows = conn.execute(
+            select(opportunities.c.notice_id, opportunities.c.title, opportunities.c.version,
+                   opportunities.c.response_deadline, opportunities.c.solicitation_number,
+                   opportunities.c.type, scores.c.profile_id)
+            .join(scores, scores.c.notice_id == opportunities.c.notice_id)
+            .where(scores.c.profile_id.in_(list(profiles)), scores.c.pursuit == "capture",
+                   scores.c.bucket.in_(["interested", "maybe"]), scores.c.track.in_(RESEARCH_TRACKS),
+                   opportunities.c.response_deadline.is_not(None), opportunities.c.response_deadline >= now)
+            .order_by(opportunities.c.response_deadline)).all()
+        labels = {pid: _latest_labels(conn, pid) for pid in profiles}
+    seen: set[str] = set()
+    for r in rows:
+        if r.notice_id in seen:
+            continue
+        seen.add(r.notice_id)
+        if (labels.get(r.profile_id) or {}).get(r.notice_id) in passed:
+            continue
+        if stats["staged"] >= limit:        # only new reminders count against the limit
+            stats["deferred"] = True
+            break
+        stats["candidates"] += 1
+        due = as_utc(r.response_deadline)
+        data = {"external_key": f"scanner:sources-sought:{r.notice_id}:v{r.version}",
+                "notice_id": r.notice_id, "action_type": "rfi_response", "owner_bot": RESEARCH_OWNER,
+                "title": f"Reply to {r.type or 'sources sought'}: {r.title or r.notice_id}"[:300],
+                "summary": (f"{r.type or 'Market research notice'} in Pardo's IT lane, responses due "
+                            f"{due.strftime('%b %d, %Y %H:%M UTC')}. A short capability reply helps the agency "
+                            "see enough SDVOSBs to set the buy aside. Bid Writer: draft the reply from Pardo's "
+                            "capability statement and the notice's questions, then stage it here for approval. "
+                            "Approving this reminder sends nothing.")[:3900],
+                "qa_status": "unverified", "deadline_at": due.isoformat()}
+        try:
+            code, item = actions.stage(data, "scanner", "scanner", resolve=lambda n: n)
+        except actions.ActionError:
+            stats["skipped"] += 1
+            continue
+        stats["staged" if code == 201 or item.get("changed") else "unchanged"] += 1
+    return stats

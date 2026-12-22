@@ -11,6 +11,7 @@ const FILES = [
   "/app/js/views/portals.js",
   "/app/js/views/expiring.js",
   "/app/js/views/recompetes_hub.js", "/app/js/views/recompetes.js", "/app/js/views/awardintel.js",
+  "/app/js/views/buyers.js",
   "/app/js/views/readiness.js",
   "/app/icons/pd.svg", "/app/icons/icon-192.png", "/app/icons/icon-512.png",
   "/app/icons/apple-touch-icon.png",

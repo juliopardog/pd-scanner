@@ -107,9 +107,12 @@ def test_recompetes_views():
         assert re.search(fr'href="#/{route}"[^>]*>{label}</a>', hub)
         assert f'"./{route}.js"' in hub
         assert f'get("{endpoint}"' in (JS / f"views/{route}.js").read_text()
-    assert 'r.name === "expiring" || r.name === "recompetes" ? "./views/recompetes_hub.js"' in app
-    assert 'const watch = route.name === "recompetes"' in hub
-    assert 'import(watch ? "./recompetes.js" : "./expiring.js")' in hub
+    # Dec 22: a third sub-tab, Buying offices (#/buyers)
+    assert '["expiring", "recompetes", "buyers"].includes(r.name) ? "./views/recompetes_hub.js"' in app
+    assert 'buyers: "./views/buyers.js"' in app and 'buyers: "expiring"' in app
+    assert re.search(r'href="#/buyers"[^>]*>Buying offices</a>', hub)
+    assert ('import(tab === "watch" ? "./recompetes.js" : tab === "buyers" ? "./buyers.js" : "./expiring.js")'
+            in hub)
 
 
 def test_recompetes_hub_loads_only_the_selected_subtab():
@@ -122,10 +125,10 @@ def test_recompetes_hub_loads_only_the_selected_subtab():
     assert 'import "./recompetes.js"' not in hub and 'import "./expiring.js"' not in hub
     sw = (JS.parent / "sw.js").read_text()
     files = sw.split("const FILES = [")[1].split("];")[0]
-    for name in ("recompetes_hub.js", "recompetes.js", "awardintel.js", "expiring.js"):
+    for name in ("recompetes_hub.js", "recompetes.js", "awardintel.js", "expiring.js", "buyers.js"):
         assert f'"/app/js/views/{name}"' in files, name
     # Every static import of a precached Re-Competes module is precached too.
-    for name in ("recompetes.js", "awardintel.js", "expiring.js", "recompetes_hub.js"):
+    for name in ("recompetes.js", "awardintel.js", "expiring.js", "recompetes_hub.js", "buyers.js"):
         src = (JS / "views" / name).read_text()
         for dep in re.findall(r'^\s*import\b[^;]*?from\s+"(\./[^"]+)"', src, re.M):
             dep_path = "/app/js/views/" + dep[2:]

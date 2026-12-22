@@ -107,6 +107,16 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                 step("quote_requests", sourcing.stage_quote_requests(profiles))
             except Exception as e:
                 step("quote_requests", f"error: {type(e).__name__}: {e}"[:500])
+            try:   # Dec 22: buying offices from USAspending, at most once a week
+                from . import buyers
+                step("buyer_offices", buyers.run_if_due())
+            except Exception as e:
+                step("buyer_offices", f"error: {type(e).__name__}: {e}"[:500])
+            try:   # Dec 22: reply reminders for sources sought in the IT lanes (sends nothing)
+                from . import sourcing
+                step("sources_sought", sourcing.stage_sources_sought(profiles))
+            except Exception as e:
+                step("sources_sought", f"error: {type(e).__name__}: {e}"[:500])
         try:   # deadline ladder (Gap 7): sync from SAM / watcher / gate, alert bid notices at 7d/72h/24h/4h
             step("deadlines", deadlines.run(profiles, dry_run=dry_run))
         except Exception as e:

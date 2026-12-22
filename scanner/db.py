@@ -1397,6 +1397,36 @@ action_items = Table(
     Column("updated_at", DateTime(timezone=True), default=utcnow),
 )
 
+# Buying offices that award small IT hardware to veteran-owned firms (scanner/buyers.py, Dec 22).
+buyer_offices = Table(
+    "buyer_offices", metadata,
+    Column("office_code", String(16), primary_key=True),
+    Column("agency", String(255)),
+    Column("awards", Integer),
+    Column("total_amount", Float),
+    Column("vendors", Integer),
+    Column("last_award_date", String(32)),
+    Column("recent", JSON),                          # agency text (untrusted)
+    Column("rank", Integer),
+    Column("window_start", String(32)),              # oldest award read when the list was cut short
+    Column("refreshed_at", DateTime(timezone=True), index=True),
+)
+
+# Julio's decisions on weight proposals from the tuning page (scanner/proposals.py, Dec 22).
+tuning_proposals = Table(
+    "tuning_proposals", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("profile_id", String(64), nullable=False, index=True),
+    Column("key", String(32), nullable=False),
+    Column("decision", String(16)),                  # accepted | dismissed
+    Column("cases", Integer),                        # leads behind it when decided
+    Column("text", Text),
+    Column("note", Text),
+    Column("decided_by", String(64)),
+    Column("decided_at", DateTime(timezone=True)),
+    UniqueConstraint("profile_id", "key", name="uq_tuning_proposal"),
+)
+
 # Files behind a staged Approvals item (scanner/action_files.py, Dec 22).
 action_files = Table(
     "action_files", metadata,

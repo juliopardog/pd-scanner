@@ -29,8 +29,9 @@ const VIEWS = {
   portals: "./views/portals.js",
   expiring: "./views/expiring.js",
   readiness: "./views/readiness.js",
+  buyers: "./views/buyers.js",
 };
-const NAV_OF = { opp: "opportunities", recompetes: "expiring" };
+const NAV_OF = { opp: "opportunities", recompetes: "expiring", buyers: "expiring" };
 
 const state = { system: null, user: null, pendingProposals: 0, needsJulio: 0, approvals: 0, settings: null };
 let root, contentEl, bannerEl, routeToken = 0, sysTimer;
@@ -66,7 +67,7 @@ async function route() {
     if (a.dataset.nav === active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   // #/expiring and #/recompetes share the single Re-Competes tab (sub-tabs in the hub).
-  const view = r.name === "expiring" || r.name === "recompetes" ? "./views/recompetes_hub.js" : VIEWS[r.name];
+  const view = ["expiring", "recompetes", "buyers"].includes(r.name) ? "./views/recompetes_hub.js" : VIEWS[r.name];
   const mod = await import(view);
   if (token !== routeToken) return;
   contentEl.innerHTML = "";
