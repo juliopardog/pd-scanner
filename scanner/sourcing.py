@@ -240,7 +240,10 @@ def stage_quote_requests(profiles: Optional[dict] = None, now: Optional[datetime
             continue
         todo.append(o)
     verdicts = for_notices([o["notice_id"] for o in todo])
-    for o in todo[:limit]:
+    for o in todo:
+        if stats["staged"] >= limit:        # only new drafts count against the limit, so the
+            stats["deferred"] = True        # soonest items already staged never block later ones
+            break
         stats["candidates"] += 1
         v = verdicts.get(o["notice_id"]) or {}
         if v.get("status") in ("locked_channel", None):

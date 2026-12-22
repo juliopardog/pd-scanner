@@ -761,6 +761,7 @@ _BOILERPLATE = re.compile(
     + r"|\bGoogle\s+(?:Chrome|Meet|Docs|Drive|Maps|Forms|Earth)\b" + _PURCHASE,
     re.I)
 DOC_TEXT_MAX = 200_000          # attachment text read per notice (the start of each file first)
+SCRUBBED_FIELDS = ("description", "documents")
 
 
 def scrub_boilerplate(text: str) -> str:
@@ -775,7 +776,8 @@ def tag_text(fields: dict[str, str], m: Matcher) -> dict:
     for source, text in fields.items():
         if not text:
             continue
-        text = scrub_boilerplate(text)
+        if source in SCRUBBED_FIELDS:      # a title or a line item is the thing bought
+            text = scrub_boilerplate(text)
         for al, said in m.match(text):
             if al.kind == "vendor":
                 b = m.brands[al.target]
@@ -884,6 +886,14 @@ def _inputs(conn, notice_id: str, cfg: dict) -> Optional[dict]:
                               value_estimates.c.est_value_confidence)
                        .where(value_estimates.c.notice_id == notice_id)).first()
     aw = conn.execute(select(award_lookups.c.result).where(award_lookups.c.notice_id == notice_id)).scalar()
+    if not docs:
+        # GPR / hand-added leads: the files scanner.attachments downloaded (Excel BOMs too)
+        from .db import lead_attachments
+        docs = [type("Doc", (), {"name": r.filename, "text": r.extracted_text, "status": "ok"})()
+                for r in conn.execute(select(lead_attachments.c.filename, lead_attachments.c.extracted_text)
+                                      .where(lead_attachments.c.notice_id == notice_id,
+                                             lead_attachments.c.status == "parsed")
+                                      .order_by(lead_attachments.c.id))]
     doc_text = "\n".join(d.name or "" for d in docs)
     if cfg.get("include_attachment_text"):
         texts = [(d.text or "") for d in docs if d.status == "ok" and d.text]
