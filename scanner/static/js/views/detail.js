@@ -66,6 +66,7 @@ function linecardCard(lc, noticeId) {
   const fit = lc.credit_fit || {};
   return html`<section class="card lc-card">${head(html`<button class="btn ghost small" data-linecard="${noticeId}">Re-check</button>`)}
     <div class="stack small" style="gap:10px">
+      ${sourcingLine(lc.sourcing)}
       <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
         ${creditFitBadge(fit, { showUnknown: true })}
         <span>${fit.summary || "Credit fit unknown."}</span>
@@ -76,13 +77,22 @@ function linecardCard(lc, noticeId) {
           <span class="badge ${v.tier === "shared" ? "lc-shared" : "okb"}">${v.tier === "direct" ? "TD SYNNEX Direct" : v.tier === "shared" ? "TD SYNNEX Shared (DLT)" : (v.channel_label || v.channel)}</span>
           <span><strong>${v.display || v.name}</strong> <span class="muted">(${v.name}${(v.sources || []).length ? ` · in ${v.sources.join(", ")}` : ""})</span></span>
         </li>`)}</ul></div>`
-        : html`<div class="muted">No TD SYNNEX line-card OEMs detected in this notice's title, description or document names.</div>`}
+        : html`<div class="muted">No TD SYNNEX line-card OEMs detected in this notice's title, description, files or summary line items.</div>`}
       ${gaps.length ? html`<div><div class="label" style="margin-bottom:6px">Not on TD SYNNEX line card</div>
         <ul class="reasons">${gaps.map((g) => html`<li>
           <span class="badge fail">Gap</span>
           <span><strong>${g.name}</strong>${g.note ? ` — ${g.note}` : ""}${(g.sources || []).length ? html` <span class="muted">(in ${g.sources.join(", ")})</span>` : ""}</span>
         </li>`)}</ul></div>` : ""}
     </div></section>`;
+}
+
+const SOURCING_CLASS = { all_sourceable: "okb", needs_second_distributor: "warnb", locked_channel: "fail", unknown: "muted" };
+
+/** Dec 22: can Pardo buy everything this notice names? */
+function sourcingLine(v) {
+  if (!v || v.status === "unknown") return "";
+  return html`<div class="row" style="align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+    <span class="badge ${SOURCING_CLASS[v.status] || "muted"}">${v.label}</span><span class="small">${v.note}</span></div>`;
 }
 
 /** Contract value scoping ladder (Gap 5): an estimate only when a rung matches, never a made-up number. */

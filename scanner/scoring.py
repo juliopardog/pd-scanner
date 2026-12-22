@@ -414,6 +414,11 @@ DISCOVERY_DEFAULTS = {
     # an on-card brand loses `oem_points` instead of the full oem_resale penalty:
     # being on the card is not OEM authorization, but the product can be sourced.
     "linecard_sourcing": {
+        # distributor_brands ({brand: distributor}) is filled at scoring time from
+        # the active distributor accounts' brand lists (score_all), never in YAML;
+        # None means "not filled in": score_notice then reads the accounts itself,
+        # so every path that scores a lead (GPR, hand-added, tuning) agrees
+        "distributor_brands": None,
         "points": 3, "flag": "LINECARD", "gap_flag": "SECOND_DISTRIBUTOR", "oem_points": 5,
         "tracks": ["resell_supply"],
     },
@@ -646,6 +651,18 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
     if lc_cfg and track_id in (lc_cfg.get("tracks") or []):
         brands = linecard_brands(opp, profile)
         on_card, off_card = brands
+        carried = lc_cfg.get("distributor_brands")
+        if off_card and carried is None:
+            from .sourcing import carried_brands
+            carried = carried_brands()
+        if off_card and carried:
+            # a brand off the TD SYNNEX card that an active distributor carries
+            from .sourcing import covered_by
+            via = {g: d for g in off_card if (d := covered_by(g, carried))}
+            if via:
+                on_card = on_card + [f"{g} via {d}" for g, d in via.items()]
+                off_card = [g for g in off_card if g not in via]
+                brands = (on_card, off_card)
         if on_card:
             p = float(lc_cfg["points"])
             boost += p
@@ -1394,8 +1411,28 @@ def store_score(conn, opp: dict, profile: dict, pid: str, result: dict) -> dict:
             "rejected_by": row["rejected_by"]}
 
 
+def with_distributor_brands(profiles: dict[str, dict]) -> dict[str, dict]:
+    """The profiles with the active distributors' brand lists filled into
+    discovery.linecard_sourcing.distributor_brands. It is part of the profile
+    hash, so a changed brand list rescores what it touches."""
+    try:
+        from .distributors import active_brands
+        carried = active_brands()
+    except Exception:            # no table yet, DB hiccup: score without it
+        carried = {}
+    out = {}
+    for pid, p in profiles.items():
+        d = p.get("discovery")
+        lc = d.get("linecard_sourcing") if isinstance(d, dict) else None
+        if isinstance(lc, dict):
+            p = {**p, "discovery": {**d, "linecard_sourcing": {**lc, "distributor_brands": carried}}}
+        out[pid] = p
+    return out
+
+
 def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
     """Score every stored notice for every profile; skip ones already current."""
+    profiles = with_distributor_brands(profiles)
     from .documents import document_text  # local: documents imports db only
     from .gate import _latest_labels
     stats = {}

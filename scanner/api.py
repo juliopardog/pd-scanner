@@ -1057,6 +1057,12 @@ def list_opportunities(
     lc_map = linecard.for_notices([it["notice_id"] for it in items])
     for it in items:
         it["linecard"] = lc_map.get(it["notice_id"])
+    try:
+        from . import sourcing
+        sourcing.attach(items)
+    except Exception:            # a verdict never breaks the list
+        for it in items:
+            it["sourcing"] = None
     from . import actions
     waiting = actions.pending_for([it["notice_id"] for it in items])
     for it in items:
@@ -1248,12 +1254,18 @@ def _nmr_and_traps(notice_id: str) -> dict:
 
 
 def _linecard_item(notice_id: str) -> Optional[dict]:
-    """TD SYNNEX line card tags and $25K credit fit, computed on first view if missing."""
+    """TD SYNNEX line card tags and $25K credit fit, computed on first view if
+    missing, with the Dec 22 sourcing verdict as `sourcing`."""
     try:
-        from . import linecard
-        return linecard.for_notice(notice_id, fresh=True)
+        from . import linecard, sourcing
+        lc = linecard.for_notice(notice_id, fresh=True)
     except Exception:
         return None
+    try:
+        lc["sourcing"] = sourcing.for_notices([notice_id], {notice_id: lc}).get(notice_id)
+    except Exception:
+        lc["sourcing"] = None
+    return lc
 
 
 def _gate_item(notice_id: str) -> Optional[dict]:

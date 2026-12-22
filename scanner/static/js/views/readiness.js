@@ -1,5 +1,5 @@
 // Bid readiness: every live bid ranked by hours to its deadline (Eastern), a
-// four-item checklist, and hygiene badges for stale statuses. Archive only
+// four-item checklist (six for hardware resale bids), and hygiene badges for stale statuses. Archive only
 // clears a bid from this queue; the lead, its status and Opportunities stay
 // exactly as they are, and Restore brings it back.
 import { get, patch, post } from "../api.js";
@@ -18,6 +18,12 @@ const CHECKS = [
   ["has_folder", "Folder"],
   ["has_compliance_matrix", "Compliance matrix"],
   ["has_pricing_workbook", "Pricing workbook"],
+];
+// Hardware resale bids only (Dec 22): the price that wins usually comes from the
+// maker's government bid pricing or a registered deal, and buyers compare with GSA.
+const HW_CHECKS = [
+  ["has_bid_pricing", "Bid pricing or deal registration asked", "Asked the distributor for the maker's government bid pricing, or registered the deal"],
+  ["has_gsa_check", "GSA Advantage price checked", "Looked up the named part numbers on GSA Advantage: buyers often compare quotes with GSA prices"],
 ];
 const URGENCY_CLASS = { expired: "urgent", "critical_<24h": "urgent", "urgent_<72h": "urgent", "upcoming_<7d": "soon", later: "later", no_deadline: "later" };
 const BADGE_CLASS = { critical: "fail", warning: "warnb", info: "muted" };
@@ -60,6 +66,7 @@ function checklist(i) {
       <span class="small muted">(${c.distributor_quote_source === "manual" ? "set by hand" : c.distributor_quote_auto_detected ? "auto-detected from Distributor Quotes" : "none found on Distributors"})</span>
     </label>
     ${c.distributor_quote_source === "manual" ? html`<button class="btn ghost sm" data-follow="${i.notice_id}" type="button">Follow quotes</button>` : ""}
+    ${c.hardware_steps ? HW_CHECKS.map(([k, label, tip]) => html`<label class="rd-check" title="${tip}"><input type="checkbox" data-check="${k}" data-id="${i.notice_id}" ${c[k] ? "checked" : ""}> ${label}</label>`) : ""}
     <span class="badge ${c.is_fully_ready ? "okb" : "muted"} rd-score" title="${c.readiness_completed} of ${c.readiness_total} checklist items done">Ready ${c.readiness_score}</span>
   </div>`;
 }
@@ -75,9 +82,25 @@ function head(i) {
   <div class="rd-badges">${statusPill(i)} ${i.submitted ? html`<span class="badge okb">Marked submitted</span> ` : ""}${badges(i)}</div>`;
 }
 
+const SOURCING_CLASS = { all_sourceable: "okb", needs_second_distributor: "warnb", locked_channel: "fail", unknown: "muted" };
+
+/** Same-day quote lane: a hardware bid due within 72 hours and what pricing it today takes. */
+function quickQuote(i) {
+  const q = i.quick_quote;
+  if (!q) return "";
+  const s = q.sourcing;
+  return html`<div class="rd-quick small" style="margin:6px 0;padding:6px 8px;border-left:3px solid var(--warn, #c80)">
+    <strong>Same-day quote</strong>
+    ${s ? html` · <span class="badge ${SOURCING_CLASS[s.status] || "muted"}" title="${s.note}">${s.label}</span>` : ""}
+    · ${q.quote_requests ? html`<a href="#/approvals">${plural(q.quote_requests, "quote request")} staged${q.quote_requests_waiting ? `, ${q.quote_requests_waiting} waiting on you` : ""}</a>` : "no quote request staged yet"}
+    ${q.compliance_flags.length ? html` · ${q.compliance_flags.map((f) => html`<span class="badge muted">${f.replace(/_/g, " ")}</span> `)}` : ""}
+  </div>`;
+}
+
 function activeCard(i) {
   return html`<article class="card rd-card ${i.is_expired ? "is-expired" : ""}">
     ${head(i)}
+    ${quickQuote(i)}
     ${checklist(i)}
     <div class="rd-actions">
       <button class="btn ghost sm" data-archive="${i.notice_id}" title="${ARCHIVE_HELP}">Archive (Hygiene)</button>

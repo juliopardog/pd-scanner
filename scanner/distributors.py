@@ -68,7 +68,9 @@ SEED_LINES: tuple[dict[str, Any], ...] = (
 
 LINE_FIELDS = {
     "name", "slug", "credit_limit", "terms", "status", "account_ref", "rep_name", "rep_email", "notes",
+    "brands",
 }
+MAX_BRANDS = 300
 QUOTE_FIELDS = {
     "notice_id", "distributor_id", "distributor_slug", "status", "quote_amount", "terms", "quote_ref",
     "requested_at", "quoted_at", "expires_at", "notes",
@@ -309,6 +311,8 @@ def clean_line(raw: dict, *, partial: bool) -> dict:
             out["rep_email"] = _email(value)
         elif key == "notes":
             out["notes"] = _text(value, "notes", 4000)
+        elif key == "brands":
+            out["brands"] = clean_brands(value)
     if not partial:
         out.setdefault("credit_limit", Decimal("0"))
         out.setdefault("terms", "Net-30")
@@ -437,6 +441,45 @@ def _status_sums(conn) -> dict[int, dict[str, tuple[Decimal, int]]]:
     return out
 
 
+def clean_brands(value: Any) -> Optional[str]:
+    """Brands a distributor carries, one per line or comma separated, as stored
+    text (one per line, duplicates dropped). None or empty clears the list."""
+    if value is None:
+        return None
+    items = value if isinstance(value, list) else re.split(r"[,\n;]+", str(value))
+    out: list[str] = []
+    seen: set[str] = set()
+    for b in items:
+        b = re.sub(r"\s+", " ", str(b)).strip()
+        if not b:
+            continue
+        if len(b) > 80:
+            raise DistributorError(422, "Each brand name must be 80 characters or fewer.")
+        if b.lower() not in seen:
+            seen.add(b.lower())
+            out.append(b)
+    if len(out) > MAX_BRANDS:
+        raise DistributorError(422, f"List at most {MAX_BRANDS} brands per distributor.")
+    return "\n".join(out) or None
+
+
+def brand_list(text: Optional[str]) -> list[str]:
+    return [b for b in (text or "").split("\n") if b.strip()]
+
+
+def active_brands() -> dict[str, str]:
+    """{brand: distributor name} for every brand an ACTIVE distributor carries.
+    A pending or inactive account sources nothing yet."""
+    out: dict[str, str] = {}
+    with engine.connect() as conn:
+        for r in conn.execute(select(distributor_lines.c.name, distributor_lines.c.brands)
+                              .where(distributor_lines.c.status == "active")
+                              .order_by(distributor_lines.c.id)):
+            for b in brand_list(r.brands):
+                out.setdefault(b, r.name)
+    return out
+
+
 def _counts(by_status: dict[str, tuple[Decimal, int]]) -> dict[str, int]:
     counts = {s: 0 for s in QUOTE_STATUSES}
     total = 0
@@ -474,6 +517,7 @@ def _line_dict(row, by_status: dict[str, tuple[Decimal, int]]) -> dict[str, Any]
         "rep_name": d.get("rep_name"),
         "rep_email": d.get("rep_email"),
         "notes": d.get("notes"),
+        "brands": brand_list(d.get("brands")),
         "created_at": _iso(d.get("created_at")),
         "updated_at": _iso(d.get("updated_at")),
         "quote_counts": _counts(by_status),
@@ -567,6 +611,7 @@ def create_line(raw: dict) -> dict[str, Any]:
                 rep_name=data.get("rep_name"),
                 rep_email=data.get("rep_email"),
                 notes=data.get("notes"),
+                brands=data.get("brands"),
                 created_at=now,
                 updated_at=now,
             )).inserted_primary_key[0]
