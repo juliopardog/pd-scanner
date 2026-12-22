@@ -266,7 +266,8 @@ def test_sf30_amendment_forms_are_read(monkeypatch):
     with engine.connect() as conn:
         rows = {r.name: r for r in conn.execute(select(notice_documents))}
     assert rows["SF30 Amendment 0002.pdf"].status == "ok"
-    assert rows["SF 1449.pdf"].status == "skipped"           # the order form is still boilerplate
+    # Dec 22: the SF-1449 is read too (for commercial buys it holds the line items)
+    assert rows["SF 1449.pdf"].status != "skipped"
 
 
 def test_sf30_skipped_under_the_old_rule_is_read_on_the_next_check(monkeypatch):

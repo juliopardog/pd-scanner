@@ -200,12 +200,22 @@ WORK_NAME = re.compile(r"\b(sow|pws|soo|statement of (work|objectives)|performan
                        r"specification)", re.I)
 
 
+# The line-item schedule (SF-1449, price / bid schedule, CLINs, bill of
+# materials) says what is actually bought and how many. Dec 22: read right after
+# amendments, before the statement of work, so a hardware buy's items fit the budget.
+SCHEDULE_NAME = re.compile(r"\bsf[\s_-]?1449\b|schedule|\bclins?\b|line[\s_-]?items?|\bbom\b|"
+                           r"bill[\s_-]+of[\s_-]+materials?|price[\s_-]+(list|sheet)|pricing|quote[\s_-]+sheet|"
+                           r"salient", re.I)
+
+
 def _excerpt_rank(name: str) -> int:
     if AMENDMENT_NAME.search(name):
         return 0
-    if WORK_NAME.search(name):
+    if SCHEDULE_NAME.search(name):
         return 1
-    return 2 if SCOPE_NAME.search(name) else 3
+    if WORK_NAME.search(name):
+        return 2
+    return 3 if SCOPE_NAME.search(name) else 4
 
 
 def _doc_excerpts(conn, notice_id: str, total: int = DOC_CHARS_TOTAL,

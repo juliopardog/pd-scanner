@@ -239,6 +239,10 @@ tracks:
     naics:
       "541519": 20         # IT value-added resellers, hardware deliveries only
       "334111": 20         # electronic computer manufacturing
+      "334112": 15         # computer storage devices (Dec 22)
+      "334118": 15         # computer terminals and peripherals (Dec 22)
+      "334210": 12         # telephone / network equipment (Dec 22)
+      "334310": 10         # audio and video equipment: Pro AV (Dec 22)
       "423430": 20         # computer & software merchant wholesalers
       "423220": 15         # home furnishing wholesalers (carpet, floor coverings)
     psc_prefixes:
@@ -286,6 +290,90 @@ tracks:
       vmware: 6
       carpet tile: 8
       floor covering: 8
+      # Dec 22 review: IT product words and brands that were missing
+      chromebook: 10
+      chromebooks: 10
+      ipad: 8
+      ipads: 8
+      docking station: 6
+      docking stations: 6
+      barcode: 6
+      barcode scanner: 8
+      barcode scanners: 8
+      label printer: 6
+      label printers: 6
+      access point: 6
+      access points: 6
+      network switch: 8
+      network switches: 8
+      router: 5
+      routers: 5
+      peripherals: 5
+      webcam: 4
+      webcams: 4
+      headset: 4
+      headsets: 4
+      projector: 5
+      projectors: 5
+      storage array: 8
+      battery backup: 5
+      intercom: 6
+      paging system: 6
+      pro av: 8
+      audio visual: 8
+      audio-visual: 8
+      audiovisual: 8
+      video conferencing: 5
+      synology: 8
+      netapp: 8
+      fortinet: 8
+      getac: 8
+      logitech: 5
+    # Count only with an IT signal (the track's NAICS/PSC points or a keyword
+    # above): these words also name spare parts and plain-English things
+    # ("59--SWITCH,PRESSURE", "5 hp motor", "NAS Pensacola"). Dec 22.
+    guarded_keywords:
+      switch: 4
+      switches: 5
+      firewall: 5
+      firewalls: 5
+      ups: 4
+      monitor: 4
+      keyboard: 3
+      keyboards: 3
+      mouse: 2
+      camera: 3
+      cameras: 3
+      display: 3
+      displays: 3
+      scanner: 5
+      scanners: 5
+      storage: 3
+      nas: 5
+      notebook: 6
+      notebooks: 6
+      rugged: 3
+      cable: 2
+      cables: 2
+      paging: 4
+      hp: 6
+      hpe: 6
+      apple: 5
+      zebra: 6
+      juniper: 5
+      aruba: 5
+      poly: 3
+      apc: 4
+      eaton: 3
+      panasonic: 4
+      palo alto: 4
+    # PSCs that are mostly parts unless an IT word is present (Dec 22):
+    # communications equipment, power supplies/UPS, office machines, projectors.
+    guarded_psc_prefixes:
+      "58": 6
+      "6130": 6
+      "7490": 5
+      "6730": 5
     negative_keywords:
       dental: 25
       x-ray: 20
@@ -297,6 +385,12 @@ tracks:
       desktop support: 20  # services, not goods to resell (lane B scores those)
       help desk: 15
       technical support: 10
+      maintenance: 12      # Dec 22: maintenance is a service on this track
+      hardware maintenance: 20
+      maintenance support: 15
+    # Not counted when the notice clearly delivers a product (warranty and
+    # support terms ride along with real hardware buys). Dec 22.
+    product_exempt_negatives: [technical support, help desk, maintenance, hardware maintenance, maintenance support]
 
   # Drone / UAS work (lane D: East Coast states). Needs a drone word in the
   # title (intake.lanes.D.title_regex); any NAICS.
@@ -371,6 +465,9 @@ intake:
       track: resell_supply
       geography: delivery
       never_no_bid: true
+      # hardware RFQs run 2-7 days and a distributor quote takes hours: the -10
+      # tight-deadline penalty only applies under 2 days here (Dec 22)
+      tight_deadline_days: 2
       delivery_regex: '\b(laptops?|notebooks?|computers?|desktops?|monitors?|workstations?|tablets?|ipads?|chromebooks?|servers?|storage|nas|printers?|scanners?|barcode|switch(es)?|routers?|firewalls?|access points?|ups|docking stations?|peripherals?|keyboards?|headsets?|webcams?|displays?|projectors?|cameras?|licen[cs]es?|equipment|hardware|supplies|brand name|carpet|flooring|floor covering|tile|vinyl)\b'
       # Dec 22: a product NAICS or PSC, or an IT product word in the description,
       # also counts as delivery (the title-only test rejected SDVOSB / VA hardware).
@@ -401,11 +498,15 @@ intake:
     "238990": "A*"
     "561210": "A*"
     "334111": C
+    "334112": C
+    "334118": C
+    "334210": C
+    "334310": C
     "423430": C
     "423220": C
   # Deliberately outside the plan: never routed to a lane by NAICS, and a
   # no-set-aside notice with one of these is rejected.
-  excluded_naics: ["238210", "334310", "513210", "611430"]
+  excluded_naics: ["238210", "513210", "611430"]   # 334310 (Pro AV) taken off Dec 22
 
   # Flooring-dominant rule for lanes A* and A+ (and any construction NAICS
   # "23..." or PSC Y/Z that lands on the flooring track): the title matches
@@ -444,6 +545,16 @@ intake:
     regex: '(ts/sci|top secret|secret (facility )?clearance|(security|facility|personnel) clearance|\bfcl\b|\bdd[- ]?(form )?254\b)'
     not_required_regex: '(not (be )?(required|needed|necessary|applicable)|no (security |facility |personnel )?clearances?\b|\bn/?a\b|none required|does not require|do not require|will not require|without (a |any )?(security )?clearance|unclassified|no classified)'
     documents_flag: true
+
+  # Contract vehicles Pardo does not hold (Dec 22). holders_only_regex in the
+  # title or description rejects a bid ("only SEWP V contract holders", "issued
+  # under GSA MAS"); mention_regex alone is the RESTRICTED_VEHICLE flag. Add a
+  # vehicle to `held` once Pardo is on it, and it never rejects.
+  restricted_vehicles:
+    enabled: true
+    held: []
+    holders_only_regex: '((only|limited to|restricted to|open to|available to|eligible)\b[^.;]{0,60}\b(sewp|gsa|federal supply schedule|schedule 70|mas|cio[- ]?cs|cio[- ]?sp3|ites[- ]?\w*|2git|first ?source|bpa)\b[^.;]{0,30}\b(holders?|awardees?|contractors?|vendors?)\b|(issued|placed|competed|solicited|awarded) (under|against|through|via|on) (the )?(nasa )?(sewp( v| vi)?|gsa (mas|multiple award schedule|schedule|ebuy)|ebuy|cio[- ]?cs|cio[- ]?sp3|nitaac|ites[- ]?\w*|2git))'
+    mention_regex: '\b((nasa )?sewp|gsa (mas|multiple award schedule|schedules?|ebuy)|ebuy|federal supply schedule|schedule 70|cio[- ]?cs|cio[- ]?sp3|nitaac|ites[- ]?(3h|sw2|\d)|2git|first ?source ii)\b'
 
   # Non-fit trades (Sprint 10). A notice whose TITLE names one of these trades
   # goes to "not useful" (rejected_by: non_fit_trade, flags NON_FIT_TRADE and
@@ -554,6 +665,25 @@ discovery:
     # Brands with partner status or an authorization letter on file (Julio, Dec 22).
     # Being on the TD SYNNEX line card is not OEM authorization: see linecard_sourcing.
     partners_on_file: [HP, Synology]
+  # 5. Deal size and winnability on supply & resell (Dec 22). A value in the
+  # min_value-max_value band (cash and the $25K TD SYNNEX credit line) earns
+  # points; above big_value is down-ranked (never hidden) with the flag. A stated
+  # quantity up to quantity_max and a delivery window of delivery_days_ok+ days
+  # after the order earn a little; under fast_delivery_days is a flag.
+  winnability:
+    points: 4
+    min_value: 3000
+    max_value: 35000
+    big_value: 150000
+    big_points: 4
+    flag: BIG_DEAL
+    quantity_max: 100
+    quantity_points: 2
+    delivery_days_ok: 30
+    delivery_points: 2
+    fast_delivery_days: 10
+    fast_flag: FAST_DELIVERY
+    tracks: [resell_supply]
   # 4. TD SYNNEX line card as a sourcing signal (Dec 22, config/td_synnex_linecard.json).
   # On the supply & resell track: a brand on the card earns points; a named brand
   # off the card gets the gap flag (second distributor needed). An OEM-authorization
@@ -628,6 +758,12 @@ document_gate:
     VA_SUBCONTRACTING_CERT: '852\.219\s*[-‐‑‒–—―]\s*7[56]\b|VA notice of limitations on subcontracting'
     LICENSING: 'contractor.?s licen[cs]e|licen[cs]ed (in|by) the state|state licen[cs]e|license (is )?required|must be licen[cs]ed'
     IDIQ_MINIMUM: '(guaranteed minimum|minimum guarantee|minimum order)[^.]{0,80}\$\s?[\d,]+'
+    # Hardware compliance (Dec 22): what the product must be and where it may come from.
+    TAA: '52\.225-5\b|trade agreements act|\btaa[- ]compliant\b'
+    SECTION_889: '52\.204-2[456]\b|section 889|covered telecommunications equipment'
+    BUY_AMERICAN: '52\.225-1\b|buy american'
+    BRAND_NAME_OR_EQUAL: 'brand[- ]name or equal|salient characteristics|52\.211-6\b'
+    NEW_ONLY: 'no (refurbished|remanufactured|reconditioned|used|grey|gray)|new,? (and )?(unused|factory[- ]sealed)|factory[- ]sealed|gr[ae]y[- ]market|authori[sz]ed (re-?seller|distribut\w+) channel|852\.212-71\b|counterfeit'
   multi_trade:
     # construction / facility notices only: NAICS 23*, PSC Y*/Z*, or lane A / A* / A+
     trades:
@@ -860,6 +996,11 @@ gpr:
       telephone: 8
       voip: 10
       phone system: 10
+      intercom: 10           # Dec 22: Valcom / Bogen paging and intercom bids
+      paging: 8
+      chromebook: 10
+      chromebooks: 10
+      barcode: 6
     exclude:                 # regular expressions matched against the TITLE: never a fit
       - electrical contractor
       - '\blighting\b'
