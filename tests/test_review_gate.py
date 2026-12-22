@@ -31,7 +31,7 @@ def hook(monkeypatch):
 
 
 def lead(nid, score, bucket="maybe", label=None, author="julio", undone=False):
-    seed(notice(nid, title=f"Flooring {nid}"))
+    seed(notice(nid, title=f"Flooring {nid}", solicitation_number=f"SOL-{nid}"))
     with engine.begin() as conn:
         conn.execute(update(scores).where(scores.c.notice_id == nid).values(score=score, bucket=bucket))
         if label:
