@@ -343,8 +343,19 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, 
                 if not settings.webhook_url and not dry_run:
                     s["webhook"] = f"{len(rows)} pending; SCANNER_WEBHOOK_URL not set"
                 else:
-                    sent = failed = 0
+                    sent = failed = skipped = 0
+                    from .review_gate import current_fit_notes
+                    reviewed = current_fit_notes(conn, pid, [r["notice_id"] for r in rows])
                     for row in rows:
+                        if row["notice_id"] in reviewed:
+                            # Dec 22: a rescore that lifts an already reviewed lead over the
+                            # line does not start a new full review. An amendment makes the
+                            # note stale, and that version is sent as usual.
+                            skipped += 1
+                            if not dry_run:
+                                _record(conn, row, pid, "webhook", "skipped",
+                                        f"current fit note from {reviewed[row['notice_id']]}")
+                            continue
                         body = payload(row, pid)
                         # Added Dec 22: the lead's bid / research / interested label, when that
                         # (not its score) is why it was sent. null for an ordinary match.
@@ -359,7 +370,7 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, 
                         else:
                             failed += 1   # not in notifications -> retried next run (capped)
                             _record_failure(conn, row, pid, "webhook", detail)
-                    s["webhook"] = {"sent": sent, "failed": failed}
+                    s["webhook"] = {"sent": sent, "failed": failed, "skipped_reviewed": skipped}
                     if gave_up:
                         s["webhook"]["gave_up"] = gave_up
 

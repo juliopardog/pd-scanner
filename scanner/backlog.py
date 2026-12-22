@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import and_, delete, exists, func, insert, or_, select, update
+from sqlalchemy import and_, delete, func, insert, or_, select, update
 
 from .config import load_profiles, settings
 from .db import (
@@ -54,12 +54,6 @@ def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
               .where(feedback.c.profile_id == profile_id, counts(now))
               .group_by(feedback.c.notice_id).subquery())
     fb = feedback.alias("fb_latest")
-    # NOT EXISTS, not NOT IN: a null notice id in the subquery would drop every lead.
-    analyst_note = exists(select(annotations.c.id).where(
-        annotations.c.notice_id == opportunities.c.notice_id,
-        annotations.c.profile_id == profile_id,
-        annotations.c.kind == "fit_assessment",
-        annotations.c.author.in_(analysts())))
     with engine.connect() as conn:
         rows = conn.execute(
             select(opportunities.c.notice_id, opportunities.c.response_deadline,
@@ -68,12 +62,18 @@ def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
                                scores.c.profile_id == profile_id))
             .outerjoin(latest, latest.c.notice_id == opportunities.c.notice_id)
             .outerjoin(fb, fb.c.id == latest.c.fid)
-            .where(~analyst_note)
             .where(or_(opportunities.c.response_deadline.is_(None),
                        opportunities.c.response_deadline >= now))
         ).all()
+    # Dec 22: only a CURRENT analyst fit note takes a lead off the backlog. A note
+    # written before the notice's latest amendment is stale, so the lead comes back.
+    from .review_gate import current_fit_notes
+    with engine.connect() as conn:
+        reviewed = current_fit_notes(conn, profile_id, [r.notice_id for r in rows])
     out = []
     for r in rows:
+        if r.notice_id in reviewed:
+            continue
         if not _active(r.active):
             continue
         deadline = as_utc(r.response_deadline) if r.response_deadline is not None else None
