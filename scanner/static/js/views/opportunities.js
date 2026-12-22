@@ -13,6 +13,14 @@ const RESEARCH_TAB = "Market Research - Review Later";
 const REJECTED_TAB = "Rejected Notices";
 const PASSED = ["no_bid", "not_interested", "lost", "not_useful", "cancelled"];
 
+
+// Dec 22 sourcing verdict: can Pardo buy every brand this lead names?
+const SOURCING_CLASS = { all_sourceable: "okb", needs_second_distributor: "warnb", locked_channel: "fail" };
+function sourcingBadge(v) {
+  if (!v || !SOURCING_CLASS[v.status]) return "";
+  return html`<span class="badge ${SOURCING_CLASS[v.status]}" title="${v.note}">${v.label}</span>`;
+}
+
 function readFilters(params) {
   return {
     q: params.q || "", bucket: (params.bucket || "interested,maybe").split(",").filter(Boolean),
@@ -98,7 +106,7 @@ function jevChip(o) {
 
 function tagLine(o) {
   const who = o.source === "gpr" ? sourceBadge(o) : originBadge(o);
-  const bits = [who, fastWinBadge(o), nmrBadge(o), trapBadges(o.traps), linecardBadges(o.linecard)].filter((b) => b && (!Array.isArray(b) || b.length));
+  const bits = [who, fastWinBadge(o), nmrBadge(o), trapBadges(o.traps), linecardBadges(o.linecard), sourcingBadge(o.sourcing)].filter((b) => b && (!Array.isArray(b) || b.length));
   return bits.length ? html`<div class="s tags">${bits}</div>` : "";
 }
 

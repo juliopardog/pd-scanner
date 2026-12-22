@@ -1186,6 +1186,7 @@ distributor_lines = Table(
     Column("notes", Text, nullable=True),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("brands", Text, nullable=True),          # one per line; counts for sourcing once active (Dec 22)
 )
 
 distributor_quotes = Table(
@@ -1218,6 +1219,8 @@ opportunity_readiness = Table(
     Column("has_folder", Boolean, nullable=True),
     Column("has_compliance_matrix", Boolean, nullable=True),
     Column("has_pricing_workbook", Boolean, nullable=True),
+    Column("has_bid_pricing", Boolean, nullable=True),    # hardware: bid pricing / deal registration asked (Dec 22)
+    Column("has_gsa_check", Boolean, nullable=True),      # hardware: GSA Advantage price checked (Dec 22)
     # null = follow the distributor quotes; true/false = set by hand
     Column("distributor_quote_override", Boolean, nullable=True),
     Column("notes", Text, nullable=True),
@@ -1560,6 +1563,16 @@ def ensure_schema() -> None:
             for name, ddl in extra:
                 if name not in have:
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+        # Readiness: two hardware steps (Dec 22).
+        if "opportunity_readiness" in inspect(conn).get_table_names():
+            have = {c["name"] for c in inspect(conn).get_columns("opportunity_readiness")}
+            for name in ("has_bid_pricing", "has_gsa_check"):
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE opportunity_readiness ADD COLUMN {name} BOOLEAN"))
+        # Distributors: the brands each one carries (Dec 22, sourcing verdict).
+        if "distributor_lines" in inspect(conn).get_table_names() and "brands" not in {
+                c["name"] for c in inspect(conn).get_columns("distributor_lines")}:
+            conn.execute(text("ALTER TABLE distributor_lines ADD COLUMN brands TEXT"))
         # Summaries: which instructions wrote each one, and failures in a row (Dec 22).
         if "notice_summaries" in inspect(conn).get_table_names():
             have = {c["name"] for c in inspect(conn).get_columns("notice_summaries")}

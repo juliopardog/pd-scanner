@@ -27,7 +27,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from .db import (
     as_utc, distributor_quotes, engine, feedback, notice_deadlines, notice_watch, opportunities,
-    opportunity_hygiene_audit, opportunity_readiness, submitted_bids, utcnow,
+    opportunity_hygiene_audit, opportunity_readiness, scores, submitted_bids, utcnow,
 )
 from .untrusted import label as label_untrusted
 
@@ -59,8 +59,15 @@ LIVE_QUOTE_STATUSES = ("requested", "quoted", "committed", "ordered", "paid")
 # Urgency buckets, by hours to the deadline.
 BUCKETS = ("expired", "critical_<24h", "urgent_<72h", "upcoming_<7d", "later", "no_deadline")
 FLAG_FIELDS = ("has_folder", "has_compliance_matrix", "has_pricing_workbook")
-PATCH_FIELDS = FLAG_FIELDS + ("has_distributor_quote", "notes")
+# Dec 22: two more steps for hardware resale bids (scores.track resell_supply):
+# government bid pricing or deal registration asked for, and the GSA Advantage
+# price checked. They count toward a hardware bid's checklist only.
+HARDWARE_FLAGS = ("has_bid_pricing", "has_gsa_check")
+HARDWARE_TRACKS = ("resell_supply",)
+PATCH_FIELDS = FLAG_FIELDS + HARDWARE_FLAGS + ("has_distributor_quote", "notes")
 CHECKLIST_TOTAL = 4
+QUICK_QUOTE_HOURS = 72
+QUICK_FLAGS = ("TAA", "SECTION_889", "BUY_AMERICAN", "BRAND_NAME_OR_EQUAL", "NEW_ONLY", "FINALIST_NOTE")
 # An active bid this long past its deadline, not marked submitted, has a stale status.
 STALE_AFTER_HOURS = 24
 AUDIT_LIMIT = 50
@@ -242,7 +249,7 @@ def _iso(v: Optional[datetime]) -> Optional[str]:
     return as_utc(v).isoformat() if v else None
 
 
-def _checklist(state, quote_statuses: list[str]) -> dict:
+def _checklist(state, quote_statuses: list[str], hardware: bool = False) -> dict:
     get = (lambda k: getattr(state, k)) if state is not None else (lambda k: None)
     override = get("distributor_quote_override")
     auto = bool(quote_statuses)
@@ -258,9 +265,15 @@ def _checklist(state, quote_statuses: list[str]) -> dict:
         source, note = "none", "No open distributor quote on the Distributors page"
     flags = {k: bool(get(k)) for k in FLAG_FIELDS}
     flags["has_distributor_quote"] = bool(effective)
+    hw = {k: bool(get(k)) for k in HARDWARE_FLAGS}
+    if hardware:
+        flags.update(hw)
     done = sum(flags.values())
+    total = CHECKLIST_TOTAL + (len(HARDWARE_FLAGS) if hardware else 0)
     return {
         **flags,
+        **hw,
+        "hardware_steps": hardware,
         "distributor_quote_auto_detected": auto,
         "distributor_quote_override": override,
         "distributor_quote_source": source,
@@ -269,9 +282,9 @@ def _checklist(state, quote_statuses: list[str]) -> dict:
         "distributor_quote_statuses": sorted(set(quote_statuses)),
         "notes": get("notes"),
         "readiness_completed": done,
-        "readiness_total": CHECKLIST_TOTAL,
-        "readiness_score": f"{done}/{CHECKLIST_TOTAL}",
-        "is_fully_ready": done == CHECKLIST_TOTAL,
+        "readiness_total": total,
+        "readiness_score": f"{done}/{total}",
+        "is_fully_ready": done == total,
     }
 
 
@@ -316,7 +329,8 @@ def _badges(status: Optional[str], hours: Optional[float], submitted: bool, sam_
 
 
 def _item(opp, fb, state, quote_statuses: list[str], submitted: bool, ever_active: bool, now: datetime,
-          due: Optional[tuple[Optional[datetime], str]] = None) -> dict:
+          due: Optional[tuple[Optional[datetime], str]] = None, hardware: bool = False,
+          quick: Optional[dict] = None) -> dict:
     raw = fb.label if fb is not None else None
     status = normalize_status(raw)
     posted = as_utc(opp.response_deadline)
@@ -349,7 +363,11 @@ def _item(opp, fb, state, quote_statuses: list[str], submitted: bool, ever_activ
         "is_expired": exact is not None and exact < 0,
         "submitted": submitted,
         "sam_cancelled": opp.sam_cancelled_at is not None,
-        **_checklist(state, quote_statuses),
+        **_checklist(state, quote_statuses, hardware),
+        # Same-day quote lane: a hardware bid due within 72 hours, with what it
+        # takes to price it today (sourcing verdict, staged quote requests,
+        # compliance flags). None for any other bid.
+        "quick_quote": quick if hardware and exact is not None and 0 <= exact <= QUICK_QUOTE_HOURS else None,
         "hygiene_badges": badges,
         "is_hygiene_archived": archived,
         "archived_at": _iso(state.archived_at) if archived else None,
@@ -378,9 +396,41 @@ def _build(conn, notice_ids: list[str], labels: dict, pid: str, now: datetime) -
         feedback.c.profile_id == pid, feedback.c.notice_id.in_(notice_ids), feedback.c.undone_at.is_(None),
         func.lower(feedback.c.label).in_(_match_words(ACTIVE_STATUSES)))).scalars())
     dues = _effective_due(conn, opps)
+    tracks = {r.notice_id: (r.track, r.flags) for r in conn.execute(
+        select(scores.c.notice_id, scores.c.track, scores.c.flags)
+        .where(scores.c.profile_id == pid, scores.c.notice_id.in_(notice_ids)))}
+    hw_ids = [n for n in notice_ids if (tracks.get(n) or (None,))[0] in HARDWARE_TRACKS]
+    quick = _quick(conn, hw_ids, tracks)
     return [_item(opps[n], labels.get(n), states.get(n), quotes.get(n, []), n in subm, n in ever, now,
-                  due=dues.get(n))
+                  due=dues.get(n), hardware=n in quick, quick=quick.get(n))
             for n in notice_ids if n in opps]
+
+
+def _quick(conn, ids: list[str], tracks: dict) -> dict[str, dict]:
+    """What a same-day hardware quote needs, per notice: the sourcing verdict,
+    staged supplier quote requests in Approvals, and the compliance flags."""
+    if not ids:
+        return {}
+    from . import sourcing
+    from .db import action_items
+    try:
+        verdicts = sourcing.for_notices(ids)
+    except Exception:            # a broken line card never breaks Readiness
+        verdicts = {}
+    staged: dict[str, list[str]] = {}
+    for r in conn.execute(select(action_items.c.notice_id, action_items.c.status)
+                          .where(action_items.c.notice_id.in_(ids), action_items.c.action_type == "supplier_rfq",
+                                 action_items.c.archived_at.is_(None))):
+        staged.setdefault(r.notice_id, []).append(r.status)
+    out = {}
+    for n in ids:
+        flags = [f for f in (tracks.get(n) or (None, None))[1] or [] if f in QUICK_FLAGS]
+        v = verdicts.get(n)
+        out[n] = {"sourcing": {"status": v["status"], "label": v["label"], "note": v["note"]} if v else None,
+                  "quote_requests": len(staged.get(n, [])),
+                  "quote_requests_waiting": sum(1 for st in staged.get(n, []) if st == "pending"),
+                  "compliance_flags": flags}
+    return out
 
 
 def get_item(notice_id: str, profile_id: Optional[str] = None, now: Optional[datetime] = None, conn=None) -> dict:
@@ -550,7 +600,7 @@ def update_checklist(notice_id: str, changes: dict, actor: str, actor_kind: Opti
     if unknown:
         raise ReadinessError(422, f"unknown field(s): {', '.join(sorted(unknown))}. "
                                   f"Send any of: {', '.join(PATCH_FIELDS)}")
-    for k in FLAG_FIELDS:
+    for k in FLAG_FIELDS + HARDWARE_FLAGS:
         if k in changes and not isinstance(changes[k], bool):
             raise ReadinessError(422, f"{k} must be true or false")
     if "has_distributor_quote" in changes:

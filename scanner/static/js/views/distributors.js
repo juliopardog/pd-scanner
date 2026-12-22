@@ -84,6 +84,8 @@ function lineCard(d) {
         <select class="input" name="status">${LINE_STATUSES.map((s) => html`<option value="${s}" ${s === d.status ? "selected" : ""}>${LINE_LABEL[s]}</option>`)}</select></label>
       <label class="label">Notes
         <input class="input" name="notes" maxlength="4000" value="${d.notes || ""}"></label>
+      <label class="label wide" title="Brands you can buy through this account, one per line or comma separated. Only an Active account counts: its brands stop being gaps on leads and get the sourcing bonus.">Brands carried
+        <textarea class="input" name="brands" rows="2" placeholder="Zebra, Bogen, APC">${(d.brands || []).join(", ")}</textarea></label>
       <button class="btn sm" type="submit">Save line</button>
     </form>
   </article>`;
@@ -238,6 +240,7 @@ export async function render(el, { isCurrent }) {
             credit_limit: Number(f.get("credit_limit")),
             status: f.get("status"),
             notes: notes || null,
+            brands: String(f.get("brands") || "").trim() || null,
           });
           toast("Credit line saved. Headroom updated.");
           load();

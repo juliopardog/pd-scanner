@@ -101,6 +101,12 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
             step("linecard", linecard.run(profiles))
         except Exception as e:
             step("linecard", f"error: {type(e).__name__}: {e}"[:500])
+        if not dry_run:
+            try:   # Dec 22: supplier quote request drafts in Approvals (never sends anything)
+                from . import sourcing
+                step("quote_requests", sourcing.stage_quote_requests(profiles))
+            except Exception as e:
+                step("quote_requests", f"error: {type(e).__name__}: {e}"[:500])
         try:   # deadline ladder (Gap 7): sync from SAM / watcher / gate, alert bid notices at 7d/72h/24h/4h
             step("deadlines", deadlines.run(profiles, dry_run=dry_run))
         except Exception as e:

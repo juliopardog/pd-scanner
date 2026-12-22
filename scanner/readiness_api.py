@@ -27,6 +27,9 @@ class ReadinessIn(BaseModel):
     has_folder: Optional[bool] = Field(default=None, description="bid folder set up")
     has_compliance_matrix: Optional[bool] = Field(default=None, description="compliance matrix done")
     has_pricing_workbook: Optional[bool] = Field(default=None, description="pricing workbook done")
+    has_bid_pricing: Optional[bool] = Field(default=None, description="hardware bids: government bid pricing or "
+                                                                     "deal registration asked for")
+    has_gsa_check: Optional[bool] = Field(default=None, description="hardware bids: GSA Advantage price checked")
     has_distributor_quote: Optional[bool] = Field(
         default=None, description="true/false sets it by hand; null follows the Distributors page quotes")
     notes: Optional[str] = Field(default=None, max_length=4000)

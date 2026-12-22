@@ -27,6 +27,9 @@ class LineIn(BaseModel):
     rep_name: Optional[str] = None
     rep_email: Optional[str] = None
     notes: Optional[str] = None
+    brands: Optional[Any] = Field(default=None, description="brands this distributor carries: a list, or one "
+                                                            "per line / comma separated. Only an active account "
+                                                            "counts for sourcing.")
 
 
 class QuoteIn(BaseModel):
