@@ -665,7 +665,8 @@ def _discovery_adjust(opp: dict, profile: dict, track_id: str, code: str | None,
                 reasons.append(f"no OEM-resale penalty: {code} set-aside ('{m.group(0)}')")
             elif partner:
                 reasons.append(f"no OEM-resale penalty: {partner} is a partner/distributor on file ('{m.group(0)}')")
-            elif lc_cfg and (brands if brands is not None else linecard_brands(opp, profile))[0]:
+            elif (lc_cfg and track_id in (lc_cfg.get("tracks") or [])
+                  and (brands if brands is not None else linecard_brands(opp, profile))[0]):
                 on_card = (brands if brands is not None else linecard_brands(opp, profile))[0]
                 p = float(lc_cfg["oem_points"])
                 down += p
