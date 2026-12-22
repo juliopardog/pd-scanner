@@ -352,9 +352,9 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, 
                     for row in rows:
                         if row["notice_id"] in screened_out and row["notice_id"] not in reviewed:
                             # Dec 22: the active Gemini pre-screen said skip (marked leads bypass it)
+                            # Nothing is recorded: if Julio or a bot marks it later, or an
+                            # amendment changes the verdict, it is still pending and goes out.
                             prescreen_skips += 1
-                            if not dry_run:
-                                _record(conn, row, pid, "webhook", "skipped", screened_out[row["notice_id"]])
                             continue
                         if row["notice_id"] in reviewed:
                             # Dec 22: a rescore that lifts an already reviewed lead over the

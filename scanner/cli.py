@@ -401,6 +401,8 @@ def main(argv: list[str] | None = None) -> None:
         for m in r["missed"]:
             print(f"  MISSED {m['notice_id']}  score {m['score']}  ({m['kept']})  {m['title']}")
             print(f"         Gemini: {m['reason']}")
+        for u in r.get("unscreened", []):
+            print(f"  NOT SCREENED {u['notice_id']}  ({u['kept']})  {u['title']}  (the call failed; run it again)")
         print(f"Not kept: {r['not_kept']}. The screen would have skipped {r['would_skip']} "
               f"({r['would_skip_pct']}%), the BidSculper reviews it saves.")
         if r["passed"]:

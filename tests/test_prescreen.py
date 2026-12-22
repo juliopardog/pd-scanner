@@ -7,7 +7,9 @@ from sqlalchemy import insert, select, update
 
 from scanner import backlog, notify, prescreen
 from scanner.config import load_profiles, settings
-from scanner.db import annotations, engine, feedback, metadata, notifications, prescreen_results, scores
+from scanner.db import (
+    annotations, document_checks, engine, feedback, metadata, notifications, opportunities, prescreen_results, scores,
+)
 from test_awards import notice, seed
 
 PID = "pardo-digital"
@@ -55,10 +57,15 @@ class FakeGemini:
 SCORES: dict = {}     # each seed() rescores every notice, so test scores are set again after it
 
 
-def lead(nid, title, score=60, bucket="interested", label=None):
+def lead(nid, title, score=60, bucket="interested", label=None, docs=True):
     seed(notice(nid, title=title, solicitation_number=f"SOL-{nid}"))
     SCORES[nid] = (score, bucket)
     with engine.begin() as conn:
+        if docs:      # scanner.documents has read this version's attachments
+            ver = conn.execute(select(opportunities.c.version).where(opportunities.c.notice_id == nid)).scalar()
+            conn.execute(document_checks.delete().where(document_checks.c.notice_id == nid))
+            conn.execute(insert(document_checks).values(notice_id=nid, notice_version=ver or 1, status="ok",
+                                                        files=1, chars=1000))
         for n, (sc, bk) in SCORES.items():
             conn.execute(update(scores).where(scores.c.notice_id == n).values(score=sc, bucket=bk))
         if label:
@@ -117,10 +124,14 @@ def test_active_gate_holds_back_skips_but_never_marked_leads(monkeypatch):
     stats = notify.run(p)
     assert sorted(b["notice_id"] for b in sent) == ["f1", "m1"]
     assert stats[PID]["webhook"]["skipped_prescreen"] == 1
-    with engine.connect() as conn:
-        assert conn.execute(select(notifications.c.detail).where(
-            notifications.c.notice_id == "j1")).scalar().startswith("pre-screen skip")
+    with engine.connect() as conn:        # nothing recorded, so a later mark still sends it
+        assert conn.execute(select(notifications.c.id).where(notifications.c.notice_id == "j1")).first() is None
     assert [r["notice_id"] for r in backlog.unscoped(PID, datetime.now(timezone.utc), p[PID])] == ["f1", "m1"]
+    with engine.begin() as conn:
+        conn.execute(insert(feedback).values(notice_id="j1", profile_id=PID, label="research", author="julio"))
+    sent.clear()
+    notify.run(p)
+    assert [b["notice_id"] for b in sent] == ["j1"]
 
 
 def test_a_failed_call_holds_nothing_back():
@@ -145,3 +156,32 @@ def test_backtest_reports_a_kept_lead_it_would_skip():
     assert r["kept"] == 1 and not r["passed"]
     assert [m["notice_id"] for m in r["missed"]] == ["keep"]
     assert r["not_kept"] == 2 and r["would_skip"] == 1 and r["would_skip_pct"] == 50
+
+
+def test_waits_for_the_attachments_and_rescreens_when_more_are_read():
+    lead("w1", "Janitorial services Building 4", docs=False)
+    fake = FakeGemini()
+    assert prescreen.run(profiles("shadow"), client=fake)["candidates"] == 0     # files not read yet
+    with engine.begin() as conn:
+        conn.execute(insert(document_checks).values(notice_id="w1", notice_version=1, status="ok", files=1, chars=500))
+    assert prescreen.run(profiles("shadow"), client=fake)["skip"] == 1
+    with engine.begin() as conn:      # a later pass read more of the files: the old verdict is out of date
+        conn.execute(update(document_checks).where(document_checks.c.notice_id == "w1").values(chars=9000))
+    assert prescreen.run(profiles("shadow"), client=fake)["candidates"] == 1
+
+
+def test_a_lead_that_keeps_failing_waits_and_does_not_block_the_rest():
+    lead("bad", "Flooring replacement Building 10")
+    with engine.begin() as conn:
+        for _ in range(prescreen.FAIL_LIMIT):
+            conn.execute(insert(prescreen_results).values(notice_id="bad", notice_version=1, error="HTTP 400"))
+    lead("ok1", "Janitorial services Building 4")
+    stats = prescreen.run(profiles("shadow"), client=FakeGemini())
+    assert stats["candidates"] == 1 and stats["skip"] == 1
+
+
+def test_backtest_does_not_pass_when_the_calls_failed():
+    lead("keep", "Flooring replacement Building 10", label="research")
+    r = prescreen.backtest(profiles("shadow"), client=FakeGemini(fail=True), echo=None)
+    assert not r["missed"] and not r["passed"]
+    assert [u["notice_id"] for u in r["unscreened"]] == ["keep"]

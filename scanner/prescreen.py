@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Iterable, Optional
 
 import httpx
@@ -33,8 +33,11 @@ from sqlalchemy import insert, or_, select
 
 from .config import settings
 from .db import (
-    annotations, as_utc, engine, feedback, opportunities, prescreen_results, scores, status_proposals, utcnow,
+    annotations, as_utc, document_checks, engine, feedback, opportunities, prescreen_results, scores,
+    status_proposals, utcnow,
 )
+from .jev import doc_chars_for, lead_doc_chars
+from .leads import LEAD_SOURCES
 
 API_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -45,6 +48,8 @@ DOC_CHARS_PER_FILE = 25_000
 DESCRIPTION_CHARS = 8_000
 MAX_PER_CYCLE = 100
 KEPT_LABELS = ("bid", "research", "interested")
+FAIL_LIMIT = 3                    # failed calls on one version in FAIL_WINDOW before it waits
+FAIL_WINDOW = timedelta(days=1)
 
 PROMPT = """You screen U.S. federal and Georgia state and local contract notices for Pardo Digital LLC, \
 a service-disabled veteran-owned small business (SDVOSB) in Atlanta, Georgia. A more expensive analyst \
@@ -148,7 +153,8 @@ def screen(notice_id: str, client: httpx.Client) -> dict:
             raise KeyError(notice_id)
         opp = dict(o._mapping)
         state = state_for(conn, opp)
-    row = {"notice_id": notice_id, "notice_version": opp.get("version") or 1, "model": model(),
+        chars = doc_chars_for(conn, notice_id)
+    row = {"notice_id": notice_id, "notice_version": opp.get("version") or 1, "doc_chars": chars, "model": model(),
            "verdict": None, "reason": None, "blockers": None, "input_tokens": None, "output_tokens": None,
            "cost_usd": None, "error": None, "created_at": utcnow()}
     try:
@@ -170,13 +176,52 @@ def verdicts(conn, notice_ids: Iterable[str]) -> dict[str, dict]:
         return {}
     versions = dict(conn.execute(select(opportunities.c.notice_id, opportunities.c.version)
                                  .where(opportunities.c.notice_id.in_(ids))).all())
+    chars = _doc_chars(conn, ids)
     out: dict[str, dict] = {}
     for r in conn.execute(select(prescreen_results)
                           .where(prescreen_results.c.notice_id.in_(ids), prescreen_results.c.verdict.isnot(None))
                           .order_by(prescreen_results.c.id)).all():
-        if (r.notice_version or 1) == (versions.get(r.notice_id) or 1):
-            out[r.notice_id] = dict(r._mapping)
+        if (r.notice_version or 1) != (versions.get(r.notice_id) or 1):
+            continue
+        if (r.doc_chars or 0) < chars.get(r.notice_id, 0):
+            continue          # more of the attachments were read since: the verdict is out of date
+        out[r.notice_id] = dict(r._mapping)
     return out
+
+
+def _doc_chars(conn, ids: list[str]) -> dict[str, int]:
+    """Attachment text read now, per notice (SAM.gov files, else a lead's own files)."""
+    out = lead_doc_chars(conn, ids)
+    out.update({nid: int(c or 0) for nid, c in conn.execute(
+        select(document_checks.c.notice_id, document_checks.c.chars).where(document_checks.c.notice_id.in_(ids)))})
+    return out
+
+
+def _docs_ready(conn, ids: list[str]) -> set[str]:
+    """Leads whose current version's attachments have been read (or that have no
+    SAM.gov document check to wait for: GPR / hand-added leads), as the Haiku
+    summaries wait. Screening before then would judge a lead without its files."""
+    rows = conn.execute(select(opportunities.c.notice_id, opportunities.c.version, opportunities.c.source)
+                        .where(opportunities.c.notice_id.in_(ids))).all()
+    checked = dict(conn.execute(select(document_checks.c.notice_id, document_checks.c.notice_version)
+                                .where(document_checks.c.notice_id.in_(ids))).all())
+    return {r.notice_id for r in rows
+            if (r.source or "") in LEAD_SOURCES or checked.get(r.notice_id) == r.version}
+
+
+def _failing(conn, ids: list[str]) -> set[str]:
+    """Leads whose screen failed FAIL_LIMIT times on their current version in the
+    last day: left for later so they don't block the leads behind them."""
+    since = datetime.now(timezone.utc) - FAIL_WINDOW
+    versions = dict(conn.execute(select(opportunities.c.notice_id, opportunities.c.version)
+                                 .where(opportunities.c.notice_id.in_(ids))).all())
+    fails: dict[str, int] = {}
+    for nid, ver in conn.execute(select(prescreen_results.c.notice_id, prescreen_results.c.notice_version)
+                                 .where(prescreen_results.c.notice_id.in_(ids), prescreen_results.c.error.isnot(None),
+                                        prescreen_results.c.created_at >= since)).all():
+        if (ver or 1) == (versions.get(nid) or 1):
+            fails[nid] = fails.get(nid, 0) + 1
+    return {n for n, c in fails.items() if c >= FAIL_LIMIT}
 
 
 def held_back(conn, profile: Optional[dict], notice_ids: Iterable[str], marked_ids: Iterable[str]) -> dict[str, str]:
@@ -207,10 +252,14 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
         marks = set()
         for pid in profiles:
             marks |= set(marked(conn, pid, now))
-        done = verdicts(conn, [r.notice_id for r in rows])
+        ids = list({r.notice_id for r in rows})
+        done = verdicts(conn, ids)
+        ready = _docs_ready(conn, ids)
+        failing = _failing(conn, ids)
     seen, out = set(), []
     for r in sorted(rows, key=lambda r: as_utc(r.response_deadline) or far):
-        if r.notice_id in seen or r.notice_id in marks or r.notice_id in done:
+        if (r.notice_id in seen or r.notice_id in marks or r.notice_id in done
+                or r.notice_id not in ready or r.notice_id in failing):
             continue
         seen.add(r.notice_id)
         out.append(r.notice_id)
@@ -229,14 +278,17 @@ def run(profiles: dict, client: Optional[httpx.Client] = None) -> dict:
     own = client is None
     client = client or httpx.Client(timeout=120)
     try:
+        in_a_row = 0
         for nid in todo[:MAX_PER_CYCLE]:
             row = screen(nid, client)
             if row["error"]:
                 stats["errors"] += 1
-                if stats["errors"] >= 3 and not (stats["review"] or stats["skip"]):
-                    stats["stopped"] = "3 errors in a row"
+                in_a_row += 1
+                if in_a_row >= 3:      # Gemini down or the key refused: try again next cycle
+                    stats["stopped"] = f"3 errors in a row ({row['error'][:120]})"
                     break
             else:
+                in_a_row = 0
                 stats[row["verdict"]] += 1
                 stats["cost_usd"] += row["cost_usd"] or 0
     finally:
@@ -306,11 +358,15 @@ def backtest(profiles: dict, limit: int = 300, client: Optional[httpx.Client] = 
                                .where(scores.c.notice_id.in_(pool), scores.c.profile_id == pid)).all())
     misses = [{"notice_id": n, "title": titles.get(n), "score": sc.get(n), "kept": keep[n],
                "reason": got[n]["reason"]} for n in pool if n in keep and got.get(n, {}).get("verdict") == "skip"]
+    # A kept lead the screen never answered for is not a pass: the check has to see every one.
+    unscreened = [{"notice_id": n, "title": titles.get(n), "kept": keep[n]} for n in pool
+                  if n in keep and n not in got]
     not_kept = [n for n in pool if n not in keep and n in got]
     skipped = [n for n in not_kept if got[n]["verdict"] == "skip"]
     result = {
         "screened": len(got), "errors": errors, "kept": sum(1 for n in pool if n in keep),
-        "missed": misses, "passed": not misses,
+        "missed": misses, "unscreened": unscreened,
+        "passed": bool(got) and not misses and not unscreened,
         "not_kept": len(not_kept), "would_skip": len(skipped),
         "would_skip_pct": round(100 * len(skipped) / len(not_kept)) if not_kept else 0,
         "cost_usd": round(cost, 4), "seconds": round(time.monotonic() - started),

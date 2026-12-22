@@ -377,6 +377,7 @@ prescreen_results = Table(
     Column("notice_id", String(64), index=True),
     Column("notice_version", Integer),
     Column("model", String(48)),
+    Column("doc_chars", Integer),        # attachment text read when screened; more read later means rescreen
     Column("verdict", String(8)),        # review | skip ; null when the call failed
     Column("reason", Text),
     Column("blockers", JSON, nullable=True),
