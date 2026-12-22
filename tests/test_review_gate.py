@@ -65,8 +65,10 @@ def test_marked_leads_under_the_bar_are_sent_and_say_why(hook):
 
 def test_even_a_not_useful_bucket_is_sent_when_marked(hook):
     lead("nu", 12, bucket="not_useful", label="bid")
+    lead("nu72", 72, bucket="not_useful", label="research")    # high score, sent only for its mark
     notify.run(load_profiles())
-    assert sent_ids(hook) == ["nu"]
+    assert sorted(sent_ids(hook)) == ["nu", "nu72"]
+    assert {b["notice_id"]: b["marked"] for b in hook}["nu72"] == "research"
 
 
 def test_an_ordinary_match_carries_marked_null(hook):
