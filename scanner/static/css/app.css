@@ -554,6 +554,17 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
 .needs-status.s-cancelled { color: oklch(80% .14 25); }
 .needs-actions { display: flex; gap: 10px; }
 .needs-actions .btn { flex: 1; min-height: 44px; justify-content: center; }
+/* Needs Julio rundown: what is waiting, grouped, with group actions (Dec 22). */
+.rundown { max-width: 760px; display: grid; gap: 14px; }
+.rundown-kinds { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+.rundown-stat { font-size: 14px; color: var(--foreground); }
+.rundown-accept { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+.rundown-accept .btn { min-height: 44px; }
+.rundown-groups { display: grid; gap: 8px; }
+.rundown-reasons { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.rundown-reasons .chip { border-radius: var(--radius); text-align: left; white-space: normal; line-height: 1.35; }
+.rundown-confirm { border-top: 1px solid var(--border); padding-top: 12px; display: grid; gap: 8px; }
+.rundown-filter { max-width: 760px; display: grid; gap: 10px; position: sticky; top: calc(var(--topbar-h) + 8px); z-index: 5; }
 
 /* Outreach & Quotes (lead page): summary line, contact table, email trail. */
 .oc-line { border: 1px solid var(--border); border-left: 3px solid var(--primary); border-radius: var(--radius);

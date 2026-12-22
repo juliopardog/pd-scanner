@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Callable, Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from . import audit
 from . import bidrecord as rec
 from . import subscriptions as subs
 
@@ -46,6 +47,12 @@ class ProposalIn(BaseModel):
 
 class DecisionIn(BaseModel):
     decision: Literal["accept", "reject"]
+    note: Optional[str] = Field(default=None, max_length=1000)
+
+
+class DecideManyIn(BaseModel):
+    decision: Literal["accept", "reject"]
+    ids: list[int] = Field(min_length=1, max_length=500)
     note: Optional[str] = Field(default=None, max_length=1000)
 
 
@@ -184,6 +191,29 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
         tasks.add_task(_deliver)
         return row
 
+    @r.post("/status-proposals/decide-many")
+    def decide_many(body: DecideManyIn, request: Request, tasks: BackgroundTasks, who=Depends(owner)) -> dict:
+        """Julio only: accept or reject a group of proposals (the Needs Julio rundown).
+        Each is decided exactly as a single PATCH would be, and each gets its own audit
+        row as `PATCH /status-proposals/{proposal_id}`; ones that can't be decided any
+        more come back under `skipped` with the reason."""
+        try:
+            out = rec.decide_many(body.ids, who.name, body.decision == "accept", body.note)
+        except Exception as e:
+            fail(e)
+        rows = out.pop("rows")
+        sent = {"decision": body.decision, "note": body.note, "via": "POST /status-proposals/decide-many"}
+        for d in out["decided"]:
+            audit.write_item(request, event="PATCH /status-proposals/{proposal_id}",
+                             path=f"/status-proposals/{d['id']}", notice_id=d["notice_id"], status=200,
+                             sent=sent, response=rows[d["id"]])
+        for k in out["skipped"]:
+            audit.write_item(request, event="PATCH /status-proposals/{proposal_id}",
+                             path=f"/status-proposals/{k['id']}", notice_id=k["notice_id"], status=k["code"],
+                             sent=sent, response={"detail": k["reason"]}, error=k["reason"])
+        tasks.add_task(_deliver)
+        return out
+
     @r.post("/opportunities/{notice_id}/status", status_code=201)
     def set_status(notice_id: str, body: StatusIn, tasks: BackgroundTasks, who=Depends(auth)) -> dict:
         """Set the bid's real status: Julio or any bot (julio_said is optional)."""
@@ -201,9 +231,11 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
         return out
 
     @r.get("/needs-julio")
-    def needs_julio(who=Depends(auth)) -> dict:
-        """Everything waiting on Julio: pending status proposals and open questions."""
-        return rec.needs_julio()
+    def needs_julio(rundown: bool = False, who=Depends(auth)) -> dict:
+        """Everything waiting on Julio: pending status proposals and open questions.
+        `rundown=true` adds counts grouped by kind, status, bot and reason, and puts
+        the bids that need a real decision first (the dashboard uses this)."""
+        return rec.needs_julio(rundown=rundown)
 
     @r.post("/subscriptions", status_code=201)
     def subscribe(body: SubscriptionIn, who=Depends(auth)) -> dict:

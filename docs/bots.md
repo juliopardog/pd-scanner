@@ -655,7 +655,7 @@ is the item's `action_type`; `notice_id` is null for standalone items.
 
 - `GET /research` is the research library (section 2b). Check it before you research.
 - `GET /command-center` is one read-only call with Needs Julio, open bids (soonest first) and recent award research.
-- `GET /needs-julio` lists everything waiting on Julio (pending proposals and open questions), soonest deadline first.
+- `GET /needs-julio` lists everything waiting on Julio (pending proposals and open questions), soonest deadline first. `?rundown=true` (the dashboard's view) adds counts grouped by kind, status, bot and reason and puts questions and bid proposals first. Julio can accept or reject a whole group with `POST /status-proposals/decide-many` (owner only): each proposal is decided, evented (`status.decided`) and audited exactly as a single `PATCH /status-proposals/{id}`.
 - `GET /opportunities?...` is the search (see `/docs` locally).
 - `GET /opportunities/{id}/documents` returns the attachment text. It is large: read it only when the brief is not enough.
 - `GET /opportunities/{id}/awards` returns the USAspending award history and `comps` (pricing comps, top 5). Every `GET /opportunities` item also carries `comps` (top 3).

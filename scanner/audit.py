@@ -85,6 +85,27 @@ def set_who(request, name: str, kind: str) -> None:
         pass
 
 
+def write_item(request, *, event: str, path: str, notice_id: Optional[str], status: int,
+               sent: Any, response: Any, error: Optional[str] = None) -> None:
+    """One audit row for one item of a group request (Accept all on Needs Julio), so
+    each item is logged as if it had been its own request: same who, where and when.
+    The group request itself still gets its own row from the middleware."""
+    try:
+        state = getattr(request, "state", None)
+        who = getattr(state, "audit_who", None) or ("anonymous", "anonymous")
+        scope = request.scope
+        write(dict(
+            at=utcnow(), actor=str(who[0])[:64], actor_kind=str(who[1])[:16], event=event[:255],
+            method=event.split(" ", 1)[0][:10], path=path[:1024],
+            notice_id=str(notice_id)[:64] if notice_id else None, status=status,
+            error=error[:2000] if error else None, source_ip=_client_ip(scope),
+            user_agent=_header(scope, b"user-agent")[:255] or None,
+            request=redact(sent), response=redact(response), before=None,
+        ))
+    except Exception:       # never let auditing break a request
+        log.exception("audit item write failed for %s", path)
+
+
 def _client_ip(scope) -> Optional[str]:
     for k, v in scope.get("headers") or []:
         if k == b"x-forwarded-for" and v.strip():

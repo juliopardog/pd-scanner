@@ -436,6 +436,14 @@ def pending_count() -> int:
             action_items.c.status == "pending", action_items.c.archived_at.is_(None))).scalar() or 0
 
 
+def pending_summary() -> dict:
+    """{"count": n, "next_due": ISO or None}: staged items waiting on Julio's decision."""
+    with engine.connect() as conn:
+        n, soonest = conn.execute(select(func.count(), func.min(action_items.c.deadline_at)).where(
+            action_items.c.status.in_(OPEN), action_items.c.archived_at.is_(None))).one()
+    return {"count": n or 0, "next_due": as_utc(soonest).isoformat() if soonest else None}
+
+
 def pending_for(notice_ids: Iterable[str]) -> dict[str, dict]:
     """{notice_id: {"count": n, "items": [short items, soonest deadline first]}} for
     items waiting on Julio's decision (pending, not archived). Leads with none are absent."""
