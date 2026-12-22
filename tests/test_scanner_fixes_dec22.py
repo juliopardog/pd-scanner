@@ -175,9 +175,15 @@ def test_spreadsheet_types_are_no_longer_refused_and_old_skips_are_retried():
     assert ".xlsx" in attachments._SUPPORTED_EXT and ".csv" in attachments._SUPPORTED_EXT
     assert not any(t in attachments._UNSUPPORTED_TYPES for t in (
         "application/vnd.ms-excel", "text/csv", "application/vnd.openxmlformats-officedocument.spreadsheetml"))
-    assert attachments._newly_supported({"filename": "BOM.XLSX", "content_type": None})
-    assert attachments._newly_supported({"filename": "x", "content_type": "application/vnd.ms-excel"})
-    assert not attachments._newly_supported({"filename": "photo.jpg", "content_type": "image/jpeg"})
+    before = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    assert attachments._newly_supported({"filename": "BOM.XLSX", "content_type": None, "fetched_at": before})
+    assert attachments._newly_supported({"filename": "x", "content_type": "application/vnd.ms-excel",
+                                         "fetched_at": before})
+    assert not attachments._newly_supported({"filename": "photo.jpg", "content_type": "image/jpeg",
+                                             "fetched_at": before})
+    # skipped again since Dec 22 (a login page named .xlsx): not downloaded every run
+    assert not attachments._newly_supported({"filename": "BOM.xlsx", "content_type": "text/html",
+                                             "fetched_at": attachments.SPREADSHEETS_SINCE})
 
 
 # ----------------------------------------------------------- line card ---
@@ -206,6 +212,42 @@ def test_summary_line_items_feed_the_line_card(monkeypatch):
         assert linecard.summary_items(c, "f1", 2) == ""             # an older version's summary
     row = linecard.compute("f1", linecard.config(next(iter(load_profiles().values()))))
     assert any(v["display"] == "Dell" and "line_items" in v["sources"] for v in row["matched_vendors"])
+
+
+def test_titles_and_line_items_keep_their_brand():
+    m = linecard.matcher()
+    tags = linecard.tag_text({"title": "Microsoft Teams Rooms kits", "line_items": "Adobe Acrobat Pro DC"}, m)
+    assert {v["display"] for v in tags["vendors"]} == {"Microsoft", "Adobe"}
+
+
+def test_line_card_reads_lead_files():
+    _scored_lead()
+    _lead_file("gpr-1", "Dell Latitude 5450 laptops qty 20", name="BOM.xlsx")
+    row = linecard.compute("gpr-1", linecard.config(load_profiles()["pardo-digital"]))
+    assert any(v["display"] == "Dell" and "documents" in v["sources"] for v in row["matched_vendors"])
+
+
+def test_a_sam_notice_with_an_empty_document_check_keeps_its_count():
+    from scanner.db import document_checks
+    ingest.upsert([notice("s0")], {"SDVOSBC", "SBA"})
+    with engine.begin() as c:
+        c.execute(insert(document_checks).values(notice_id="s0", notice_version=1, chars=0, checked_at=NOW))
+    _lead_file("s0", "scanned text from a picture-only PDF")
+    with engine.connect() as c:
+        assert jev.doc_chars_for(c, "s0") == 0     # same as the check: not re-asked every cycle
+
+
+def test_finalist_still_reads_a_summary_whose_rewrite_failed(monkeypatch):
+    seed_and_read(monkeypatch, notice("f1"))
+    s = GOOD.model_dump()
+    s["blockers"]["clearance_required"] = True
+    s["blockers"]["clearance_quote"] = "Personnel must hold a SECRET clearance"
+    with engine.begin() as c:
+        c.execute(insert(notice_summaries).values(notice_id="f1", notice_version=1, summary=s,
+                                                  error="RuntimeError: overloaded", fail_count=1))
+    scoring.score_all(load_profiles(), rescore=True)
+    with engine.connect() as c:
+        assert c.execute(select(scores.c.rejected_by).where(scores.c.notice_id == "f1")).scalar() == "finalist"
 
 
 def test_profile_reads_attachment_text():

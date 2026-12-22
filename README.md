@@ -244,8 +244,9 @@ call. **Check SAM.gov now** still checks a GONE notice; if SAM answers, it is ba
 **SAM API key and scan health.** The daily CSV is the backbone; the keyed search only adds
 same-day postings. A personal key gets 10 calls a day, or 1,000 once its account has a role on
 your SAM.gov entity (resets 00:00 UTC). Set `SAM_API_KEY_DAILY_CAP=1000` after adding the role and
-leave `SAM_API_DAILY_CALLS` blank: the scanner then uses a fifth of the cap (200) and searches
-every scan instead of twice a day. The scanner counts
+leave `SAM_API_DAILY_CALLS` blank (delete an old `SAM_API_DAILY_CALLS=4` line copied from
+`.env.example`, which would keep it at 4): the scanner then uses a fifth of the cap (200) and
+searches every scan instead of twice a day. The scanner counts
 every keyed call locally, makes at most `SAM_API_MAX_PER_RUN` (2) broad searches per scan
 (`ptype=o,k,p,r`, posted today, no NAICS filter: filtering is local) and never more than
 `SAM_API_DAILY_CALLS` (blank: 4 on a 10-call key, leaving the rest for the bots) or

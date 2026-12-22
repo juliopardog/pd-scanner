@@ -237,9 +237,9 @@ def lead_doc_chars(conn, notice_ids: Optional[list[str]] = None) -> dict[str, in
 
 def doc_chars_for(conn, notice_id: str) -> int:
     """Attachment text read for one notice: SAM.gov files, else a lead's own files."""
-    n = conn.execute(select(document_checks.c.chars).where(document_checks.c.notice_id == notice_id)).scalar()
-    if n:
-        return int(n)
+    row = conn.execute(select(document_checks.c.chars).where(document_checks.c.notice_id == notice_id)).first()
+    if row is not None:          # a SAM notice scanner.documents checked, even one with 0 chars
+        return int(row.chars or 0)
     return lead_doc_chars(conn, [notice_id]).get(notice_id, 0)
 
 
