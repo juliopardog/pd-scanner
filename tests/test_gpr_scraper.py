@@ -268,7 +268,9 @@ def test_a_later_sync_does_not_remove_a_lead_that_dropped_off_the_list(fresh):
     assert sols == {"PE-100-LAPTOPS", "PE-200-CARPET"}
 
 
-def test_full_rescore_keeps_gpr_leads_intact(fresh):
+def test_full_rescore_refreshes_gpr_leads_and_keeps_them(fresh):
+    """Dec 22: a rescore now refreshes a GPR lead's score (it used to be scored
+    once, ever), and still keeps the lead, its text and its label."""
     gpr_scraper.sync(trigger="cli", events=[laptop()], now=NOW)
     row = _gpr_rows()[0]
     with engine.begin() as conn:
@@ -284,7 +286,7 @@ def test_full_rescore_keeps_gpr_leads_intact(fresh):
         score = conn.execute(select(scores).where(scores.c.notice_id == row["notice_id"])).one()
         label = conn.execute(select(feedback.c.label).where(
             feedback.c.notice_id == row["notice_id"])).scalar()
-    assert score.score == 12.3 and score.bucket == "maybe"
+    assert score.score != 12.3 and score.bucket != "not_useful"
     assert label == "bid"
 
 

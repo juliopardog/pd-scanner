@@ -291,6 +291,11 @@ EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportun
                opportunities.c.sam_cancel_reason, opportunities.c.amended_at]
 
 
+# Labels that close a lead for the board (hide_decided). Bid, research and
+# interested stay: those are still being worked.
+DECIDED_LABELS = ("no_bid", "not_interested", "lost", "cancelled")
+
+
 def _latest_label(pid: str, authors: Optional[set[str]] = None):
     """(subquery of latest feedback id per notice, aliased feedback table).
 
@@ -885,6 +890,10 @@ def list_opportunities(
     keep_pinned: bool = Query(
         default=False, description="true: also list leads whose status is bid or research whatever their "
                                    "bucket or SAM date (tracked by hand). The dashboard's lists send it"),
+    hide_decided: bool = Query(
+        default=False, description="true: leave out leads anyone already decided against (no-bid, not "
+                                   "interested, lost, cancelled), a bot's no-bid once its hold is over "
+                                   "included. Off by default (bots see everything); the dashboard sends it"),
 ) -> dict:
     pid = _profile_id(profile)
     keep = keep_pinned is True
@@ -960,6 +969,15 @@ def list_opportunities(
         conds.append(or_(fbl.c.label.is_(None), fbl.c.label.notin_(exclude_labels)))
     if unanswered:
         conds.append(fbl.c.label.is_(None))
+    if hide_decided:
+        # Dec 22: the board was full of leads a bot (or Julio) had already passed
+        # on. "mine" lists ignore a bot's label, so check every label that counts.
+        from .botmoves import counts
+        last = (select(feedback.c.notice_id, func.max(feedback.c.id).label("fid"))
+                .where(feedback.c.profile_id == pid, counts()).group_by(feedback.c.notice_id).subquery("last_any"))
+        decided = (select(feedback.c.notice_id).join(last, last.c.fid == feedback.c.id)
+                   .where(feedback.c.label.in_(DECIDED_LABELS)))
+        conds.append(scores.c.notice_id.notin_(decided))
     if sam_cancelled is not None:
         conds.append(opportunities.c.sam_cancelled_at.isnot(None) if sam_cancelled
                      else opportunities.c.sam_cancelled_at.is_(None))
@@ -2009,9 +2027,19 @@ def stats(profile: Optional[str] = None, who: str = Depends(caller)) -> dict:
 
 @app.get("/tuning/{profile_id}")
 def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
-    """Where the rules and human/bot judgement disagree. The raw material for proposals."""
-    _profile_id(profile_id)
+    """Where the rules and human/bot judgement disagree. The raw material for proposals.
+
+    Dec 22: each labelled lead is compared with a rules-only score (the same
+    rules and Jev answers, without the label). The stored bucket is not enough:
+    a Bid or Interested label itself keeps a lead at maybe, so after the next
+    rescore the leads the rules missed stopped showing as misses. Research is
+    its own group: it is neither a yes nor a no."""
+    pid = _profile_id(profile_id)
+    profile = load_profiles()[pid]
     from .botmoves import counts
+    from .db import value_estimates
+    from .documents import document_text
+    from .scoring import score_notice
     latest = (select(feedback.c.notice_id, func.max(feedback.c.id).label("fid"))
               .where(feedback.c.profile_id == profile_id, counts()).group_by(feedback.c.notice_id).subquery())
     q = (select(feedback.c.notice_id, feedback.c.label, feedback.c.note, feedback.c.author,
@@ -2020,20 +2048,46 @@ def tuning(profile_id: str, who: str = Depends(caller)) -> dict:
          .join(latest, latest.c.fid == feedback.c.id)
          .join(scores, and_(scores.c.notice_id == feedback.c.notice_id, scores.c.profile_id == profile_id))
          .join(opportunities, opportunities.c.notice_id == feedback.c.notice_id))
-    misses, false_positives = [], []
+    misses, false_positives, research = [], [], []
     with engine.connect() as conn:
-        for r in conn.execute(q):
-            d = _row(r)
+        rows = [_row(r) for r in conn.execute(q)]
+        opps = {r.notice_id: dict(r._mapping) for r in conn.execute(
+            select(opportunities).where(opportunities.c.notice_id.in_([d["notice_id"] for d in rows])))} \
+            if rows else {}
+        ests = {r.notice_id: dict(r._mapping) for r in conn.execute(
+            select(value_estimates.c.notice_id, value_estimates.c.rung, value_estimates.c.est_value_low,
+                   value_estimates.c.est_value_high).where(value_estimates.c.notice_id.in_(list(opps))))} \
+            if opps else {}
+        jevs = {r.notice_id: {"fit": r.fit, "it_remote": r.it_remote, "line": r.line, "cots_it": r.cots_it}
+                for r in conn.execute(select(jev_assessments).where(
+                    jev_assessments.c.notice_id.in_(list(opps)), jev_assessments.c.error.is_(None)))} \
+            if opps else {}
+        for d in rows:
             if d["label"] == "cancelled":   # the agency cancelled it: says nothing about the scorer
                 continue
+            opp = opps.get(d["notice_id"])
+            rules = None
+            if opp is not None:
+                opp["est"] = ests.get(d["notice_id"])
+                try:
+                    rules = score_notice(opp, profile, doc_text=document_text(conn, d["notice_id"]),
+                                         jev=jevs.get(d["notice_id"]), label=None)
+                except Exception:   # one odd row never breaks the report
+                    rules = None
+            d["rules_bucket"] = rules["bucket"] if rules else d["bucket"]
+            d["rules_score"] = rules["score"] if rules else d["score"]
+            d["rules_rejected_by"] = rules["rejected_by"] if rules else d["rejected_by"]
+            if d["label"] == "research":
+                research.append(d)
+                continue
             positive = d["label"] in ("interested", "bid", "won", "lost")
-            if positive and d["bucket"] == "not_useful":
+            if positive and d["rules_bucket"] == "not_useful":
                 misses.append(d)
-            elif not positive and d["bucket"] == "interested":
+            elif not positive and d["rules_bucket"] == "interested":
                 false_positives.append(d)
     from . import decisions
     return {"profile": profile_id, "missed_good_opportunities": misses, "false_positives": false_positives,
-            "decisions": decisions.summary(profile_id)}
+            "research": research, "decisions": decisions.summary(profile_id)}
 
 
 class SubmittedIn(BaseModel):

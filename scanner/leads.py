@@ -4,8 +4,8 @@ A Georgia Procurement Registry event, or a lead typed in by hand, becomes one
 `opportunities` row plus one score row. Feedback and rejections then work
 unchanged. Promoting again refreshes the GPR text and deadline and does not
 touch the label or the score. The daily board ingest (scanner.gpr_scraper)
-scores a new GPR lead with the normal rules once. A later full rescore skips
-these rows so it cannot drop a bid Julio already chose or delete the lead.
+scores a new GPR lead with the normal rules. A later full rescore refreshes the
+score (Dec 22) but never takes a lead that is already shown off the board.
 """
 from __future__ import annotations
 

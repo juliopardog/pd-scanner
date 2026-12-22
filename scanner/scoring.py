@@ -909,12 +909,85 @@ def _apply_non_fit(opp: dict, profile: dict, result: dict, label: str | None, ke
     result["bucket"] = "not_useful"
 
 
+# ------------------------------------------------- finalist check (Dec 22) ---
+# Claude's summary of the top matches answers blocker questions after reading
+# the files (scanner.summaries.Blockers). profile `finalist:` says which
+# blockers reject a bid, cap it at maybe, or only flag it. Labels interested /
+# bid and capture leads are never rejected by it; shadow mode only flags.
+FINALIST_TEXT = {
+    "clearance_required": "a security clearance is required",
+    "restricted_vehicle": "only holders of a contract vehicle Pardo does not hold can bid",
+    "locked_channel": "only the manufacturer's authorized partners may sell it",
+    "bonding_required": "a bond is required",
+    "taa_required": "Trade Agreements Act products only",
+    "section_889": "Section 889 applies (no covered telecom equipment)",
+}
+
+
+def _finalist_hits(blockers: dict, keys, profile: dict) -> list[str]:
+    held = [str(h).lower() for h in (_intake(profile).get("restricted_vehicles") or {}).get("held") or []]
+    partners = [str(p) for p in ((profile.get("discovery") or {}).get("oem_resale") or {}).get("partners_on_file") or []]
+    out = []
+    for key in keys or []:
+        val = blockers.get(key)
+        if not val:
+            continue
+        if key == "restricted_vehicle" and any(h in str(val).lower() for h in held):
+            continue
+        if key == "locked_channel":
+            quote = str(blockers.get("locked_channel_quote") or "")
+            if any(_kw_rx(p.lower()).search(quote.lower()) for p in partners if p.strip()):
+                continue
+        quote = blockers.get("clearance_quote") if key == "clearance_required" else (
+            blockers.get("locked_channel_quote") if key == "locked_channel" else
+            val if key == "restricted_vehicle" else None)
+        text = FINALIST_TEXT[key] + (f" ('{str(quote)[:120]}')" if quote else "")
+        out.append(text)
+    return out
+
+
+def _apply_finalist(profile: dict, result: dict, label: str | None, finalist: dict | None) -> None:
+    cfg = profile.get("finalist")
+    if not finalist or not isinstance(cfg, dict) or not cfg.get("enabled", True) or result.get("rejected_by"):
+        return
+    active = cfg.get("mode", "shadow") == "active"
+    flags, reasons = result["flags"], result["reasons"]
+
+    def tag(name: str, why: str) -> None:
+        if name not in flags:
+            flags.append(name)
+        reasons.append(f"⚑ {name}: Claude read the files: {why}")
+
+    for why in _finalist_hits(finalist, cfg.get("flag"), profile):
+        tag("FINALIST_NOTE", why)
+    demote = _finalist_hits(finalist, cfg.get("demote"), profile)
+    for why in demote:
+        tag("FINALIST_REVIEW", why)
+    reject = _finalist_hits(finalist, cfg.get("reject"), profile)
+    for why in reject:
+        tag("FINALIST_BLOCKER", why)
+    if not active:
+        return
+    if reject and result.get("pursuit") == "bid" and label not in KEEP_LABELS:
+        reasons.append(f"REJECTED (finalist): Claude read the files: {reject[0]}")
+        result["rejected_by"] = "finalist"
+        result["bucket"] = "not_useful"
+        return
+    if (reject or demote) and result.get("bucket") == "interested":
+        reasons.append("capped at maybe: the finalist check found a blocker to review")
+        result["bucket"] = "maybe"
+
+
 def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text: str = "",
-                 jev: dict | None = None, label: str | None = None, keep_visible: bool = False) -> dict:
+                 jev: dict | None = None, label: str | None = None, keep_visible: bool = False,
+                 finalist: dict | None = None) -> dict:
     """jev: the notice's latest Jev answers {fit, it_remote, line} (optional).
 
     keep_visible: the notice is already shown (interested/maybe) and this is a
     rescore; the non-fit trade screen then flags it instead of hiding it.
+
+    finalist: the blocker answers of the notice's current Claude summary
+    (scanner.summaries.Blockers), applied per the profile's `finalist:` block.
 
     Result keys: score, bucket (interested|maybe|not_useful), track, lane,
     pursuit (bid|capture: Sources Sought, Presolicitation, Special Notice, and
@@ -928,6 +1001,7 @@ def score_notice(opp: dict, profile: dict, now: datetime | None = None, doc_text
     # SPIN_REQUIRED is a flag on every result, rejected or not.
     _apply_non_fit(opp, profile, result, label, keep_visible)
     _apply_spin_required(opp, profile, result)
+    _apply_finalist(profile, result, label, finalist)
     return result
 
 
@@ -1322,15 +1396,44 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                                 jev_assessments.c.it_remote, jev_assessments.c.line, jev_assessments.c.cots_it)
                          .where(jev_assessments.c.error.is_(None)))}
 
+        from .db import lead_attachments, notice_summaries
+        finalists = {r.notice_id: (r.notice_version, (r.summary or {}).get("blockers"))
+                     for r in conn.execute(select(notice_summaries.c.notice_id, notice_summaries.c.notice_version,
+                                                  notice_summaries.c.summary)
+                                           .where(notice_summaries.c.error.is_(None)))}
+
+        def finalist_for(opp: dict) -> dict | None:
+            got = finalists.get(opp["notice_id"])
+            # only the summary of this version of the notice counts
+            return got[1] if got and got[0] == opp.get("version") and isinstance(got[1], dict) else None
+
+        lead_docs = {r.notice_id for r in conn.execute(
+            select(lead_attachments.c.notice_id).where(lead_attachments.c.status == "parsed",
+                                                       lead_attachments.c.extracted_chars > 0).distinct())}
+
         def docs_for(notice_id: str) -> str:
             # read per notice (not cached): full rescores would otherwise hold
             # every notice's attachment text in memory at once
-            return document_text(conn, notice_id) if notice_id in with_docs else ""
+            if notice_id in with_docs:
+                return document_text(conn, notice_id)
+            if notice_id in lead_docs:
+                # GPR / hand-added leads: the files scanner.attachments downloaded
+                parts, total = [], 0
+                for r in conn.execute(select(lead_attachments.c.extracted_text)
+                                      .where(lead_attachments.c.notice_id == notice_id,
+                                             lead_attachments.c.status == "parsed")
+                                      .order_by(lead_attachments.c.id)):
+                    t = (r.extracted_text or "")[:400_000 - total]
+                    parts.append(t)
+                    total += len(t)
+                    if total >= 400_000:
+                        break
+                return "\n\n".join(parts)
+            return ""
 
-        # Hand-added and GPR leads are not SAM notices. A full rescore leaves
-        # their score, label, and row alone (GPR bids are scored once, when
-        # scanner.gpr_scraper ingests them) and their solicitation number must
-        # not win a SAM duplicate.
+        # Hand-added and GPR leads are not SAM notices. Their solicitation number
+        # must not win a SAM duplicate. Since Dec 22 a rescore refreshes their
+        # score too (never dropping one already shown); see the loop below.
         from .leads import LEAD_SOURCES
         sam_opps = [o for o in opps if (o.get("source") or "") not in LEAD_SOURCES]
         # Agencies often post one solicitation as several notices (pre-sol,
@@ -1358,10 +1461,13 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
             counts = {"interested": 0, "maybe": 0, "not_useful": 0, "skipped": 0}
             inserts, history = [], []
             for opp in opps:
-                if (opp.get("source") or "") in LEAD_SOURCES:
+                lead = (opp.get("source") or "") in LEAD_SOURCES
+                prev = current.get(opp["notice_id"])
+                if lead and prev is None:
+                    # GPR / hand-added leads get their score row when they come
+                    # in; a rescore only refreshes it, never creates one
                     counts["skipped"] += 1
                     continue
-                prev = current.get(opp["notice_id"])
                 # Live matches are always re-checked (deadlines move); rejected,
                 # unchanged notices under an unchanged profile are skipped, unless
                 # you labelled one since: the label can bring it back.
@@ -1373,12 +1479,21 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                 s = score_notice(opp, profile, doc_text=docs_for(opp["notice_id"])
                                  if _doc_settings(profile) else "",
                                  jev=jev_by_id.get(opp["notice_id"]), label=label,
+                                 finalist=finalist_for(opp),
                                  # Sprint 10: like the hardware_only gate below,
                                  # the non-fit trade screen must not take a lead
                                  # off the board Julio already sees; it is flagged.
                                  keep_visible=bool(prev and prev[3] != "not_useful"))
                 # The new intake gate must not remove existing matches from the board.
                 if prev and prev[3] != "not_useful" and s["rejected_by"] == "hardware_only":
+                    counts["skipped"] += 1
+                    continue
+                # Dec 22: GPR and hand-added leads are rescored after a rule change
+                # (they were scored once and never again), but a rescore never takes
+                # one off the board: a lead already shown keeps its row when the
+                # rules would now reject it (a state bid has no federal set-aside,
+                # a bot's lead may lack SAM fields).
+                if lead and prev[3] != "not_useful" and s["bucket"] == "not_useful":
                     counts["skipped"] += 1
                     continue
                 if opp["notice_id"] in superseded and s["bucket"] != "not_useful":

@@ -696,6 +696,21 @@ discovery:
     oem_points: 5
     tracks: [resell_supply]
 
+# ---- Finalist check (Dec 22) --------------------------------------------------
+# Claude Haiku's summary (scanner/summaries.py) reads the files of the top open
+# matches (up to 30 per scan) and answers a few blocker questions. On the next
+# rescore: a blocker under `reject` drops a bid (a capture lead or one you
+# labelled interested/bid is only flagged), `demote` caps it at maybe, `flag`
+# only flags. mode: shadow = flags only. A locked channel naming a brand in
+# discovery.oem_resale.partners_on_file, or a vehicle in
+# intake.restricted_vehicles.held, is never held against a lead.
+finalist:
+  enabled: true
+  mode: active
+  reject: [clearance_required, restricted_vehicle]
+  demote: [locked_channel, bonding_required]
+  flag: [taa_required, section_889]
+
 # ---- SAM amendment / cancellation watcher (Gap 2) ----------------------------
 # Once a day, re-checks every tracked notice on SAM.gov's public (keyless)
 # detail / history / attachment endpoints: new versions, deadline, set-aside,

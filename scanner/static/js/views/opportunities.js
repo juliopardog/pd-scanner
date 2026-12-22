@@ -75,6 +75,8 @@ function apiParams(f, offset) {
     keep_pinned: true,
     // hide ones you decided against, unless asked (or you filter by that label)
     exclude_labels: f.passed || f.label ? undefined : PASSED,
+    // also leads a bot already passed on (its no-bid counts once the hold is over)
+    hide_decided: f.passed || f.label ? undefined : true,
     sam_cancelled: f.samc ? f.samc === "1" : undefined,
   };
 }

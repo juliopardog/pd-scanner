@@ -116,13 +116,15 @@ export async function render(el, { params, ctx, isCurrent }) {
   } else {
     const list = (items, why) => items.length ? html`<div class="card flush list">${items.map((t) => html`
       <a class="list-item" href="#/opp/${encodeURIComponent(t.notice_id)}"><div class="grow"><div class="t">${t.title}</div>
-      <div class="s">${labelBadge(t.label)} by ${t.author} · scored ${Math.round(t.score)} (${t.bucket.replace("_", " ")})${t.rejected_by ? ` · rejected: ${t.rejected_by.replace(/_/g, " ")}` : ""}${t.note ? ` · “${t.note}”` : ""}</div></div></a>`)}</div>` : empty("None.", why);
+      <div class="s">${labelBadge(t.label)} by ${t.author} · rules alone: ${Math.round(t.rules_score ?? t.score)} (${(t.rules_bucket || t.bucket).replace("_", " ")})${(t.rules_rejected_by ?? t.rejected_by) ? ` · rejected: ${(t.rules_rejected_by ?? t.rejected_by).replace(/_/g, " ")}` : ""}${t.note ? ` · “${t.note}”` : ""}</div></div></a>`)}</div>` : empty("None.", why);
     mount(body, html`
-      <p class="small muted" style="margin-top:0">Where your labels (or the bots') disagree with the rules. This is what rule proposals should fix.</p>
+      <p class="small muted" style="margin-top:0">Where your labels (or the bots') disagree with what the rules alone would say, before any label keeps a lead in view. This is what rule proposals should fix.</p>
       <div class="section-head"><h2>Good ones the rules missed</h2><span class="label">${tuning.missed_good_opportunities.length}</span></div>
       ${list(tuning.missed_good_opportunities, "Nothing labeled interested/bid that the rules scored as not useful.")}
       <div class="section-head section"><h2>False alarms</h2><span class="label">${tuning.false_positives.length}</span></div>
-      ${list(tuning.false_positives, "Nothing labeled not interested / no-bid that the rules scored as interested.")}`);
+      ${list(tuning.false_positives, "Nothing labeled not interested / no-bid that the rules scored as interested.")}
+      <div class="section-head section"><h2>Marked for research</h2><span class="label">${(tuning.research || []).length}</span></div>
+      ${list(tuning.research || [], "Nothing labeled research.")}`);
   }
 }
 
