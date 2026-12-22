@@ -89,14 +89,36 @@ def test_brands_through_the_api():
     assert r.json()["brands"] == ["Zebra", "Honeywell"]
 
 
+def test_carried_brands_count_when_a_lead_is_scored_on_its_own():
+    """GPR, hand-added and tuning scores use the raw profile: they read the
+    accounts themselves, so they agree with score_all."""
+    p = load_profiles()["pardo-digital"]
+    opp = notice("z2", title="Zebra ZD421 thermal label printers and barcode scanners", naics="334118",
+                 psc="7025", description="Brand name: Zebra Technologies ZD421 label printers, qty 10.")
+    _line("BlueStar", "active", "Zebra")
+    s = scoring.score_notice(dict(opp), p)
+    assert "SECOND_DISTRIBUTOR" not in s["flags"] and any("via BlueStar" in r for r in s["reasons"])
+
+
+def test_only_new_quote_requests_count_against_the_limit(monkeypatch):
+    monkeypatch.setattr(actions, "_emit", lambda *a, **k: None)
+    for i in range(3):
+        _hardware_lead(f"h{i}", deadline_days=3 + i)
+    monkeypatch.setattr(sourcing, "for_notices", lambda ids, lcs=None: {
+        i: sourcing.verdict(_lc(["Dell"])) for i in ids})
+    assert sourcing.stage_quote_requests(load_profiles(), limit=2)["staged"] == 2
+    assert sourcing.stage_quote_requests(load_profiles(), limit=2)["staged"] == 1    # the third one now
+
+
 def test_active_distributor_brand_counts_in_scoring():
     p = load_profiles()["pardo-digital"]
     opp = notice("z1", title="Zebra ZD421 thermal label printers and barcode scanners", naics="334118",
                  psc="7025", description="Brand name: Zebra Technologies ZD421 label printers, qty 10.")
-    before = scoring.score_notice(dict(opp), p)
+    p0 = scoring.with_distributor_brands({"pardo-digital": p})["pardo-digital"]    # no active brands yet
+    before = scoring.score_notice(dict(opp), p0)
     _line("BlueStar", "active", "Zebra")
     p2 = scoring.with_distributor_brands({"pardo-digital": p})["pardo-digital"]
-    assert scoring.profile_hash(p2) != scoring.profile_hash(p)
+    assert scoring.profile_hash(p2) != scoring.profile_hash(p0)
     after = scoring.score_notice(dict(opp), p2)
     assert before["track"] == "resell_supply"
     if True:

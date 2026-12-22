@@ -42,7 +42,7 @@ import socket
 import time
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
@@ -697,8 +697,16 @@ def _extract(kind: str, data: bytes, opts: Options) -> dict:
     return res
 
 
+SPREADSHEETS_SINCE = datetime(2026, 12, 22, tzinfo=timezone.utc)
+
+
 def _newly_supported(row: dict) -> bool:
-    """A file skipped before Dec 22 that is read now (Excel or CSV): try it again."""
+    """A spreadsheet or CSV skipped before Excel and CSV were read (Dec 22): try it
+    once more. A file skipped since then (a login page named .xlsx, a UTF-16 CSV)
+    stays skipped, so it isn't downloaded again on every run."""
+    at = row.get("fetched_at")
+    if at is None or as_utc(at) >= SPREADSHEETS_SINCE:
+        return False
     ct = (row.get("content_type") or "").lower()
     return _ext(row.get("filename")) in (".xlsx", ".xls", ".csv") or any(
         t in ct for t in ("spreadsheetml", "ms-excel", "text/csv"))
