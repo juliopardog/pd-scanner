@@ -453,6 +453,15 @@ def julio_status(conn, notice_id: str) -> Optional[dict]:
     return {"status": r.label, "by": r.author, "at": _iso(r.created_at), "note": _clip(r.note, 200)}
 
 
+def live_label(conn, notice_id: str) -> Optional[str]:
+    """The label that counts now, whoever set it (Julio or a bot); undone labels
+    and a bot's rejection still on hold don't count."""
+    from .botmoves import counts
+    return conn.execute(select(feedback.c.label)
+                        .where(feedback.c.notice_id == notice_id, counts())
+                        .order_by(feedback.c.id.desc()).limit(1)).scalar()
+
+
 def julio_answered():
     """Feedback that counts as Julio's answer: his own, or a bot's on his say-so,
     not undone and (for a bot's rejection) past its one-day hold (botmoves)."""
@@ -507,6 +516,8 @@ def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) ->
                               .where(notice_summaries.c.notice_id == notice_id)).first())
     parts.append(conn.execute(select(document_checks.c.checked_at, document_checks.c.notice_version)
                               .where(document_checks.c.notice_id == notice_id)).first())
+    from .jev import lead_doc_chars      # GPR / hand-added leads: their own files read later
+    parts.append(lead_doc_chars(conn, [notice_id]).get(notice_id, 0))
     lc_hash = conn.execute(select(notice_linecard_tags.c.input_hash)
                            .where(notice_linecard_tags.c.notice_id == notice_id)).scalar()
     parts.append(lc_hash)
@@ -668,12 +679,11 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
         from . import review_plan
         docs_state = review_plan.documents_state(conn, notice_id, o_version)
         job = review_plan.summary_block(conn, notice_id, o_version, docs_state["chars"])
-        status_now = body["status"]
+        # The live label from anyone (Julio, or a status-setting bot), not only Julio's.
+        label_now = live_label(conn, notice_id)
         body["job_summary"] = job
         body["documents"] = docs_state
-        body["review_plan"] = review_plan.plan(sc.score if sc else None,
-                                               status_now.get("status") if status_now else None,
-                                               docs_state, job)
+        body["review_plan"] = review_plan.plan(sc.score if sc else None, label_now, docs_state, job)
         if conn.execute(select(bid_briefs.c.notice_id).where(bid_briefs.c.notice_id == notice_id)).first():
             conn.execute(update(bid_briefs).where(bid_briefs.c.notice_id == notice_id)
                          .values(fingerprint=fp, body=body, built_at=utcnow()))

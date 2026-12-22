@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from .db import document_checks, notice_documents, notice_summaries
 
@@ -34,10 +34,12 @@ LIST_MAX = 6
 
 
 def _unknown(value) -> bool:
+    """True when the whole field is missing or says "not stated" (a field that
+    states its main fact and misses a side detail is not unknown)."""
     if value is None:
         return True
-    text = " ".join(value) if isinstance(value, list) else str(value)
-    return not text.strip() or "not stated" in text.lower()
+    text = (" ".join(value) if isinstance(value, list) else str(value)).strip().lower().rstrip(".")
+    return not text or text.startswith("not stated")
 
 
 def documents_state(conn, notice_id: str, version: Optional[int]) -> dict:
@@ -46,7 +48,8 @@ def documents_state(conn, notice_id: str, version: Optional[int]) -> dict:
     chk = conn.execute(select(document_checks).where(document_checks.c.notice_id == notice_id)).first()
     if chk is not None:
         rows = conn.execute(select(notice_documents.c.status, func.count())
-                            .where(notice_documents.c.notice_id == notice_id, notice_documents.c.kind != "link")
+                            .where(notice_documents.c.notice_id == notice_id,
+                                   or_(notice_documents.c.kind.is_(None), notice_documents.c.kind != "link"))
                             .group_by(notice_documents.c.status)).all()
         by = {s: int(n) for s, n in rows}
         read = by.get("ok", 0)

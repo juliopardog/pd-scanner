@@ -96,3 +96,13 @@ def test_stated_blockers_are_named():
         c.execute(insert(notice_summaries).values(notice_id="b1", notice_version=1, summary=s))
         block = review_plan.summary_block(c, "b1", 1, 0)
     assert block["blockers"] == ["bonding", "only NASA SEWP V holders"]
+
+
+def test_a_field_that_states_its_main_fact_is_not_unknown():
+    from scanner.review_plan import _unknown
+    assert _unknown(None)
+    assert _unknown("")
+    assert _unknown("Not stated.")
+    assert _unknown(["not stated in the notice"])
+    assert not _unknown("Fort Gordon, GA; exact building not stated")
+    assert not _unknown("SDVOSB set-aside")
