@@ -359,7 +359,8 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, 
                         body = payload(row, pid)
                         # Added Dec 22: the lead's bid / research / interested label, when that
                         # (not its score) is why it was sent. null for an ordinary match.
-                        body["marked"] = marks.get(row["notice_id"]) if row["score"] < min_score else None
+                        by_score = row["score"] >= min_score and row["bucket"] in ("interested", "maybe")
+                        body["marked"] = None if by_score else marks.get(row["notice_id"])
                         if not dry_run and settings.webhook_url and not webhook_wants(cfg, body["event"]):
                             continue   # event not in notify.webhook.events: left unsent (not a failure)
                         if dry_run:
