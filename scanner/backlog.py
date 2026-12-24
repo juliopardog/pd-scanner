@@ -28,7 +28,8 @@ DUE_WITHIN = timedelta(days=10)
 # A pass or a win is not an open lead. The first four match api.MANUAL_REJECTIONS.
 CLOSED_LABELS = ("not_interested", "no_bid", "lost", "not_useful", "won", "cancelled")
 OPEN_BUCKETS = ("interested", "maybe")
-OPEN_LABELS = ("interested", "bid")
+# Marked leads (review_gate.MARKED_LABELS): always in the backlog without a fit note, at any score.
+OPEN_LABELS = ("interested", "bid", "research")
 
 
 def analysts() -> tuple:
@@ -42,8 +43,8 @@ def _active(value) -> bool:
 def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
     """Open leads with no analyst-bot fit_assessment, soonest deadline first.
 
-    Included: interested/maybe with no label, and anything labeled interested or
-    bid (SAM, GPR, and manual). Excluded: Julio's rejections, wins, inactive
+    Included: interested/maybe with no label, and anything labeled interested,
+    research or bid, at any score (SAM, GPR, and manual). Excluded: Julio's rejections, wins, inactive
     notices, and deadlines that have already passed.
     """
     now = now or datetime.now(timezone.utc)
