@@ -1,7 +1,7 @@
 // Expiring-contract radar. Georgia and VA VISN 7 contracts from USAspending
 // whose current end date is inside the window. Separate from Recompete watch.
 // Sync writes only the radar tables; it does not change a lead.
-import { AuthError, get } from "../api.js";
+import { AuthError, apiUrl, get } from "../api.js";
 import { empty, errorBox, fmtWhen, html, mount, setAsideBadge, skeleton, toast } from "../ui.js";
 
 const OFFICES = [
@@ -243,7 +243,7 @@ export async function render(el, { params, ctx, isCurrent }) {
     btn.disabled = true;
     btn.textContent = "Syncing…";
     try {
-      const resp = await fetch("/api/recompetes/sync", {
+      const resp = await fetch(apiUrl("/api/recompetes/sync"), {
         method: "POST", credentials: "same-origin",
         headers: { "Content-Type": "application/json" }, body: "{}",
       });

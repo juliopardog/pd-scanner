@@ -368,6 +368,27 @@ jev_assessments = Table(
 )
 
 # Plain-English "What this job is" summaries written by Claude.
+# Gemini pre-screen (scanner/prescreen.py, Dec 22): one verdict per notice version,
+# "review" (send to BidSculper) or "skip". Additive table; nothing else reads it to
+# change a lead.
+prescreen_results = Table(
+    "prescreen_results", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("notice_version", Integer),
+    Column("model", String(48)),
+    Column("doc_chars", Integer),        # attachment text read when screened; more read later means rescreen
+    Column("verdict", String(8)),        # review | skip ; null when the call failed
+    Column("reason", Text),
+    Column("blockers", JSON, nullable=True),
+    Column("input_tokens", Integer),
+    Column("output_tokens", Integer),
+    Column("cost_usd", Float),
+    Column("error", Text),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+
 notice_summaries = Table(
     "notice_summaries", metadata,
     Column("notice_id", String(64), primary_key=True),

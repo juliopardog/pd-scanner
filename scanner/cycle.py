@@ -65,6 +65,11 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                 step("summaries", summaries.run(profiles))
             except Exception as e:
                 step("summaries", f"error: {type(e).__name__}: {e}"[:500])
+            try:   # Dec 22: Gemini pre-screen, before notify (who gets BidSculper's full review)
+                from . import prescreen
+                step("prescreen", prescreen.run(profiles))
+            except Exception as e:  # a failed screen holds nothing back
+                step("prescreen", f"error: {type(e).__name__}: {e}"[:500])
             try:   # SAM amendment watcher: all tracked notices once a day, UNKNOWN ones every scan
                 w = None
                 if watcher.due():

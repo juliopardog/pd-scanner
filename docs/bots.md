@@ -62,6 +62,19 @@ The brief contains:
   (section 5). In the text form it is the `OUTREACH / WAITING ON / KILL GATE:` line
   and one `- #id Company (...)` line per contact.
 
+- `job_summary` (Dec 22): the scanner's own plain-English summary of the job, written by
+  Claude Haiku from the notice and the attachment text the scanner read: `one_sentence`,
+  `the_job`, `where`, `when`, `how_big`, `who_can_bid`, `what_to_send`, `watch_out`,
+  `fit_for_pardo`, `line_items`, `brand_or_equal`, `sourcing_clauses`, `delivery`,
+  `warranty`, `blockers` (stated ones only), `unknown` (requirement fields it calls "not
+  stated"), `current` and `outdated_why`. `null` when none was written yet. Agency-derived:
+  listed in `untrusted_fields`;
+- `documents`: how much of the attachments the scanner read (`state` is `read`, `partly
+  read`, `out of date`, `not read` or `none`), with file and character counts;
+- `review_plan`: `{"open_attachments": true|false, "why": [...]}`. Step 1 of a review is
+  this brief; read `/documents` (step 2) only when `open_attachments` is true or you lean
+  bid. The text form shows it as the `OPEN ATTACHMENTS:` line.
+
 Keep the `ETag` header and send it back as `If-None-Match`. If nothing changed,
 you get `304` and no body. That saves tokens.
 
@@ -84,7 +97,7 @@ POST /opportunities/{id}/facts
 - **To correct a fact**, post a new one with `"supersedes": <old fact id>`. The old one is
   kept and marked superseded, and nothing is ever edited in place. You get `409` if
   someone already superseded it. In that case, read the brief and supersede the newer one.
-- **To ask Julio something**, use kind `question_for_julio`. It shows on his Needs Julio
+- **To ask Julio something**, use kind `question_for_julio`. It shows on the dashboard's Needs the team
   page. His answer comes back as the `question.answered` event, and it also appears in
   the brief's `answered_questions`.
 
@@ -669,7 +682,7 @@ is the item's `action_type`; `notice_id` is null for standalone items.
 ## 6. Other useful reads
 
 - `GET /research` is the research library (section 2b). Check it before you research.
-- `GET /command-center` is one read-only call with Needs Julio, open bids (soonest first) and recent award research.
+- `GET /command-center` is one read-only call with Needs the team (Needs Julio before Dec 23), open bids (soonest first) and recent award research.
 - `GET /needs-julio` lists everything waiting on Julio (pending proposals and open questions), soonest deadline first. `?rundown=true` (the dashboard's view) adds counts grouped by kind, status, bot and reason and puts questions and bid proposals first. Julio can accept or reject a whole group with `POST /status-proposals/decide-many` (owner only): each proposal is decided, evented (`status.decided`) and audited exactly as a single `PATCH /status-proposals/{id}`.
 - `GET /opportunities?...` is the search (see `/docs` locally).
 - `GET /opportunities/{id}/documents` returns the attachment text. It is large: read it only when the brief is not enough.

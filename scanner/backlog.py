@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from sqlalchemy import and_, delete, exists, func, insert, or_, select, update
+from sqlalchemy import and_, delete, func, insert, or_, select, update
 
 from .config import load_profiles, settings
 from .db import (
@@ -28,7 +28,8 @@ DUE_WITHIN = timedelta(days=10)
 # A pass or a win is not an open lead. The first four match api.MANUAL_REJECTIONS.
 CLOSED_LABELS = ("not_interested", "no_bid", "lost", "not_useful", "won", "cancelled")
 OPEN_BUCKETS = ("interested", "maybe")
-OPEN_LABELS = ("interested", "bid")
+# Marked leads (review_gate.MARKED_LABELS): always in the backlog without a fit note, at any score.
+OPEN_LABELS = ("interested", "bid", "research")
 
 
 def analysts() -> tuple:
@@ -39,11 +40,11 @@ def _active(value) -> bool:
     return (value or "Yes").lower() in ("yes", "true")
 
 
-def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
+def unscoped(profile_id: str, now: Optional[datetime] = None, profile: Optional[dict] = None) -> list[dict]:
     """Open leads with no analyst-bot fit_assessment, soonest deadline first.
 
-    Included: interested/maybe with no label, and anything labeled interested or
-    bid (SAM, GPR, and manual). Excluded: Julio's rejections, wins, inactive
+    Included: interested/maybe with no label, and anything labeled interested,
+    research or bid, at any score (SAM, GPR, and manual). Excluded: Julio's rejections, wins, inactive
     notices, and deadlines that have already passed.
     """
     now = now or datetime.now(timezone.utc)
@@ -53,12 +54,6 @@ def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
               .where(feedback.c.profile_id == profile_id, counts(now))
               .group_by(feedback.c.notice_id).subquery())
     fb = feedback.alias("fb_latest")
-    # NOT EXISTS, not NOT IN: a null notice id in the subquery would drop every lead.
-    analyst_note = exists(select(annotations.c.id).where(
-        annotations.c.notice_id == opportunities.c.notice_id,
-        annotations.c.profile_id == profile_id,
-        annotations.c.kind == "fit_assessment",
-        annotations.c.author.in_(analysts())))
     with engine.connect() as conn:
         rows = conn.execute(
             select(opportunities.c.notice_id, opportunities.c.response_deadline,
@@ -67,12 +62,23 @@ def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
                                scores.c.profile_id == profile_id))
             .outerjoin(latest, latest.c.notice_id == opportunities.c.notice_id)
             .outerjoin(fb, fb.c.id == latest.c.fid)
-            .where(~analyst_note)
             .where(or_(opportunities.c.response_deadline.is_(None),
                        opportunities.c.response_deadline >= now))
         ).all()
+    # Dec 22: only a CURRENT analyst fit note takes a lead off the backlog. A note
+    # written before the notice's latest amendment is stale, so the lead comes back.
+    from .review_gate import current_fit_notes
+    with engine.connect() as conn:
+        reviewed = current_fit_notes(conn, profile_id, [r.notice_id for r in rows])
+        screened_out: dict = {}
+        if profile is not None:      # the active Gemini pre-screen (marked leads bypass it)
+            from .prescreen import held_back
+            from .review_gate import marked
+            screened_out = held_back(conn, profile, [r.notice_id for r in rows], marked(conn, profile_id, now))
     out = []
     for r in rows:
+        if r.notice_id in reviewed or r.notice_id in screened_out:
+            continue
         if not _active(r.active):
             continue
         deadline = as_utc(r.response_deadline) if r.response_deadline is not None else None
@@ -138,7 +144,7 @@ def consider(profiles: Optional[dict] = None, now: Optional[datetime] = None,
 
 
 def _one(pid: str, profile: dict, now: datetime, dry_run: bool) -> dict:
-    rows = unscoped(pid, now)
+    rows = unscoped(pid, now, profile)
     count = len(rows)
     soonest = next((r["deadline"] for r in rows if r["deadline"] is not None), None)
     base = {"unscoped_count": count,

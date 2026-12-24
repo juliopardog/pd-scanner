@@ -3,6 +3,13 @@
 const CACHE_PREFIX = "pd:cache:";
 export const net = { offlineSince: null, lastDataAt: null };
 
+// The API sits one folder above the app: "" when the app is served at /app/, or a
+// proxy prefix such as "/scanner" when it is served at /scanner/app/. Taken from
+// where this file was loaded, so nothing is hard-coded.
+export const BASE = new URL("../../", import.meta.url).pathname.replace(/\/+$/, "");
+/** Full same-origin URL for an API path like "/auth/me" (under the proxy prefix, if any). */
+export const apiUrl = (path) => (path.startsWith("/") && !path.startsWith("//") ? BASE + path : path);
+
 export class AuthError extends Error {}
 export class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -36,7 +43,7 @@ export function qs(params) {
 export async function api(path, { method = "GET", body, cache = true } = {}) {
   let resp;
   try {
-    resp = await fetch(path, {
+    resp = await fetch(apiUrl(path), {
       method,
       credentials: "same-origin",
       headers: body !== undefined ? { "Content-Type": "application/json" } : {},

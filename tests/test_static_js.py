@@ -126,12 +126,12 @@ def test_recompetes_hub_loads_only_the_selected_subtab():
     sw = (JS.parent / "sw.js").read_text()
     files = sw.split("const FILES = [")[1].split("];")[0]
     for name in ("recompetes_hub.js", "recompetes.js", "awardintel.js", "expiring.js", "buyers.js"):
-        assert f'"/app/js/views/{name}"' in files, name
+        assert f'"./js/views/{name}"' in files, name
     # Every static import of a precached Re-Competes module is precached too.
     for name in ("recompetes.js", "awardintel.js", "expiring.js", "recompetes_hub.js", "buyers.js"):
         src = (JS / "views" / name).read_text()
         for dep in re.findall(r'^\s*import\b[^;]*?from\s+"(\./[^"]+)"', src, re.M):
-            dep_path = "/app/js/views/" + dep[2:]
+            dep_path = "./js/views/" + dep[2:]
             assert f'"{dep_path}"' in files, f"{name} imports {dep}, which is not precached"
 
 
@@ -177,3 +177,14 @@ def test_dashboard_keeps_leads_tracked_by_hand():
     assert "keep_pinned: true" in opps
     brief = (JS / "views/brief.js").read_text(encoding="utf-8")
     assert brief.count("keep_pinned: true") == 2
+
+
+def test_needs_page_is_named_for_the_team():
+    """Dec 23: the team is bigger than Julio, so the page is "Needs the team".
+    The route (#/needs) and the bots' API (GET /needs-julio) keep their names."""
+    app = (JS / "app.js").read_text()
+    nav = app.split("const NAV = [")[1].split("];")[0]
+    assert '["needs", "Needs the team", "alert", "Needs"]' in nav
+    needs = (JS / "views" / "needs.js").read_text()
+    assert ">Needs the team<" in needs and ">Needs Julio<" not in needs
+    assert '"/needs-julio?rundown=true"' in needs

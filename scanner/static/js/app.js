@@ -4,7 +4,7 @@ import { ago, esc, fmtWhen, html, icon, mount, untilText } from "./ui.js";
 
 const NAV = [
   ["brief", "Brief", "brief"],
-  ["needs", "Needs Julio", "alert", "Needs"],
+  ["needs", "Needs the team", "alert", "Needs"],
   ["approvals", "Approvals", "check", "Approve"],
   ["opportunities", "Opportunities", "opps", "Opps"],
   ["pipeline", "Pipeline", "pipeline"],
@@ -124,7 +124,7 @@ function paintNavCounts() {
   root.querySelectorAll('[data-count="needs"]').forEach((el) => {
     el.hidden = !state.needsJulio;
     el.textContent = state.needsJulio;
-    el.title = `${state.needsJulio} proposal(s) and question(s) waiting for you`;
+    el.title = `${state.needsJulio} proposal(s) and question(s) waiting on the team`;
   });
   root.querySelectorAll('[data-count="approvals"]').forEach((el) => {
     el.hidden = !state.approvals;
@@ -220,7 +220,9 @@ window.addEventListener("pd:online", paintBanners);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && contentEl) loadSystem(); });
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).catch(() => {});
+  // Relative to this file, so it works at /app/ and behind a prefix (/scanner/app/).
+  const appDir = new URL("../", import.meta.url);
+  navigator.serviceWorker.register(new URL("sw.js", appDir).href, { scope: appDir.pathname }).catch(() => {});
 }
 
 root = document.getElementById("root");

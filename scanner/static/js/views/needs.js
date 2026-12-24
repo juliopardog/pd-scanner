@@ -1,4 +1,4 @@
-// Needs Julio: every bot proposal and question waiting on him. Built for the phone:
+// Needs the team (was "Needs Julio" until Dec 23): every bot proposal and question waiting on him. Built for the phone:
 // one card per bid, big buttons, nothing to scroll sideways.
 //
 // Under the title is a rundown of what is waiting: how many of each kind, and the
@@ -138,7 +138,7 @@ export async function render(el, { ctx, isCurrent }) {
     const shown = visible(data.items, group);
     mount(el, html`
       <section class="hero" aria-labelledby="needs-h">
-        <div class="label primary">Needs Julio</div>
+        <div class="label primary">Needs the team</div>
         <h1 id="needs-h">${c.proposals + c.questions ? `${c.proposals + c.questions} waiting` : "All clear"}</h1>
         <p class="summary">${c.proposals} status proposal${c.proposals === 1 ? "" : "s"} and ${c.questions} question${c.questions === 1 ? "" : "s"} from the bots, across ${c.bids} bid${c.bids === 1 ? "" : "s"}. Bots can also move bids themselves.</p>
       </section>

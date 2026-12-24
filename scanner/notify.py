@@ -8,6 +8,7 @@ import html
 import json
 import smtplib
 from datetime import timezone
+from typing import Iterable
 from email.message import EmailMessage
 
 import httpx
@@ -33,13 +34,18 @@ def alert_label(row: dict) -> str | None:
     return f"Amendment to {sol}"
 
 
-def _pending(conn, profile_id: str, channel: str, buckets: tuple[str, ...], min_score: float = 0):
+def _pending(conn, profile_id: str, channel: str, buckets: tuple[str, ...], min_score: float = 0,
+             marked_ids: Iterable[str] = ()):
     """Matches that still need an alert on this channel.
 
     Alerts are keyed by `alert_version`, which stays put across a rescore and
     across a description-only edit. A score that crosses the threshold for the
     first time still alerts. An opportunity we already alerted is not sent
     again as "new" just because Jev or the rules scored it again.
+
+    `marked_ids` (review_gate.marked): leads Julio or a bot marked bid, research
+    or interested. They pass whatever their score or bucket (Dec 22: the score
+    is a poor guide to what Pardo pursues).
     """
     eff = func.coalesce(opportunities.c.alert_version, opportunities.c.version, 1)
     already = select(notifications.c.id).where(and_(
@@ -57,13 +63,19 @@ def _pending(conn, profile_id: str, channel: str, buckets: tuple[str, ...], min_
     )).exists()
     q = (select(scores, opportunities, eff.label("effective_alert_version"))
          .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
-         .where(scores.c.profile_id == profile_id, scores.c.bucket.in_(buckets),
-                scores.c.score >= min_score, ~already, or_(eff > 1, ~prior),
+         .where(scores.c.profile_id == profile_id,
+                _wanted(buckets, min_score, marked_ids), ~already, or_(eff > 1, ~prior),
                 # GPR board leads are reported by the GPR daily check, not as a
                 # second SAM.gov match. A blank source is an older SAM row.
                 or_(opportunities.c.source.is_(None), opportunities.c.source != "gpr"))
          .order_by(scores.c.score.desc()))
     return [dict(r._mapping) for r in conn.execute(q)]
+
+
+def _wanted(buckets: tuple[str, ...], min_score: float, marked_ids: Iterable[str]):
+    by_score = and_(scores.c.bucket.in_(buckets), scores.c.score >= min_score)
+    ids = list(marked_ids or ())
+    return or_(by_score, opportunities.c.notice_id.in_(ids)) if ids else by_score
 
 
 def _record(conn, row: dict, profile_id: str, channel: str, status: str, detail: str = "") -> None:
@@ -324,14 +336,40 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, 
             # 1) webhook: every useful match, new or amended
             if (cfg.get("webhook") or {}).get("enabled"):
                 min_score = float((cfg.get("webhook") or {}).get("min_score") or 0)
-                rows = _pending(conn, pid, "webhook", ("interested", "maybe"), min_score)
+                from .review_gate import marked
+                marks = marked(conn, pid, now)
+                rows = _pending(conn, pid, "webhook", ("interested", "maybe"), min_score, marks)
                 rows, gave_up = _without_given_up(conn, pid, "webhook", rows)
                 if not settings.webhook_url and not dry_run:
                     s["webhook"] = f"{len(rows)} pending; SCANNER_WEBHOOK_URL not set"
                 else:
-                    sent = failed = 0
+                    sent = failed = skipped = 0
+                    from .review_gate import current_fit_notes
+                    reviewed = current_fit_notes(conn, pid, [r["notice_id"] for r in rows])
+                    from .prescreen import held_back
+                    screened_out = held_back(conn, profile, [r["notice_id"] for r in rows], marks)
+                    prescreen_skips = 0
                     for row in rows:
+                        if row["notice_id"] in screened_out and row["notice_id"] not in reviewed:
+                            # Dec 22: the active Gemini pre-screen said skip (marked leads bypass it)
+                            # Nothing is recorded: if Julio or a bot marks it later, or an
+                            # amendment changes the verdict, it is still pending and goes out.
+                            prescreen_skips += 1
+                            continue
+                        if row["notice_id"] in reviewed:
+                            # Dec 22: a rescore that lifts an already reviewed lead over the
+                            # line does not start a new full review. An amendment makes the
+                            # note stale, and that version is sent as usual.
+                            skipped += 1
+                            if not dry_run:
+                                _record(conn, row, pid, "webhook", "skipped",
+                                        f"current fit note from {reviewed[row['notice_id']]}")
+                            continue
                         body = payload(row, pid)
+                        # Added Dec 22: the lead's bid / research / interested label, when that
+                        # (not its score) is why it was sent. null for an ordinary match.
+                        by_score = row["score"] >= min_score and row["bucket"] in ("interested", "maybe")
+                        body["marked"] = None if by_score else marks.get(row["notice_id"])
                         if not dry_run and settings.webhook_url and not webhook_wants(cfg, body["event"]):
                             continue   # event not in notify.webhook.events: left unsent (not a failure)
                         if dry_run:
@@ -342,7 +380,8 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, 
                         else:
                             failed += 1   # not in notifications -> retried next run (capped)
                             _record_failure(conn, row, pid, "webhook", detail)
-                    s["webhook"] = {"sent": sent, "failed": failed}
+                    s["webhook"] = {"sent": sent, "failed": failed, "skipped_reviewed": skipped,
+                                    "skipped_prescreen": prescreen_skips}
                     if gave_up:
                         s["webhook"]["gave_up"] = gave_up
 

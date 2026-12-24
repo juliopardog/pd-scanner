@@ -376,6 +376,13 @@ def root() -> RedirectResponse:
     return RedirectResponse("/app/", status_code=307)
 
 
+@app.get("/app", include_in_schema=False)
+def app_without_slash() -> RedirectResponse:
+    # Relative, so behind a proxy prefix /scanner/app lands on /scanner/app/
+    # (Starlette's own slash redirect is absolute and would drop the prefix).
+    return RedirectResponse("app/", status_code=307)
+
+
 @app.get("/health")
 def health() -> dict:
     """Public and minimal. Full detail is at /system (signed in)."""

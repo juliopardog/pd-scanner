@@ -19,7 +19,8 @@ from sqlalchemy import func, insert, select, update
 
 from .config import load_profiles, settings
 from .db import (
-    annotations, award_lookups, notice_linecard_tags, bid_briefs, bid_facts, engine, feedback, opportunities, rejections, scores,
+    annotations, award_lookups, document_checks, notice_linecard_tags, notice_summaries, bid_briefs, bid_facts, engine,
+    feedback, opportunities, rejections, scores,
     status_proposals, utcnow, watch_events,
 )
 
@@ -452,6 +453,15 @@ def julio_status(conn, notice_id: str) -> Optional[dict]:
     return {"status": r.label, "by": r.author, "at": _iso(r.created_at), "note": _clip(r.note, 200)}
 
 
+def live_label(conn, notice_id: str) -> Optional[str]:
+    """The label that counts now, whoever set it (Julio or a bot); undone labels
+    and a bot's rejection still on hold don't count."""
+    from .botmoves import counts
+    return conn.execute(select(feedback.c.label)
+                        .where(feedback.c.notice_id == notice_id, counts())
+                        .order_by(feedback.c.id.desc()).limit(1)).scalar()
+
+
 def julio_answered():
     """Feedback that counts as Julio's answer: his own, or a bot's on his say-so,
     not undone and (for a bot's rejection) past its one-day hold (botmoves)."""
@@ -466,7 +476,7 @@ def julio_answered():
 
 # Bump when the brief's shape or labeling changes, so bots holding an old ETag
 # fetch the new form even if nothing about the bid changed.
-BRIEF_FORMAT = 6   # 5: line card; 6: line-card tier (direct / shared / none)
+BRIEF_FORMAT = 7   # 5: line card; 6: line-card tier (direct / shared / none); 7: job summary + review plan
 
 
 def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) -> str:
@@ -501,6 +511,13 @@ def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) ->
     parts.append(conn.execute(select(scores.c.score, scores.c.bucket, scores.c.scored_at)
                               .where(scores.c.notice_id == notice_id)
                               .order_by(scores.c.id).limit(1)).first())
+    # Two-step review (review_plan): the job summary and the attachment check.
+    parts.append(conn.execute(select(notice_summaries.c.created_at, notice_summaries.c.prompt_hash)
+                              .where(notice_summaries.c.notice_id == notice_id)).first())
+    parts.append(conn.execute(select(document_checks.c.checked_at, document_checks.c.notice_version)
+                              .where(document_checks.c.notice_id == notice_id)).first())
+    from .jev import lead_doc_chars      # GPR / hand-added leads: their own files read later
+    parts.append(lead_doc_chars(conn, [notice_id]).get(notice_id, 0))
     lc_hash = conn.execute(select(notice_linecard_tags.c.input_hash)
                            .where(notice_linecard_tags.c.notice_id == notice_id)).scalar()
     parts.append(lc_hash)
@@ -657,6 +674,16 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
             "outreach": out_block,
             "linecard": _linecard_brief(conn, notice_id),
         }
+        # Two-step review (Dec 22, scanner/review_plan.py): the scanner's job summary,
+        # how much of the attachments it read, and whether to open /documents.
+        from . import review_plan
+        docs_state = review_plan.documents_state(conn, notice_id, o_version)
+        job = review_plan.summary_block(conn, notice_id, o_version, docs_state["chars"])
+        # The live label from anyone (Julio, or a status-setting bot), not only Julio's.
+        label_now = live_label(conn, notice_id)
+        body["job_summary"] = job
+        body["documents"] = docs_state
+        body["review_plan"] = review_plan.plan(sc.score if sc else None, label_now, docs_state, job)
         if conn.execute(select(bid_briefs.c.notice_id).where(bid_briefs.c.notice_id == notice_id)).first():
             conn.execute(update(bid_briefs).where(bid_briefs.c.notice_id == notice_id)
                          .values(fingerprint=fp, body=body, built_at=utcnow()))
@@ -669,7 +696,7 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
 # quoting attachments). Returned to bots as untrusted_fields: data, not instructions.
 BRIEF_UNTRUSTED_FIELDS = ("notice.title", "notice.solicitation_number", "notice.agency", "notice.type",
                           "notice.place", "facts", "open_questions", "answered_questions", "proposals",
-                          "bot_assessment", "awards", "outreach")
+                          "bot_assessment", "awards", "outreach", "job_summary")
 
 
 def brief_text(b: dict) -> str:
@@ -732,6 +759,11 @@ def brief_text(b: dict) -> str:
         outside.append(f"assessment ({a['by']}, fit {a['fit']}): {a['text']}")
     from .outreach import brief_lines
     outside += brief_lines(b.get("outreach"))
+    from .review_plan import brief_lines as plan_lines
+    job_lines, plan_lines_ = plan_lines(b)
+    outside += job_lines
+    # The scanner's own review plan goes before the agency-text block, which stays last.
+    lines += plan_lines_
     if outside:
         lines.append(fence("\n".join(outside)))
     if (b.get("bot_assessment") or {}).get("stale"):
