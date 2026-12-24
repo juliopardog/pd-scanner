@@ -767,7 +767,10 @@ def restricted_vehicle(title: str, body: str, profile: dict) -> tuple[str, str] 
 # geography, capability, short deadline, Jev): it is flagged, never dropped.
 # Facts still reject: ineligible set-aside, inactive, awarded, cancelled,
 # overseas, deadline passed, duplicate.
-KEEP_LABELS = ("interested", "bid")
+# Dec 24: research joined. A lead marked research (the Augusta fiber bid) was
+# still rejected by a low relevance score, while the lists kept it pinned. The
+# dashboard lists use this same tuple (api.PINNED_LABELS), so the two agree.
+KEEP_LABELS = ("interested", "bid", "research")
 
 
 # ------------------------------------------------- Sprint 10: E-Rate SPIN ---
@@ -854,7 +857,7 @@ def _rx_cs(pattern: str) -> re.Pattern:
 #   6. strict_trades (staffing): only strict_protect_regex (IT hardware words)
 #      in the title saves it; IT NAICS/PSC do not, because a staffing / body
 #      shop notice under 541512 is still labor services.
-#   7. A notice you labelled interested/bid (KEEP_LABELS), or one already on
+#   7. A notice you labelled interested/bid/research (KEEP_LABELS), or one already on
 #      your board when a rescore runs (keep_visible), is flagged, never hidden.
 _NON_FIT_REJECT = "non_fit_trade"
 

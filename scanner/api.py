@@ -864,8 +864,10 @@ def _board_item(row):
 
 
 # Statuses that keep a lead in the default lists whatever its score or SAM date says:
-# someone is tracking it by hand (BidSculper's note, Dec 2026).
-PINNED_LABELS = ("bid", "research")
+# someone chose it (BidSculper's note, Dec 2026). The same labels the scorer never
+# rejects on judgement (Dec 24), so a lead you chose is never scored out of a list
+# that would then pin it back.
+from .scoring import KEEP_LABELS as PINNED_LABELS  # noqa: E402
 
 
 @app.get("/opportunities")
