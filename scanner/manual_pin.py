@@ -14,8 +14,8 @@ solicitation number next time), then pins it:
 
 Pins live in feedback and annotations, which scans never write, so the daily
 SAM file, a rescore or an amendment cannot clear them. A lead labelled bid or
-research also stays in the default lists when the scorer rates it not useful
-or SAM's date has passed (list_opportunities, PINNED_LABELS).
+research is never rejected on judgement by the scorer (scoring.KEEP_LABELS) and
+stays in the default lists when SAM's date has passed (list_opportunities, PINNED_LABELS).
 
 Safe to repeat: an existing lead is matched by notice id or solicitation number
 and never rewritten; the same label or the same note twice is stored once.
