@@ -283,7 +283,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       <div class="kpis">
         ${tile("Waiting for you", newCount, { hot: true, href: "#/brief", sub: `${num(picks.total)} strong · ${num(maybes.total)} maybe` })}
         ${tile("Pursuing", openBids, { hot: true, href: "#/brief?tab=pursuing", sub: "open bids you chose" })}
-        ${tile("Amended", s.amended, { href: "#/activity", sub: s.dropped ? `${s.dropped} dropped off` : "deadline or text changed" })}
+        ${tile("Amended", s.amended, { href: "#/activity", sub: s.dropped ? `${s.dropped} of yours dropped off` : "your leads that changed" })}
         ${tile("Due in 7 days", s.due_7_days, { hot: true, href: "#/opportunities?due=7&label=chosen&sort=deadline", sub: "pursuing or interested" })}
         ${tile("Alerts sent", s.emails_sent + s.webhooks_sent, {
           href: "#/activity?tab=alerts", sub: s.alerts_failed ? `${s.alerts_failed} failed` : "none failed",

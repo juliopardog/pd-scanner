@@ -595,3 +595,23 @@ def test_due_in_7_days_counts_only_leads_he_chose(client):
         c.execute(update(feedback).where(feedback.c.notice_id == "undone").values(undone_at=NOW))
     a = client.get("/activity", params={"since": (NOW - timedelta(hours=1)).isoformat()}, headers=BOT).json()
     assert a["summary"]["due_7_days"] == 3
+
+
+def test_amended_counts_only_leads_he_chose(client):
+    """Dec 24: Amended counts changes on pursuing or interested leads, not every match."""
+    from sqlalchemy import update
+    from scanner.db import opportunities
+    since = (NOW - timedelta(hours=1)).isoformat()
+    seed(notice("mine", title="Replace Flooring in Building 10"),
+         notice("other", title="Replace Flooring in Building 10"))
+    with engine.begin() as conn:
+        conn.execute(update(opportunities).where(opportunities.c.notice_id.in_(["mine", "other"]))
+                     .values(first_seen_at=NOW - timedelta(days=3)))
+    client.post("/opportunities/mine/feedback", json={"label": "interested"}, headers=OWNER)
+    ingest.upsert([notice("mine", title="Replace Flooring in Building 10", response_deadline=NOW + timedelta(days=30)),
+                   notice("other", title="Replace Flooring in Building 10", response_deadline=NOW + timedelta(days=30))],
+                  {"SDVOSBC"})
+    scoring.score_all(load_profiles())
+    a = client.get("/activity", params={"since": since}, headers=BOT).json()
+    assert {m["notice_id"] for m in a["amended_matches"]} == {"mine", "other"}   # the log still lists both
+    assert a["summary"]["amended"] == 1
