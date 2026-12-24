@@ -1292,7 +1292,9 @@ def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, do
     total += types[base_type]; reasons.append(f"+{types[base_type]} {base_type}")
     if pursuit == "capture":
         reasons.append("capture lead: not a bid yet")
-    total += best["geo_pts"]; reasons.append(best["geo_why"])
+    total += best["geo_pts"]
+    if best["geo_why"]:
+        reasons.append(best["geo_why"])
     if loc.get("confidence") in ("MEDIUM", "LOW") and loc["basis"] in ("text", "zip", "office"):
         reasons.append(f"location {loc['confidence']} confidence: {loc.get('note')}")
     # A lane may set its own tight-deadline line (Dec 22: hardware RFQs run 2-7

@@ -291,7 +291,7 @@ def _html_item(r: dict) -> str:
     e = lambda v: html.escape(str(v or ""))  # noqa: E731
     return (f"<li><b>[{r['score']:.0f}] <a href='{e(r['link'])}'>{e(_headline(r))}</a></b><br>"
             f"{e(r['set_aside_code'])} · NAICS {e(r['naics'])} · {e(r['resolved_state'] or '?')} · {_due(r)}"
-            f"<br><small>{e('; '.join(r['reasons'] or []))}</small></li>")
+            f"<br><small>{e('; '.join(str(x) for x in (r['reasons'] or []) if x is not None and x != ''))}</small></li>")
 
 
 def send_email(to: list[str], subject: str, rows: list[dict], intro: str = "") -> tuple[bool, str]:
