@@ -1,7 +1,7 @@
 // Approvals (Waiting on Julio): staged work a bot has ready that needs Julio's yes.
 // Soonest deadline first. Approve, Hold and Skip only record his decision: nothing
 // is sent from here. The bot that owns the item does the send and marks it done.
-import { get, patch } from "../api.js";
+import { apiUrl, get, patch } from "../api.js";
 import { due, empty, errorBox, fmtWhen, html, mount, skeleton, toast } from "../ui.js";
 
 export const ACTION_TYPES = {
@@ -22,7 +22,7 @@ function size(n) {
 function uploaded(a) {
   const files = a.files || [];
   if (!files.length) return "";
-  const url = (f) => `/actions/${a.id}/files/${f.id}`;
+  const url = (f) => apiUrl(`/actions/${a.id}/files/${f.id}`);
   return html`<ul class="small" style="margin:4px 0;padding-left:18px">${files.map((f) => html`<li>
     <strong>${f.filename}</strong> <span class="muted">${size(f.size_bytes)}</span>
     ${f.preview ? html` · <a href="${url(f)}?inline=true" target="_blank" rel="noopener noreferrer">Open</a>` : ""}

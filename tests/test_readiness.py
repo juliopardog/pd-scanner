@@ -574,4 +574,4 @@ def test_dashboard_has_a_readiness_view_in_plain_english():
     assert "stays in Opportunities" in view and "never deletes a lead" in view
     assert not any(ord(ch) > 0x2FFF for ch in view), "no emoji in the UI"
     sw = (js.parent / "sw.js").read_text(encoding="utf-8")
-    assert "/app/js/views/readiness.js" in sw
+    assert "./js/views/readiness.js" in sw

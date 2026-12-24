@@ -126,12 +126,12 @@ def test_recompetes_hub_loads_only_the_selected_subtab():
     sw = (JS.parent / "sw.js").read_text()
     files = sw.split("const FILES = [")[1].split("];")[0]
     for name in ("recompetes_hub.js", "recompetes.js", "awardintel.js", "expiring.js", "buyers.js"):
-        assert f'"/app/js/views/{name}"' in files, name
+        assert f'"./js/views/{name}"' in files, name
     # Every static import of a precached Re-Competes module is precached too.
     for name in ("recompetes.js", "awardintel.js", "expiring.js", "recompetes_hub.js", "buyers.js"):
         src = (JS / "views" / name).read_text()
         for dep in re.findall(r'^\s*import\b[^;]*?from\s+"(\./[^"]+)"', src, re.M):
-            dep_path = "/app/js/views/" + dep[2:]
+            dep_path = "./js/views/" + dep[2:]
             assert f'"{dep_path}"' in files, f"{name} imports {dep}, which is not precached"
 
 

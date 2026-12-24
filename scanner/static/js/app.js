@@ -220,7 +220,9 @@ window.addEventListener("pd:online", paintBanners);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && contentEl) loadSystem(); });
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("/app/sw.js", { scope: "/app/" }).catch(() => {});
+  // Relative to this file, so it works at /app/ and behind a prefix (/scanner/app/).
+  const appDir = new URL("../", import.meta.url);
+  navigator.serviceWorker.register(new URL("sw.js", appDir).href, { scope: appDir.pathname }).catch(() => {});
 }
 
 root = document.getElementById("root");
