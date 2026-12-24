@@ -102,6 +102,7 @@ def test_carried_brands_count_when_a_lead_is_scored_on_its_own():
 
 def test_only_new_quote_requests_count_against_the_limit(monkeypatch):
     monkeypatch.setattr(actions, "_emit", lambda *a, **k: None)
+    _rep()
     for i in range(3):
         _hardware_lead(f"h{i}", deadline_days=3 + i)
     monkeypatch.setattr(sourcing, "for_notices", lambda ids, lcs=None: {
@@ -128,6 +129,14 @@ def test_active_distributor_brand_counts_in_scoring():
 
 # ---------------------------------------------------- staged quote requests ---
 
+TD_REP = "rep@tdsynnex.example"
+
+
+def _rep(name="TD SYNNEX", email=TD_REP):
+    _line(name, "active")
+    with engine.begin() as c:
+        c.execute(update(distributor_lines).where(distributor_lines.c.name == name).values(rep_email=email))
+
 def _hardware_lead(nid="h1", items=(("Dell Latitude 5450 laptop", "20"),), deadline_days=5):
     ingest.upsert([notice(nid, title="Dell laptops", response_deadline=NOW + timedelta(days=deadline_days))],
                   {"SDVOSBC", "SBA"})
@@ -146,6 +155,7 @@ def _hardware_lead(nid="h1", items=(("Dell Latitude 5450 laptop", "20"),), deadl
 def test_quote_request_is_staged_once_and_sends_nothing(monkeypatch):
     sent = []
     monkeypatch.setattr(actions, "_emit", lambda *a, **k: sent.append(a[1]))
+    _rep()
     _hardware_lead()
     monkeypatch.setattr(sourcing, "for_notices", lambda ids, lcs=None: {
         i: sourcing.verdict(_lc(["Dell"])) for i in ids})
@@ -157,13 +167,14 @@ def test_quote_request_is_staged_once_and_sends_nothing(monkeypatch):
     a = rows[0]
     assert a.action_type == "supplier_rfq" and a.owner_bot == "bidsculper" and a.status == "pending"
     assert "Dell Latitude 5450 laptop: qty 20" in a.summary and "government bid pricing" in a.summary
-    assert a.recipients == ["TD SYNNEX (no rep email on the Distributors page yet)"]
+    assert a.recipients == [TD_REP]
     assert sent == ["action.staged"]            # bots are told; nothing goes to a supplier
     assert sourcing.stage_quote_requests(load_profiles())["staged"] == 0   # idempotent
 
 
 def test_quote_request_per_distributor_and_none_for_locked_channel(monkeypatch):
     monkeypatch.setattr(actions, "_emit", lambda *a, **k: None)
+    _rep()
     _hardware_lead("h1")
     _hardware_lead("h2")
     _line("BlueStar", "active", "Zebra")

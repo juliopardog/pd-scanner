@@ -240,24 +240,41 @@ def _apply_content(conn, row, new: dict, actor: str, actor_kind: str) -> tuple[A
 
 
 def stage(data: dict, actor: str, actor_kind: str, resolve: Callable[[str], str],
-          display: Callable[[str], str] = lambda n: n) -> tuple[int, dict]:
+          display: Callable[[str], str] = lambda n: n, keep_decided: bool = False) -> tuple[int, dict]:
     """POST /actions: create, or update the item with the same external_key.
-    Returns (201 created | 200 updated or unchanged, item)."""
+    Returns (201 created | 200 updated or unchanged, item).
+
+    keep_decided (the scanner's own drafts, Dec 23): an item with this key that is
+    no longer simply pending (approved, held, skipped, completed or archived) is
+    left exactly as it is, so a rewrite never sends Julio's approval back to him."""
     try:
-        return _stage(data, actor, actor_kind, resolve, display)
+        return _stage(data, actor, actor_kind, resolve, display, keep_decided)
     except IntegrityError:
         # Two requests with the same new external_key at once: the second becomes an update.
-        return _stage(data, actor, actor_kind, resolve, display)
+        return _stage(data, actor, actor_kind, resolve, display, keep_decided)
 
 
 def _stage(data: dict, actor: str, actor_kind: str, resolve: Callable[[str], str],
-           display: Callable[[str], str]) -> tuple[int, dict]:
+           display: Callable[[str], str], keep_decided: bool = False) -> tuple[int, dict]:
     key = _text(data.get("external_key"), "external_key", 200)
     with engine.begin() as conn:
         row = None
         if key:
             row = conn.execute(select(action_items).where(action_items.c.external_key == key)
                                .with_for_update()).first()
+        if row is not None and keep_decided and row.archived_at is not None and row.status == "pending" \
+                and row.archived_by == actor:
+            # The stager withdrew it itself (lead was no-bid, or no rep email): it comes back
+            # as a pending item once it is wanted again. One archived by Julio stays archived.
+            conn.execute(update(action_items).where(action_items.c.id == row.id).values(
+                archived_at=None, archived_by=None, updated_by=actor, updated_at=utcnow()))
+            _event(conn, row.id, actor, actor_kind, "restored", from_status=row.status, to_status=row.status,
+                   note="Staged again: the reason it was withdrawn no longer holds.")
+            row = _get_row(conn, row.id)
+        if row is not None and keep_decided and (row.status != "pending" or row.archived_at is not None):
+            out = item(row, _titles(conn, [row]))
+            out["created"], out["changed"], out["kept"] = False, False, True
+            return 200, out
         if row is not None:
             new = _clean({k: v for k, v in data.items() if k != "external_key"}, resolve, creating=False)
             fresh, changed = _apply_content(conn, row, new, actor, actor_kind)

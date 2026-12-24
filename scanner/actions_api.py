@@ -52,6 +52,12 @@ class NoteIn(BaseModel):
     note: Optional[str] = None
 
 
+class ApproveManyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[int] = Field(min_length=1, max_length=500, description="action ids from GET /actions/bulk")
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
 def make_router(auth: Callable, resolve: Callable[[str], str]) -> APIRouter:
     r = APIRouter(tags=["waiting on julio"])
 
@@ -87,6 +93,49 @@ def make_router(auth: Callable, resolve: Callable[[str], str]) -> APIRouter:
                          settings.display_name)
         response.status_code = code
         tasks.add_task(_deliver)
+        return out
+
+    @r.get("/actions/bulk")
+    def bulk_rundown(who=Depends(auth)) -> dict:
+        """What Approve these and Clear the no-bid ones would do now (Dec 23):
+        `approvable_ids` pass every check, `dead_ids` are on no-bid, rejected or
+        past-due leads, `left_for_you` counts the rest by reason."""
+        from . import approvals_bulk
+        return approvals_bulk.rundown()
+
+    @r.post("/actions/approve-many")
+    def approve_many(body: ApproveManyIn, request: Request, tasks: BackgroundTasks, who=Depends(auth)) -> dict:
+        """Julio only: approve a group. Each item is checked again (pending, recipient
+        email, not past due, QA checked, lead not dead) and approved exactly as a single
+        Approve would be, with its own audit row; the rest come back under `skipped`."""
+        if not who.is_owner:
+            raise HTTPException(403, "only Julio can approve")
+        from . import approvals_bulk
+        out = approvals_bulk.approve_many(body.ids, who.name, kind(who), body.note)
+        rows = out.pop("rows")
+        sent = {"status": "approved", "note": body.note, "via": "POST /actions/approve-many"}
+        for d in out["decided"]:
+            audit.write_item(request, event="PATCH /actions/{action_id}", path=f"/actions/{d['id']}",
+                             notice_id=d["notice_id"], status=200, sent=sent, response=rows[d["id"]])
+        for k in out["skipped"]:
+            audit.write_item(request, event="PATCH /actions/{action_id}", path=f"/actions/{k['id']}",
+                             notice_id=k["notice_id"], status=k["code"], sent=sent,
+                             response={"detail": k["reason"]}, error=k["reason"])
+        tasks.add_task(_deliver)
+        return out
+
+    @r.post("/actions/clear-dead")
+    def clear_dead(request: Request, who=Depends(auth)) -> dict:
+        """Julio only: archive, unsent, every pending item on a lead that is marked
+        no-bid, rejected by the scanner or past due. Each keeps its history."""
+        if not who.is_owner:
+            raise HTTPException(403, "only Julio can clear items; bots use POST /actions/{id}/withdraw")
+        from . import approvals_bulk
+        out = approvals_bulk.clear_dead(who.name, kind(who), True)
+        sent = {"via": "POST /actions/clear-dead"}
+        for d in out["cleared"]:
+            audit.write_item(request, event="DELETE /actions/{action_id}", path=f"/actions/{d['id']}",
+                             notice_id=d["notice_id"], status=200, sent=sent, response={"note": d["reason"]})
         return out
 
     @r.get("/actions/{action_id}")

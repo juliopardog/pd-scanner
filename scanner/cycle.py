@@ -102,6 +102,11 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
         except Exception as e:
             step("linecard", f"error: {type(e).__name__}: {e}"[:500])
         if not dry_run:
+            try:   # Dec 23: withdraw the scanner's own drafts on no-bid, rejected or past-due leads
+                from . import approvals_bulk
+                step("dead_drafts", approvals_bulk.archive_dead_drafts())
+            except Exception as e:
+                step("dead_drafts", f"error: {type(e).__name__}: {e}"[:500])
             try:   # Dec 22: supplier quote request drafts in Approvals (never sends anything)
                 from . import sourcing
                 step("quote_requests", sourcing.stage_quote_requests(profiles))

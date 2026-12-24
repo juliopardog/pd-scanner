@@ -581,6 +581,18 @@ Rules:
   still waiting on Julio; he archives the rest.
 - Julio's files are not visible from the scanner: `artifact_paths` are shown as file
   names only. Use paths on your own disk so you can find them again.
+- **The scanner's own drafts (Dec 23).** The scanner drafts supplier quote requests
+  (owner BidSculper) only for leads that are still open: not marked no-bid, not
+  rejected by its own checks, not past due, and only to a distributor with a rep
+  email on the Distributors page. Each scan withdraws its drafts on leads that died,
+  and it never rewrites an item Julio already approved, held or skipped. If a quote
+  request to the same distributor for the same lead was already approved or sent,
+  it drafts no second one.
+- **Group decisions.** Julio can tap Approve these (only items with a recipient
+  email, QA checked, not past due and on a live lead; the rest stay for him one by
+  one) and Clear the no-bid ones (archived, unsent). Each item gets its own history
+  row and audit row, exactly as a single tap. A group approval is still his
+  approval: you send, then mark it `completed` with your note.
 
 ```
 GET    /actions?status=pending&notice_id=...&action_type=...&owner_bot=...   -> items + pending_count
@@ -589,6 +601,9 @@ GET    /actions/{id}                  -> one item with its history
 PATCH  /actions/{id}                  -> change content, or (bots) {"status": "completed", "note": "..."}
 POST   /actions/{id}/withdraw         -> take back an item still pending or held (archived, not erased)
 DELETE /actions/{id}                  -> Julio only: archive
+GET    /actions/bulk                  -> what Approve these / Clear the no-bid ones would take now, and why the rest wait
+POST   /actions/approve-many          -> Julio only: {"ids": [...], "note": "..."}; each is checked again
+POST   /actions/clear-dead            -> Julio only: archive, unsent, pending items on no-bid, rejected or past-due leads
 PUT    /actions/{id}/files?filename=x -> upload one file behind the item (raw body, max 20 MB, 20 per item)
 GET    /actions/{id}/files            -> the item's files
 GET    /actions/{id}/files/{file_id}  -> download (?inline=true opens PDF, text, CSV, pictures in the browser)
