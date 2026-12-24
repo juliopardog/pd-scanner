@@ -69,6 +69,11 @@ Postgres, the profile check, shellcheck and cfn-lint on `ops/`, and the Docker b
 
 ## Deploy (only when Julio asks)
 
+Since Dec 24 the laptop deploys itself: `ops/auto-update.sh` (cron, every 15
+minutes) puts the `release` branch live and rolls back when health gets worse.
+Julio moves `release` with Actions → Release. Never move `release` yourself. The
+steps below are the manual way, for a machine without the timer.
+
 1. In a git clone, check out the commit to ship and run `ops/stamp-build.sh`. It writes
    `scanner/BUILD_INFO.json` so the dashboard can show which commit is running.
 2. Copy the code to `~/sam-scanner/` on the laptop, including `scanner/BUILD_INFO.json`.
