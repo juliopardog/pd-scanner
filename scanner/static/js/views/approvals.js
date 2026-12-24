@@ -1,7 +1,7 @@
 // Approvals (Waiting on Julio): staged work a bot has ready that needs Julio's yes.
 // Soonest deadline first. Approve, Hold and Skip only record his decision: nothing
 // is sent from here. The bot that owns the item does the send and marks it done.
-import { apiUrl, get, patch } from "../api.js";
+import { apiUrl, get, patch, post } from "../api.js";
 import { due, empty, errorBox, fmtWhen, html, mount, skeleton, toast } from "../ui.js";
 
 export const ACTION_TYPES = {
@@ -83,15 +83,35 @@ export function bindActionButtons(box, onDone) {
   });
 }
 
+function plural(n, one, many) { return `${n} ${n === 1 ? one : (many || `${one}s`)}`; }
+
+/** Dec 23: group buttons. Approve these takes only items that pass every check;
+ *  Clear the no-bid ones archives drafts on dead leads without sending them. */
+function bulkBlock(b) {
+  if (!b || !b.pending) return "";
+  const ok = b.approvable_ids.length, dead = b.dead_ids.length;
+  const left = b.left_for_you || [];
+  return html`<section class="card section rundown" aria-label="Group actions">
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <button class="btn primary" type="button" data-bulk="approve" ${ok ? "" : "disabled"}>Approve these (${ok})</button>
+      <button class="btn" type="button" data-bulk="clear" ${dead ? "" : "disabled"}>Clear the no-bid ones (${dead})</button>
+    </div>
+    ${left.length ? html`<p class="small muted" style="margin:8px 0 0">Left for you one by one:
+      ${left.map((l, i) => html`${i ? ", " : ""}${l.count} ${l.reason}`)}.</p>` : ""}
+    <div class="bulk-confirm" hidden></div>
+  </section>`;
+}
+
 export async function render(el, { params, ctx, isCurrent }) {
   mount(el, html`<div class="section">${skeleton(3)}</div>`);
   const showDone = params.view === "decided";
 
   async function draw() {
-    let data;
+    let data, bulk = null;
     try {
       data = await get("/actions", showDone ? { status: ["approved", "held", "skipped", "completed"] }
                                             : { status: ["pending"] });
+      if (!showDone) bulk = await get("/actions/bulk");
     } catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
     if (!isCurrent()) return;
     ctx.setApprovals && ctx.setApprovals(data.pending_count);
@@ -107,12 +127,53 @@ export async function render(el, { params, ctx, isCurrent }) {
           <a class="btn sm ${showDone ? "primary" : "ghost"}" href="#/approvals?view=decided">Decided</a>
         </div>
       </section>
+      ${showDone ? "" : bulkBlock(bulk)}
       <div class="needs-list section">
         ${data.items.length ? data.items.map((a) => html`<article class="card needs-card">${actionBlock(a)}</article>`)
           : showDone ? empty("Nothing decided yet.", "Items you approve, hold or skip show here.")
             : empty("Nothing waiting on you.", "When a bot stages an RFQ, a buyer question or a bid package for your OK, it shows up here.")}
       </div>`);
     bindActionButtons(el.querySelector(".needs-list"), draw);
+    bindBulk(el.querySelector(".rundown"), bulk);
+  }
+
+  function bindBulk(top, b) {
+    if (!top || !b) return;
+    top.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-bulk]");
+      if (!btn) return;
+      const approve = btn.dataset.bulk === "approve";
+      const n = approve ? b.approvable_ids.length : b.dead_ids.length;
+      const box = top.querySelector(".bulk-confirm");
+      mount(box, html`
+        <p class="needs-text"><strong>${approve ? `Approve ${plural(n, "item")}?` : `Clear ${plural(n, "item")} on no-bid leads?`}</strong>
+          ${approve ? "Each is approved as if you had tapped Approve on it, and the bot that owns it does the send and logs it. Items with no email, past due, QA not checked or on a dead lead are not included."
+                    : "They are archived without being sent. Each keeps its history, and nothing goes to anyone."}</p>
+        ${approve ? html`<input class="input" name="bulk-note" maxlength="2000" placeholder="Note for the bots (optional)" aria-label="Note for the bots">` : ""}
+        <div class="needs-actions">
+          <button class="btn ${approve ? "primary" : "danger"}" type="button" data-go>${approve ? "Approve" : "Clear"} ${n}</button>
+          <button class="btn ghost" type="button" data-cancel>Cancel</button>
+        </div>`);
+      box.hidden = false;
+      box.querySelector("[data-cancel]").addEventListener("click", () => { box.hidden = true; mount(box, ""); });
+      const go = box.querySelector("[data-go]");
+      go.addEventListener("click", async () => {
+        go.disabled = true;
+        try {
+          if (approve) {
+            const note = box.querySelector("[name=bulk-note]").value.trim();
+            const out = await post("/actions/approve-many", { ids: b.approvable_ids, note: note || null });
+            const done = out.counts.decided, skip = out.counts.skipped;
+            toast(`Approved ${done}.${skip ? ` ${skip} left for you: they changed or no longer pass the checks.` : ""}`,
+              { error: skip > 0 && done === 0 });
+          } else {
+            const out = await post("/actions/clear-dead", {});
+            toast(`Cleared ${out.counts.cleared} without sending.`);
+          }
+          await draw();
+        } catch (err) { toast(err.message, { error: true }); go.disabled = false; }
+      });
+    });
   }
   await draw();
 }

@@ -216,7 +216,9 @@ def stage_quote_requests(profiles: Optional[dict] = None, now: Optional[datetime
     from .config import load_profiles
     profiles = profiles or load_profiles()
     now = now or datetime.now(timezone.utc)
-    stats = {"candidates": 0, "staged": 0, "unchanged": 0, "skipped": 0}
+    stats = {"candidates": 0, "staged": 0, "unchanged": 0, "skipped": 0, "dead_lead": 0, "decided_kept": 0,
+             "already_asked": 0, "no_rep_email": 0}
+    no_email: set[str] = set()
     with engine.connect() as conn:
         rows = conn.execute(
             select(opportunities, notice_summaries.c.summary, notice_summaries.c.notice_version.label("sv"))
@@ -229,6 +231,9 @@ def stage_quote_requests(profiles: Optional[dict] = None, now: Optional[datetime
         reps = {r.name: r.rep_email for r in conn.execute(
             select(distributor_lines.c.name, distributor_lines.c.rep_email)
             .where(distributor_lines.c.status == "active"))}
+        from .approvals_bulk import dead_leads
+        dead = dead_leads(conn, [r.notice_id for r in rows], now, profiles)
+        asked = _already_asked(conn, [r.notice_id for r in rows])
     seen: set[str] = set()
     todo = []
     for r in rows:
@@ -236,6 +241,9 @@ def stage_quote_requests(profiles: Optional[dict] = None, now: Optional[datetime
         if o["notice_id"] in seen or o["sv"] != o["version"] or not isinstance(o["summary"], dict):
             continue
         seen.add(o["notice_id"])
+        if o["notice_id"] in dead:          # Dec 23: no-bid, rejected or past due: no outside request
+            stats["dead_lead"] += 1
+            continue
         if not [i for i in o["summary"].get("line_items") or [] if isinstance(i, dict) and i.get("item")]:
             continue
         todo.append(o)
@@ -257,21 +265,52 @@ def stage_quote_requests(profiles: Optional[dict] = None, now: Optional[datetime
         for dist, brands in by_dist.items():
             slug = re.sub(r"[^a-z0-9]+", "-", dist.lower()).strip("-")
             rep = reps.get(dist)
-            data = {"external_key": f"scanner:quote:{o['notice_id']}:v{o['version']}:{slug}",
+            if not rep or "@" not in rep:   # Dec 23: nobody to send it to, so nothing for Julio to approve
+                stats["no_rep_email"] += 1
+                no_email.add(dist)
+                continue
+            key = f"scanner:quote:{o['notice_id']}:v{o['version']}:{slug}"
+            if any(k != key and (dist.lower() in (t or "").lower() or rep.lower() in rc)
+                   for k, t, rc in asked.get(o["notice_id"], [])):
+                stats["already_asked"] += 1   # a quote request to this distributor was approved or sent already
+                continue
+            data = {"external_key": key,
                     "notice_id": o["notice_id"], "action_type": "supplier_rfq", "owner_bot": QUOTE_OWNER,
                     "title": f"Quote request to {dist}: {o.get('title') or o['notice_id']}"[:300],
                     "summary": request_text(o, o["summary"], brands, dist, v),
-                    "recipients": [rep] if rep else [f"{dist} (no rep email on the Distributors page yet)"],
+                    "recipients": [rep],
                     "qa_status": "unverified",
                     "qa_note": "Drafted by the scanner from the AI summary; check the items against the notice.",
                     "deadline_at": as_utc(o["response_deadline"]).isoformat()}
             try:
-                code, item = actions.stage(data, "scanner", "scanner", resolve=lambda n: n)
+                code, item = actions.stage(data, "scanner", "scanner", resolve=lambda n: n, keep_decided=True)
             except actions.ActionError:
-                stats["skipped"] += 1     # skipped or completed: Julio or the bot already handled it
+                stats["skipped"] += 1
+                continue
+            if item.get("kept"):
+                stats["decided_kept"] += 1    # Julio already decided it: left as he left it
                 continue
             stats["staged" if code == 201 or item.get("changed") else "unchanged"] += 1
+    if no_email:
+        stats["add_rep_email_for"] = sorted(no_email)   # shown in the scan log: fill these on Distributors
     return stats
+
+
+def _already_asked(conn, notice_ids: list[str]) -> dict[str, list[tuple]]:
+    """{notice_id: [(external_key, title, recipients lowercased)]} for supplier quote
+    requests Julio approved or a bot already sent, from anyone, any version."""
+    from .db import action_items
+    ids = sorted(set(notice_ids))
+    if not ids:
+        return {}
+    out: dict[str, list[tuple]] = {}
+    for r in conn.execute(select(action_items.c.notice_id, action_items.c.external_key, action_items.c.title,
+                                 action_items.c.recipients)
+                          .where(action_items.c.notice_id.in_(ids), action_items.c.action_type == "supplier_rfq",
+                                 action_items.c.status.in_(("approved", "completed")))).all():
+        rc = " ".join(str(x) for x in (r.recipients or [])).lower()
+        out.setdefault(r.notice_id, []).append((r.external_key, r.title, rc))
+    return out
 
 
 # ------------------------------------------------ sources sought reminders
@@ -329,9 +368,12 @@ def stage_sources_sought(profiles: Optional[dict] = None, now: Optional[datetime
                             "Approving this reminder sends nothing.")[:3900],
                 "qa_status": "unverified", "deadline_at": due.isoformat()}
         try:
-            code, item = actions.stage(data, "scanner", "scanner", resolve=lambda n: n)
+            code, item = actions.stage(data, "scanner", "scanner", resolve=lambda n: n, keep_decided=True)
         except actions.ActionError:
             stats["skipped"] += 1
+            continue
+        if item.get("kept"):
+            stats["decided_kept"] = stats.get("decided_kept", 0) + 1
             continue
         stats["staged" if code == 201 or item.get("changed") else "unchanged"] += 1
     return stats
