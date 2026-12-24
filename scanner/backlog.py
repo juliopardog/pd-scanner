@@ -40,7 +40,7 @@ def _active(value) -> bool:
     return (value or "Yes").lower() in ("yes", "true")
 
 
-def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
+def unscoped(profile_id: str, now: Optional[datetime] = None, profile: Optional[dict] = None) -> list[dict]:
     """Open leads with no analyst-bot fit_assessment, soonest deadline first.
 
     Included: interested/maybe with no label, and anything labeled interested,
@@ -70,9 +70,14 @@ def unscoped(profile_id: str, now: Optional[datetime] = None) -> list[dict]:
     from .review_gate import current_fit_notes
     with engine.connect() as conn:
         reviewed = current_fit_notes(conn, profile_id, [r.notice_id for r in rows])
+        screened_out: dict = {}
+        if profile is not None:      # the active Gemini pre-screen (marked leads bypass it)
+            from .prescreen import held_back
+            from .review_gate import marked
+            screened_out = held_back(conn, profile, [r.notice_id for r in rows], marked(conn, profile_id, now))
     out = []
     for r in rows:
-        if r.notice_id in reviewed:
+        if r.notice_id in reviewed or r.notice_id in screened_out:
             continue
         if not _active(r.active):
             continue
@@ -139,7 +144,7 @@ def consider(profiles: Optional[dict] = None, now: Optional[datetime] = None,
 
 
 def _one(pid: str, profile: dict, now: datetime, dry_run: bool) -> dict:
-    rows = unscoped(pid, now)
+    rows = unscoped(pid, now, profile)
     count = len(rows)
     soonest = next((r["deadline"] for r in rows if r["deadline"] is not None), None)
     base = {"unscoped_count": count,

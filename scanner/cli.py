@@ -32,6 +32,8 @@
   calendar-token            make the deadlines-calendar token line for .env
   bakeoff --notice ID | --folder DIR [--key FILE] [--out DIR]   compare Gemini models on one bid package
   bakeoff --summaries (--notice ID ... | --recent N) [--out DIR]   Gemini 4 Neon next to Claude on summaries
+  prescreen [--backtest] [--limit 300]   Gemini pre-screen: screen new leads now, or test it on the
+                    leads BidSculper already reviewed and report any kept lead it would have skipped
 """
 from __future__ import annotations
 
@@ -214,6 +216,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--grace-hours", type=float, default=None,
                    help="hours past the due date before closing (default 24, or SCANNER_AUTO_CLOSE_GRACE_HOURS)")
     p.add_argument("--profile", help="profile id (default: the first profile)")
+    p = sub.add_parser("prescreen", help="Gemini pre-screen: screen new leads, or --backtest it (needs GEMINI_API_KEY)")
+    p.add_argument("--backtest", action="store_true",
+                   help="screen leads BidSculper already reviewed plus every kept lead, and report misses")
+    p.add_argument("--limit", type=int, default=300, help="with --backtest: at most this many leads (default 300)")
     sub.add_parser("calendar-token", help="make a SCANNER_CALENDAR_TOKEN line for .env (deadlines calendar)")
     p = sub.add_parser("bakeoff", help="send one bid package to Gemini 4 Neon and Hydrogen and compare (needs GEMINI_API_KEY)")
     p.add_argument("--notice", action="append",
@@ -379,6 +385,31 @@ def main(argv: list[str] | None = None) -> None:
             print(f"  restore {i['notice_id']}  {i['status']}  due {i['deadline_et']}  (deadline moved)")
         if a.dry_run:
             print("Dry run: nothing was written.")
+    elif a.cmd == "prescreen":
+        from . import prescreen
+        profiles = load_profiles()
+        if not a.backtest:
+            _print(prescreen.run(profiles))
+            return
+        try:
+            r = prescreen.backtest(profiles, limit=a.limit)
+        except prescreen.PrescreenError as e:
+            raise SystemExit(f"prescreen: {e}")
+        print(f"Screened {r['screened']} leads with {r['model']} for ${r['cost_usd']:.2f} "
+              f"({r['errors']} errors, {r['seconds']} s).")
+        print(f"Kept by you or BidSculper: {r['kept']}. Missed by the screen: {len(r['missed'])}.")
+        for m in r["missed"]:
+            print(f"  MISSED {m['notice_id']}  score {m['score']}  ({m['kept']})  {m['title']}")
+            print(f"         Gemini: {m['reason']}")
+        for u in r.get("unscreened", []):
+            print(f"  NOT SCREENED {u['notice_id']}  ({u['kept']})  {u['title']}  (the call failed; run it again)")
+        print(f"Not kept: {r['not_kept']}. The screen would have skipped {r['would_skip']} "
+              f"({r['would_skip_pct']}%), the BidSculper reviews it saves.")
+        if r["passed"]:
+            print("PASSED: every kept lead got through. To turn the gate on, add SCANNER_PRESCREEN_MODE=active "
+                  "to .env and restart the worker.")
+        else:
+            print("NOT PASSED: leave the screen in shadow mode.")
     elif a.cmd == "deliver-events":
         from . import subscriptions
         _print(subscriptions.deliver_pending())
