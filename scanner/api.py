@@ -669,6 +669,9 @@ def _amend_summary(conn, opp: dict) -> str:
     return v[0]["summary"] if v else ""
 
 
+DUE_LABELS = ("bid", "interested", "research")   # the Pursuing and Interested tabs
+
+
 @app.get("/activity")
 def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
              who: Who = Depends(auth)) -> dict:
@@ -740,10 +743,18 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
         # Morning KPI counts are bids only. The match lists returned below stay
         # complete, including capture leads, so the activity log still shows them.
         bids_only = or_(scores.c.pursuit.is_(None), scores.c.pursuit != "capture")
-        due_soon = conn.execute(select(func.count()).select_from(join).where(
-            scores.c.profile_id == pid, scores.c.bucket.in_(USEFUL), bids_only,
-            opportunities.c.response_deadline >= now,
-            opportunities.c.response_deadline <= now + timedelta(days=7))).scalar() or 0
+        # Dec 24: "Due in 7 days" counts only the leads you chose, the ones on the
+        # Pursuing and Interested tabs (live label bid, interested or research),
+        # not every scored match. It was 68 when you had 27 chosen leads in all.
+        from .gate import _latest_labels
+        chosen = [n for n, lab in _latest_labels(conn, pid).items() if lab in DUE_LABELS]
+        due_soon = 0
+        if chosen:
+            due_soon = conn.execute(select(func.count()).select_from(join).where(
+                scores.c.profile_id == pid, bids_only, opportunities.c.notice_id.in_(chosen),
+                opportunities.c.sam_cancelled_at.is_(None),
+                opportunities.c.response_deadline >= now,
+                opportunities.c.response_deadline <= now + timedelta(days=7))).scalar() or 0
 
     cycles = [_row(r) for r in cyc]
     new_items = [_row(r) for r in new]

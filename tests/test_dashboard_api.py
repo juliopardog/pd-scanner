@@ -395,6 +395,9 @@ def test_morning_counts_leave_out_market_research(client):
     a = client.get("/activity", params={"since": (NOW - timedelta(hours=1)).isoformat()}, headers=BOT).json()
     assert {m["notice_id"] for m in a["new_matches"]} == {"bid1", "cap1"}
     assert a["summary"]["new_interested"] == 1
+    assert a["summary"]["due_7_days"] == 0          # Dec 24: only leads he chose count
+    client.post("/opportunities/bid1/feedback", json={"label": "interested"}, headers=OWNER)
+    a = client.get("/activity", params={"since": (NOW - timedelta(hours=1)).isoformat()}, headers=BOT).json()
     assert a["summary"]["due_7_days"] == 1
     # A research item he already marked Bid stays on the labeled list (Due soon, Pipeline).
     client.post("/opportunities/cap1/feedback", json={"label": "bid"}, headers=OWNER)
@@ -572,3 +575,23 @@ def test_fit_assessment_carries_the_bid_call(client):
     by_body = {a["body"]: a for a in activity}
     assert by_body[lean]["bid_emoji"] == "🟡" and "🟡" in by_body[lean]["display_body"]
     assert by_body["Strong fit"]["bid_emoji"] is None
+
+
+def test_due_in_7_days_counts_only_leads_he_chose(client):
+    """Dec 24: the tile showed 68 (every scored match due this week) when Julio had
+    27 chosen leads. It counts live labels bid, interested and research, due in the
+    next 7 days, not market research, not cancelled, not decided against."""
+    soon, later = NOW + timedelta(days=3), NOW + timedelta(days=20)
+    seed(*[notice(n, title="Replace Flooring in Building 10", response_deadline=soon)
+           for n in ("b", "i", "r", "nolabel", "nobid", "undone")],
+         notice("late", title="Replace Flooring in Building 10", response_deadline=later))
+    for nid, label in (("b", "bid"), ("i", "interested"), ("r", "research"), ("late", "bid"),
+                       ("nobid", "interested"), ("undone", "bid")):
+        client.post(f"/opportunities/{nid}/feedback", json={"label": label}, headers=OWNER)
+    client.post("/opportunities/nobid/feedback", json={"label": "no_bid"}, headers=OWNER)
+    from scanner.db import feedback
+    from sqlalchemy import update
+    with engine.begin() as c:
+        c.execute(update(feedback).where(feedback.c.notice_id == "undone").values(undone_at=NOW))
+    a = client.get("/activity", params={"since": (NOW - timedelta(hours=1)).isoformat()}, headers=BOT).json()
+    assert a["summary"]["due_7_days"] == 3

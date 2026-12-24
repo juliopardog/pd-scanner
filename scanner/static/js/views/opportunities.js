@@ -72,7 +72,7 @@ function apiParams(f, offset) {
   }
   return {
     bucket: buckets.length ? buckets : ["interested", "maybe"], q: f.q, track: f.track, state: f.state,
-    set_aside: f.sa ? SET_ASIDES[f.sa] : undefined, due_within_days: f.due, labels: f.label ? [f.label] : undefined,
+    set_aside: f.sa ? SET_ASIDES[f.sa] : undefined, due_within_days: f.due, labels: f.label === "chosen" ? ["bid", "interested", "research"] : f.label ? [f.label] : undefined,
     lane: f.lane ? [f.lane] : undefined, pursuit: f.view === "capture" ? "capture" : "bid",
     linecard_match: f.lc === "match" ? true : f.lc === "none" ? false : undefined,
     has_gap: f.lc === "gap" ? true : undefined,
@@ -154,7 +154,7 @@ export async function render(el, { params, ctx, isCurrent }) {
         ${sel("state", "State", f.state, [["", "Any state"], ...states.map((s) => [s, s])])}
         ${sel("sa", "Set-aside", f.sa, [["", "Any set-aside"], ["sdvosb", "SDVOSB"], ["va", "VA veteran"], ["sb", "Small business"]])}
         ${sel("due", "Due within", f.due, [["", "Any time"], ["7", "7 days"], ["14", "14 days"], ["30", "30 days"]])}
-        ${sel("label", "Your label", f.label, [["", "Any"], ...Object.entries(LABELS)])}
+        ${sel("label", "Your label", f.label, [["", "Any"], ["chosen", "Pursuing or interested"], ...Object.entries(LABELS)])}
         ${sel("samc", "SAM.gov status", f.samc, [["", "Any"], ["1", "Cancelled on SAM.gov"], ["0", "Not cancelled"]])}
         ${sel("lc", "TD SYNNEX", f.lc, [["", "Any"], ["match", "On TD SYNNEX line card"], ["gap", "Not on TD SYNNEX (gap)"], ["none", "No line-card match"]])}
         ${sel("tier", "Line-card tier", f.tier, [["", "Any tier"], ["direct", "TD SYNNEX Direct"], ["shared", "TD SYNNEX Shared (DLT)"], ["none", "Not on card"]])}
