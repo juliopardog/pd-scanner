@@ -596,7 +596,7 @@ the public URL.
 | `GET /api/recompetes/status` | Latest USAspending sync run and how many contracts are stored |
 | `POST /api/recompetes/sync` | Pull USAspending now. Optional `days`, `start_date`, `end_date`, `min_amount`, `max_amount`, `dry_run`. **502** with the run record when USAspending cannot be reached. Does not change a lead |
 | `GET /api/recompetes/{award_id}` | One stored contract by PIID or USAspending generated id |
-| `GET /command-center?needs_limit=25&bids_limit=25&research_limit=10` | One read-only call for a command-center page: Needs Julio (pending proposals, open questions), open bids he marked bid (soonest deadline first), newest award/competitor/partner facts and award lookups. Limits capped at 100/100/50. Writes nothing, not even the token's last-used time |
+| `GET /command-center?needs_limit=25&bids_limit=25&research_limit=10` | One read-only call for a command-center page: Needs the team (pending proposals, open questions), open bids he marked bid (soonest deadline first), newest award/competitor/partner facts and award lookups. Limits capped at 100/100/50. Writes nothing, not even the token's last-used time |
 | `GET`/`POST /opportunities/{id}/outreach` | Outreach & Quotes: list contacts (each with its email trail, oldest first), the kill gate and the summary / add a contact `{company, role, status, contact_name?, email?, ask?, quote_price?, net_terms?, flags?, waiting_on?, next_step?, follow_up?}` |
 | `GET`/`PATCH /opportunities/{id}/outreach/{contact_id}` | One contact / change any of its fields (send only what changes; `null` clears) |
 | `GET`/`POST /opportunities/{id}/outreach/{contact_id}/messages` | Its email trail / log an email `{direction: outbound\|inbound, summary, outlook_thread_id?, sent_at?}` |

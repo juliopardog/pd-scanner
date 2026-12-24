@@ -177,3 +177,14 @@ def test_dashboard_keeps_leads_tracked_by_hand():
     assert "keep_pinned: true" in opps
     brief = (JS / "views/brief.js").read_text(encoding="utf-8")
     assert brief.count("keep_pinned: true") == 2
+
+
+def test_needs_page_is_named_for_the_team():
+    """Dec 23: the team is bigger than Julio, so the page is "Needs the team".
+    The route (#/needs) and the bots' API (GET /needs-julio) keep their names."""
+    app = (JS / "app.js").read_text()
+    nav = app.split("const NAV = [")[1].split("];")[0]
+    assert '["needs", "Needs the team", "alert", "Needs"]' in nav
+    needs = (JS / "views" / "needs.js").read_text()
+    assert ">Needs the team<" in needs and ">Needs Julio<" not in needs
+    assert '"/needs-julio?rundown=true"' in needs
