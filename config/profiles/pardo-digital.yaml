@@ -245,6 +245,10 @@ tracks:
       "334310": 10         # audio and video equipment: Pro AV (Dec 22)
       "423430": 20         # computer & software merchant wholesalers
       "423220": 15         # home furnishing wholesalers (carpet, floor coverings)
+      # Dec 24: electrical wiring supply wholesalers, where fiber and cabling buys
+      # are coded (the Augusta fiber bid). Low on purpose: the code also covers
+      # breakers and light fixtures, so a fiber or cabling word has to agree.
+      "423610": 8
     psc_prefixes:
       "7220": 12           # floor coverings
       "70": 12             # IT equipment, software, supplies (legacy FSC)
@@ -329,6 +333,27 @@ tracks:
       fortinet: 8
       getac: 8
       logitech: 5
+      # Dec 24: fiber and structured cabling supply (the Augusta fiber bid scored 0).
+      # These name the product on their own, so they don't wait for an IT signal
+      # the way the guarded words below do.
+      fiber optic: 10
+      fibre optic: 10
+      fiber optics: 10
+      optical fiber: 10
+      fiber cable: 8
+      structured cabling: 8
+      patch panel: 8
+      patch panels: 8
+      patch cord: 5
+      patch cords: 5
+      hand hole: 6
+      hand holes: 6
+      handhole: 6
+      handholes: 6
+      quazite: 8
+      corning: 6
+      commscope: 8
+      panduit: 8
     # Count only with an IT signal (the track's NAICS/PSC points or a keyword
     # above): these words also name spare parts and plain-English things
     # ("59--SWITCH,PRESSURE", "5 hp motor", "NAS Pensacola"). Dec 22.
@@ -471,9 +496,9 @@ intake:
       delivery_regex: '\b(laptops?|notebooks?|computers?|desktops?|monitors?|workstations?|tablets?|ipads?|chromebooks?|servers?|storage|nas|printers?|scanners?|barcode|switch(es)?|routers?|firewalls?|access points?|ups|docking stations?|peripherals?|keyboards?|headsets?|webcams?|displays?|projectors?|cameras?|licen[cs]es?|equipment|hardware|supplies|brand name|carpet|flooring|floor covering|tile|vinyl)\b'
       # Dec 22: a product NAICS or PSC, or an IT product word in the description,
       # also counts as delivery (the title-only test rejected SDVOSB / VA hardware).
-      delivery_naics: ["334111", "334112", "334118", "334210", "334310", "423430", "423220"]
+      delivery_naics: ["334111", "334112", "334118", "334210", "334310", "423430", "423220", "423610"]
       delivery_psc_prefixes: ["70", "7A", "7B", "7C", "7D", "7E", "7F", "7G", "7H", "7J", "7K", "7220"]
-      delivery_text_regex: '\b(laptops?|notebook computers?|desktops? computers?|workstations?|tablets?|ipads?|chromebooks?|servers?|network switch(es)?|routers?|firewalls?|wireless access points?|barcode (printers?|scanners?)|label printers?|printers?|monitors?|docking stations?|software licen[cs]es?|it equipment|computer equipment|network equipment)\b'
+      delivery_text_regex: '\b(fib(er|re)[- ]optics?|patch panels?|laptops?|notebook computers?|desktops? computers?|workstations?|tablets?|ipads?|chromebooks?|servers?|network switch(es)?|routers?|firewalls?|wireless access points?|barcode (printers?|scanners?)|label printers?|printers?|monitors?|docking stations?|software licen[cs]es?|it equipment|computer equipment|network equipment)\b'
     D:
       label: Drone / UAS (East Coast)
       track: drone
@@ -504,6 +529,7 @@ intake:
     "334310": C
     "423430": C
     "423220": C
+    "423610": C          # Dec 24: fiber and cabling supply
   # Deliberately outside the plan: never routed to a lane by NAICS, and a
   # no-set-aside notice with one of these is rejected.
   excluded_naics: ["238210", "513210", "611430"]   # 334310 (Pro AV) taken off Dec 22
