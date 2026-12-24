@@ -39,7 +39,9 @@ FACT_KINDS = (
     "other",
 )
 SUMMARY_MAX = 600
-STATUSES = ("bid", "no_bid", "research", "cancelled")
+# Dec 24: a bot may also propose "interested" (a lead worth watching before a bid
+# decision). bid, research and interested proposals also land in Approvals.
+STATUSES = ("bid", "no_bid", "research", "cancelled", "interested")
 # Julio's labels. "research" = keep looking before deciding. "cancelled" = the
 # agency cancelled the solicitation: not a no-bid, never held, not a rejection.
 from .botmoves import REJECTION_LABELS  # noqa: E402  (one list: holds and rejections agree)
@@ -329,6 +331,9 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
             raise RecordError(409, e.message.replace("setting its status", "proposing a status"))
         now = utcnow()
         # A bot's newer proposal replaces its own older pending one.
+        older = [r.id for r in c.execute(select(status_proposals.c.id).where(
+            status_proposals.c.notice_id == notice_id, status_proposals.c.author == author,
+            status_proposals.c.state == "pending")).all()]
         c.execute(update(status_proposals).where(
             status_proposals.c.notice_id == notice_id, status_proposals.c.author == author,
             status_proposals.c.state == "pending").values(state="superseded", decided_at=now))
@@ -336,6 +341,10 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
             notice_id=notice_id, author=author, status=status, reason=reason, state="pending",
             created_at=now, notice_version=version)).inserted_primary_key[0]
         row = _proposal(c.execute(select(status_proposals).where(status_proposals.c.id == pid_)).one())
+        from . import proposal_approvals
+        for old_id in older:
+            proposal_approvals.close(c, old_id, "superseded", "scanner")
+        row["action_id"] = proposal_approvals.stage(c, row)
         from . import decisions
         decisions.proposed(c, notice_id=notice_id, author=author, status=status, reason=reason,
                            proposal_id=pid_)
@@ -386,7 +395,10 @@ def decide_proposal(proposal_id: int, who: str, accept: bool, note: Optional[str
             set_status(p.notice_id, p.status, who,
                        note=_clip(f"Accepted {p.author}'s proposal #{p.id}: {p.reason}"
                                   + (f" Julio: {note}" if note else ""), 4000), conn=conn)
-        from . import decisions
+        from . import decisions, proposal_approvals
+        proposal_approvals.close(conn, proposal_id, "accepted" if accept else "rejected", who)
+        if accept:
+            proposal_approvals.close_open(conn, p.notice_id, None, "superseded", who, except_id=proposal_id)
         decisions.proposal_decided(conn, proposal_id=proposal_id, notice_id=p.notice_id, who=who,
                                    accept=accept)
         out = _proposal(conn.execute(select(status_proposals).where(status_proposals.c.id == proposal_id)).one())

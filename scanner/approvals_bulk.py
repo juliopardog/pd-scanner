@@ -100,6 +100,8 @@ def bulk_blocker(row, dead: dict[str, str], now: datetime) -> Optional[str]:
     if row.action_type in ("supplier_rfq", "buyer_qa", "rfi_response", "oem_outreach") and \
             not has_email(row.recipients):
         return "no recipient email"
+    if row.action_type == "status_proposal":
+        return None                  # nothing is sent; Approve sets the lead's status (Dec 24)
     if row.qa_status in (None, "unverified"):
         return "QA not checked"
     if row.qa_status == "fail":

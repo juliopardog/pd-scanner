@@ -25,7 +25,7 @@ THEMES: tuple[tuple[str, re.Pattern, str], ...] = (
 )
 
 # Most urgent decision first. A bid's place is its most urgent item.
-STATUS_ORDER = {"bid": 1, "research": 2, "cancelled": 3, "no_bid": 4}
+STATUS_ORDER = {"bid": 1, "research": 2, "interested": 2, "cancelled": 3, "no_bid": 4}
 QUESTION_RANK = 0
 LABEL_MAX = 110
 

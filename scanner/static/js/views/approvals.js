@@ -7,6 +7,7 @@ import { due, empty, errorBox, fmtWhen, html, mount, skeleton, toast } from "../
 export const ACTION_TYPES = {
   supplier_rfq: "Supplier RFQ", buyer_qa: "Buyer Q&A", rfi_response: "RFI response", oem_outreach: "OEM outreach",
   bid_submission: "Bid submission", vendor_admin: "Vendor admin", other: "Other",
+  status_proposal: "Status proposal",
 };
 const QA = { pass: ["okb", "QA pass"], warn: ["warnb", "QA warning"], fail: ["fail", "QA fail"], unverified: ["", "QA not checked"] };
 const STATUS = { pending: "Waiting on you", approved: "Approved, bot to send", held: "On hold", skipped: "Skipped", completed: "Done" };

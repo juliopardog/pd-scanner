@@ -40,7 +40,7 @@ class AnswerIn(BaseModel):
 
 
 class ProposalIn(BaseModel):
-    status: Literal["bid", "no_bid", "research", "cancelled"]
+    status: Literal["bid", "no_bid", "research", "cancelled", "interested"]
     reason: str = Field(min_length=1, max_length=4000)
     notice_version: Optional[int] = Field(default=None, ge=1)          # optional: the version you read
 

@@ -294,11 +294,17 @@ When you are not sure, you can still propose instead and let Julio decide:
 
 ```
 POST /opportunities/{id}/status-proposals
-{"status": "bid" | "no_bid" | "research" | "cancelled", "reason": "why, in one or two sentences"}
+{"status": "bid" | "research" | "interested" | "no_bid" | "cancelled", "reason": "why, in one or two sentences"}
 ```
 
 Julio accepts or rejects it on his phone. If he accepts, it becomes the bid's status.
 Your newer proposal on the same bid replaces your older pending one.
+
+A bid, research or interested proposal also shows in Approvals (type
+`status_proposal`; the response's `action_id` is that item). Approving it there
+accepts your proposal, skipping it rejects it, and deciding the proposal anywhere
+closes the item. You can't stage or edit that item yourself through `/actions`:
+propose again instead. No-bid and cancelled proposals stay in Needs the team only.
 
 Bots cannot do these. Each attempt gets a 403:
 - decide a proposal;
