@@ -11,7 +11,7 @@
 import { get, patch, post } from "../api.js";
 import { due, empty, errorBox, fmtWhen, html, LABELS, mount, plural, samCancelledBadge, skeleton, toast } from "../ui.js";
 
-const STATUS = { bid: "BID", no_bid: "NO-BID", research: "RESEARCH", cancelled: "CANCELLED" };
+const STATUS = { bid: "BID", no_bid: "NO-BID", research: "RESEARCH", cancelled: "CANCELLED", interested: "INTERESTED" };
 const WORD = { bid: ["bid", "bids"], no_bid: ["no-bid", "no-bids"], research: ["research", "research"],
   cancelled: ["cancelled", "cancelled"] };
 // The four buttons Julio asked for (Dec 22), in his order.

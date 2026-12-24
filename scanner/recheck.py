@@ -106,6 +106,8 @@ def sweep(conn, now: Optional[datetime] = None) -> dict:
         conn.execute(update(decisions).where(decisions.c.proposal_id == r.id,
                                              decisions.c.kind == "proposal", decisions.c.state == "pending")
                      .values(state="stale", settled_by=f"{STALE_BY}:v{r.now_version}", settled_at=utcnow()))
+        from . import proposal_approvals          # its Approvals item leaves the list too
+        proposal_approvals.close(conn, r.id, "stale", STALE_BY)
         _emit(conn, r.notice_id, {"bot": r.author, "proposal_id": r.id, "status": r.status,
                                   "was_version": r.notice_version, "now_version": r.now_version})
         out["proposals"] += 1

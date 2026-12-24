@@ -30,7 +30,11 @@ from sqlalchemy.exc import IntegrityError
 
 from .db import action_events, action_items, as_utc, engine, opportunities, utcnow
 
-TYPES = ("supplier_rfq", "buyer_qa", "rfi_response", "oem_outreach", "bid_submission", "vendor_admin", "other")
+TYPES = ("supplier_rfq", "buyer_qa", "rfi_response", "oem_outreach", "bid_submission", "vendor_admin", "other",
+         "status_proposal")
+# Dec 24: status_proposal items are made only from a bot's status proposal
+# (proposal_approvals.py). Bots propose with POST /opportunities/{id}/status-proposals.
+STAGED_ONLY_BY_SCANNER = ("status_proposal",)
 QA = ("pass", "warn", "fail", "unverified")
 STATUSES = ("pending", "approved", "held", "skipped", "completed")
 JULIO_ONLY = ("pending", "approved", "held", "skipped")   # bots may only set "completed"
@@ -119,6 +123,9 @@ def _clean(data: dict, resolve: Callable[[str], str], creating: bool) -> dict:
         out["title"] = _text(data.get("title"), "title", 300, required=True)
     if "action_type" in data or creating:
         out["action_type"] = _choice(data.get("action_type") or "other", "action_type", TYPES)
+        if out["action_type"] in STAGED_ONLY_BY_SCANNER:
+            raise ActionError(422, "A status proposal goes to POST /opportunities/{notice_id}/status-proposals; "
+                                   "the scanner puts it in Approvals.")
     if "owner_bot" in data:
         out["owner_bot"] = _text(data["owner_bot"], "owner_bot", 64)
     if "summary" in data or creating:
@@ -314,6 +321,10 @@ def change(action_id: int, data: dict, actor: str, actor_kind: str, is_owner: bo
             raise ActionError(403, "Only Julio can approve, hold, skip or reopen an item. "
                                    "Bots may mark an approved item completed once they have done it.")
         new = _clean({k: v for k, v in data.items() if k in CONTENT}, resolve, creating=False)
+        if new and row.action_type in STAGED_ONLY_BY_SCANNER:
+            raise ActionError(409, "This item mirrors a status proposal. Propose again to change it.")
+        if status == "completed" and row.action_type in STAGED_ONLY_BY_SCANNER:
+            raise ActionError(409, "Approve or skip this item; the scanner completes it.")
         if new:
             if status is not None:
                 raise ActionError(422, "Send content changes and a status in separate requests, "
@@ -330,6 +341,15 @@ def change(action_id: int, data: dict, actor: str, actor_kind: str, is_owner: bo
         out = item(fresh, _titles(conn, [fresh]))
     if stale_msg:
         raise ActionError(409, stale_msg)
+    if is_owner and status in ("approved", "skipped") and fresh.action_type in STAGED_ONLY_BY_SCANNER:
+        # Approve accepts the bot's status proposal, Skip turns it down (its own transaction).
+        from . import proposal_approvals
+        result = proposal_approvals.after_decision(out, actor)
+        if result is not None:
+            with engine.connect() as conn:
+                again = _get_row(conn, action_id)
+                out = item(again, _titles(conn, [again]))
+            out["proposal"] = result
     return out
 
 
@@ -454,10 +474,13 @@ def pending_count() -> int:
 
 
 def pending_summary() -> dict:
-    """{"count": n, "next_due": ISO or None}: staged items waiting on Julio's decision."""
+    """{"count": n, "next_due": ISO or None}: staged items waiting on Julio's decision.
+    Items that mirror a status proposal are left out: the Needs the team rundown
+    already counts the proposal itself."""
     with engine.connect() as conn:
         n, soonest = conn.execute(select(func.count(), func.min(action_items.c.deadline_at)).where(
-            action_items.c.status.in_(OPEN), action_items.c.archived_at.is_(None))).one()
+            action_items.c.status.in_(OPEN), action_items.c.archived_at.is_(None),
+            action_items.c.action_type.notin_(STAGED_ONLY_BY_SCANNER))).one()
     return {"count": n or 0, "next_due": as_utc(soonest).isoformat() if soonest else None}
 
 
