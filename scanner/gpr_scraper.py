@@ -40,7 +40,10 @@ from .scoring import profile_hash, score_notice
 LANE_RX: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("it_hardware", re.compile(
         r"\b(laptops?|desktops?|computers?|servers?|printers?|workstations?|chromebooks?|"
-        r"monitors?|tablets?|hardware)\b", re.I)),
+        r"monitors?|tablets?|hardware|"
+        # Dec 24: fiber and structured cabling supply (the Augusta fiber bid). NIGP
+        # descriptions are searched too, so a fiber optic NIGP code matches here.
+        r"fib(?:er|re)[- ]optics?|optical fib(?:er|re)|structured cabling|network cabling|patch panels?)\b", re.I)),
     ("it_services", re.compile(
         r"\b(software|saas|cloud|cyber ?security|information technology|web development|"
         r"web design|websites?|web hosting|cloud hosting|bitwarden|it services)\b", re.I)),
@@ -61,7 +64,13 @@ NIGP_CLASS = {
     "av": {"803", "840", "880"},
     "flooring": {"360"},
 }
-NIGP_EXACT = {"91576": "it_services", "91577": "it_services"}  # telephone services
+NIGP_EXACT = {
+    "91576": "it_services", "91577": "it_services",  # telephone services
+    # Dec 24: fiber and network cable supply. 280-29 is communication cable
+    # "including fiber cable"; 838-29 is fiber optic cable with its connecting
+    # parts. Exact codes only: the rest of class 280 is power wire.
+    "28029": "it_hardware", "83829": "it_hardware",
+}
 
 LANE_ORDER = ("it_hardware", "it_services", "av", "flooring")
 HASH_FIELDS = (
@@ -327,6 +336,39 @@ def _tag(notice_ids: list[str]) -> int:
     return done
 
 
+def _matches(by_id: dict, by_sol: dict, notice_id: str, sol_key: Optional[str]) -> list:
+    out = [by_id[notice_id]] if notice_id in by_id else []
+    for row in by_sol.get(sol_key or "", []):
+        if all(row.notice_id != item.notice_id for item in out):
+            out.append(row)
+    return out
+
+
+def _fill_hand_added(conn, rows: list, event: dict, now: datetime) -> int:
+    """Set a hand-added lead's due date from the registry. A date that moves after
+    one was already set is an addendum: the lead's version goes up, so the bots'
+    fit notes go stale and it shows under Amended. Returns leads changed."""
+    closing = event.get("closing_at")
+    if not isinstance(closing, datetime):
+        return 0
+    if closing.tzinfo is None:
+        closing = closing.replace(tzinfo=timezone.utc)
+    done = 0
+    for row in rows:
+        before = row.response_deadline
+        if before is not None and before.tzinfo is None:
+            before = before.replace(tzinfo=timezone.utc)
+        if before == closing:
+            continue
+        values = {"response_deadline": closing, "updated_at": now}
+        if before is not None:
+            values["version"] = (row.version or 1) + 1
+            values["amended_at"] = now        # fit notes written before this are stale
+        conn.execute(update(opportunities).where(opportunities.c.notice_id == row.notice_id).values(**values))
+        done += 1
+    return done
+
+
 def apply(events: list[dict], *, now: datetime, dry_run: bool = False) -> dict:
     """Upsert in-scope events. Never deletes and never overwrites a decision."""
     profiles = load_profiles()
@@ -335,13 +377,15 @@ def apply(events: list[dict], *, now: datetime, dry_run: bool = False) -> dict:
         "seen": 0, "in_scope": 0, "filtered_out": 0, "created": 0, "updated": 0,
         "unchanged": 0, "skipped_existing": 0, "detail_kept": 0, "scored": 0, "tagged": 0,
         "lanes": {name: 0 for name in LANE_ORDER}, "notice_ids": [],
+        "hand_added": 0, "hand_added_dates": 0,
     }
     tag_ids: list[str] = []
     with engine.begin() as conn:
         stored = list(conn.execute(select(
             opportunities.c.notice_id, opportunities.c.source, opportunities.c.ingest_portal,
             opportunities.c.solicitation_number,
-            opportunities.c.first_seen_at, opportunities.c.content_hash, opportunities.c.posted_at)))
+            opportunities.c.first_seen_at, opportunities.c.content_hash, opportunities.c.posted_at,
+            opportunities.c.manual_ingest, opportunities.c.response_deadline, opportunities.c.version)))
         by_id = {row.notice_id: row for row in stored}
         by_sol: dict[str, list] = {}
         for row in stored:
@@ -354,6 +398,17 @@ def apply(events: list[dict], *, now: datetime, dry_run: bool = False) -> dict:
             stats["seen"] += 1
             if not esource:
                 stats["filtered_out"] += 1
+                continue
+            # Dec 24: a lead a bot or Julio added by hand (the Augusta fiber bid) is
+            # matched first, in or out of the scanner's lanes. The registry fills in
+            # its due date and later addenda; the text the person gave is kept.
+            hand = [row for row in _matches(by_id, by_sol, notice_id_for(esource),
+                                            solicitation_number_key(normalize_solicitation(esource)))
+                    if getattr(row, "manual_ingest", None)]
+            if hand:
+                stats["hand_added"] += 1
+                if not dry_run:
+                    stats["hand_added_dates"] += _fill_hand_added(conn, hand, event, now)
                 continue
             lanes = lanes_for(event, profile)
             if not lanes:
@@ -513,6 +568,7 @@ def _blank(status: str, error: str = "") -> dict:
         "seen": 0, "in_scope": 0, "filtered_out": 0, "created": 0, "updated": 0,
         "unchanged": 0, "skipped_existing": 0, "detail_kept": 0, "scored": 0, "tagged": 0,
         "lanes": {name: 0 for name in LANE_ORDER}, "notice_ids": [],
+        "hand_added": 0, "hand_added_dates": 0,
     }
 
 
