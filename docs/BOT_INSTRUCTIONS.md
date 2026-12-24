@@ -187,8 +187,19 @@ An amendment of a solicitation you already have is `opportunity.updated` with
 `alert_label` set to `Amendment to <solicitation number>` — not a second
 `opportunity.match`. `notice_id` stays the original id (so your old notes still
 attach); `sam_notice_id` is the posting SAM.gov is showing now. A description-only
-edit does not send a webhook. On each alert (bidsculper's job): read `GET /opportunities/{notice_id}`
-and its `/documents`, then post one `fit_assessment` note. Start it with two or
+edit does not send a webhook. On each alert (bidsculper's job), review in two steps:
+
+1. Read `GET /opportunities/{notice_id}/brief?format=text`. It carries the scanner's own job
+   summary (scope, place, dates, who can bid, what to send, watch-outs, line items, stated
+   blockers), how much of the attachments the scanner read (`DOCUMENTS:`) and an
+   `OPEN ATTACHMENTS: yes|no` line with the reasons (JSON: `job_summary`, `documents`,
+   `review_plan`).
+2. Read `/documents` only when that line says yes (a likely bid, no or out-of-date summary,
+   attachments not fully read, or a requirement the summary leaves unknown), or when you
+   lean toward bid. SPIN, brand-name-only, installation and bonding terms usually sit in
+   the attachments: when the summary doesn't settle them, open the files.
+
+Then post one `fit_assessment` note. Start it with two or
 three plain-English sentences on what the job actually is (what, where, for whom).
 Julio reads that first. Cover scope, location and site-visit needs, bonding and
 insurance, past-performance requirements, the deadline, and a clear bid / no-bid
@@ -241,8 +252,12 @@ change a status back.
 ### bidsculper (`SCANNER_API_TOKEN`)
 - Before a fit assessment, read `GET /research` for the notice; reuse award and partner
   facts that aren't stale instead of looking them up again.
-- Handle every webhook alert and every `newtab.backlog` (fit assessment as above). Your
-  `fit_assessment` notes are what take a lead off the backlog.
+- Handle every webhook alert and every `newtab.backlog` (fit assessment as above, brief first,
+  attachments only when the brief says so or you lean bid). Your current `fit_assessment` notes
+  are what take a lead off the backlog; a note written before an amendment brings it back.
+- Leads Julio marked bid, research or interested reach you at any score (the alert's
+  `marked` field says so). A lead you already reviewed on its current version is not sent
+  again just because its score changed.
 - Propose bid / no-bid / research with a reason (`status-proposals`); never finalize.
 - Each morning around 7:30 AM Eastern, call `GET /system`. If `status` isn't `ok`, tell
   Julio the `problems` in one or two sentences.

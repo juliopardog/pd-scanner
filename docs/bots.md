@@ -62,6 +62,19 @@ The brief contains:
   (section 5). In the text form it is the `OUTREACH / WAITING ON / KILL GATE:` line
   and one `- #id Company (...)` line per contact.
 
+- `job_summary` (Dec 22): the scanner's own plain-English summary of the job, written by
+  Claude Haiku from the notice and the attachment text the scanner read: `one_sentence`,
+  `the_job`, `where`, `when`, `how_big`, `who_can_bid`, `what_to_send`, `watch_out`,
+  `fit_for_pardo`, `line_items`, `brand_or_equal`, `sourcing_clauses`, `delivery`,
+  `warranty`, `blockers` (stated ones only), `unknown` (requirement fields it calls "not
+  stated"), `current` and `outdated_why`. `null` when none was written yet. Agency-derived:
+  listed in `untrusted_fields`;
+- `documents`: how much of the attachments the scanner read (`state` is `read`, `partly
+  read`, `out of date`, `not read` or `none`), with file and character counts;
+- `review_plan`: `{"open_attachments": true|false, "why": [...]}`. Step 1 of a review is
+  this brief; read `/documents` (step 2) only when `open_attachments` is true or you lean
+  bid. The text form shows it as the `OPEN ATTACHMENTS:` line.
+
 Keep the `ETag` header and send it back as `If-None-Match`. If nothing changed,
 you get `304` and no body. That saves tokens.
 
