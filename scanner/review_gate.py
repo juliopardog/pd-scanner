@@ -41,3 +41,30 @@ def marked(conn, profile_id: str, now: Optional[datetime] = None) -> dict[str, s
     rows = conn.execute(select(feedback.c.notice_id, feedback.c.label)
                         .join(latest, latest.c.fid == feedback.c.id)).all()
     return {nid: label for nid, label in rows if label in MARKED_LABELS}
+
+
+def current_fit_notes(conn, profile_id: str, notice_ids: Iterable[str]) -> dict[str, str]:
+    """{notice_id: author} for leads whose latest analyst fit note is current:
+    written on the notice's current version and after its latest amendment. A
+    rescore changes neither, so it never makes a reviewed lead look new."""
+    from .research import current_versions, note_freshness, notes_amended_at
+    ids = list(set(notice_ids))
+    if not ids:
+        return {}
+    latest: dict[str, tuple] = {}
+    for nid, author, created_at, version in conn.execute(
+            select(annotations.c.notice_id, annotations.c.author, annotations.c.created_at,
+                   annotations.c.notice_version)
+            .where(annotations.c.notice_id.in_(ids), annotations.c.profile_id == profile_id,
+                   annotations.c.kind == "fit_assessment", annotations.c.author.in_(analysts()))
+            .order_by(annotations.c.id)).all():
+        latest[nid] = (author, created_at, version)
+    if not latest:
+        return {}
+    versions = current_versions(conn, latest)
+    amended = notes_amended_at(conn, latest)
+    out = {}
+    for nid, (author, created_at, version) in latest.items():
+        if not note_freshness(version, created_at, versions.get(nid), amended.get(nid))["stale"]:
+            out[nid] = author
+    return out

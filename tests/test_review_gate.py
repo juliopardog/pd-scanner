@@ -105,3 +105,62 @@ def test_research_leads_without_a_fit_note_are_in_the_backlog():
     lead("r1", 30, bucket="not_useful", label="research")
     rows = backlog.unscoped(PID, datetime.now(timezone.utc) + timedelta(minutes=1))
     assert [r["notice_id"] for r in rows] == ["r1"]
+
+
+# ------------------------------------------------------------------ fix 2: skip reviewed leads
+
+from sqlalchemy import select  # noqa: E402
+
+from scanner.db import annotations, notifications, opportunities  # noqa: E402
+
+
+def note(nid, author="bidsculper", version=1, when=None):
+    with engine.begin() as conn:
+        conn.execute(insert(annotations).values(
+            notice_id=nid, profile_id=PID, author=author, kind="fit_assessment", body="scoped",
+            notice_version=version, created_at=when or datetime.now(timezone.utc)))
+
+
+def test_a_rescore_does_not_resend_a_reviewed_lead(hook):
+    lead("old", 40, label=None)
+    note("old")
+    with engine.begin() as conn:    # the Dec 22 rescore lifts it over the line
+        conn.execute(update(scores).where(scores.c.notice_id == "old").values(score=70, bucket="interested"))
+    stats = notify.run(load_profiles())
+    assert sent_ids(hook) == []
+    assert stats[PID]["webhook"]["skipped_reviewed"] == 1
+    with engine.connect() as conn:
+        status = conn.execute(select(notifications.c.status).where(
+            notifications.c.notice_id == "old", notifications.c.channel == "webhook")).scalar()
+    assert status == "skipped"
+    notify.run(load_profiles())     # recorded: not looked at again every pass
+    assert sent_ids(hook) == []
+
+
+def test_a_stale_note_does_not_hold_back_the_alert(hook):
+    lead("amended", 70, bucket="interested")
+    note("amended", version=1)
+    with engine.begin() as conn:    # SAM posted an amendment: version 2, the note is stale
+        conn.execute(update(opportunities).where(opportunities.c.notice_id == "amended").values(
+            version=2, alert_version=2, amended_at=datetime.now(timezone.utc) + timedelta(seconds=1)))
+    notify.run(load_profiles())
+    assert sent_ids(hook) == ["amended"]
+
+
+def test_notes_from_other_bots_do_not_count(hook):
+    lead("other", 70, bucket="interested")
+    note("other", author="bid-writer")
+    notify.run(load_profiles())
+    assert sent_ids(hook) == ["other"]
+
+
+def test_backlog_skips_current_notes_and_brings_back_stale_ones():
+    lead("fresh", 40, bucket="maybe")
+    note("fresh")
+    lead("stale", 40, bucket="maybe")
+    note("stale", version=1)
+    with engine.begin() as conn:
+        conn.execute(update(opportunities).where(opportunities.c.notice_id == "stale").values(
+            version=2, amended_at=datetime.now(timezone.utc) + timedelta(seconds=1)))
+    rows = backlog.unscoped(PID, datetime.now(timezone.utc) + timedelta(minutes=1))
+    assert [r["notice_id"] for r in rows] == ["stale"]
