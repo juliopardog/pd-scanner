@@ -1,0 +1,51 @@
+# Move the `release` branch, which the laptop deploys by itself (ops/auto-update.sh).
+# Actions -> Release -> Run workflow. Leave "commit" empty for the newest main.
+# It refuses a commit that isn't on main or whose required checks didn't all pass.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Commit to release (empty = newest main)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  checks: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Move release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Pick the commit and check it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT: ${{ inputs.commit }}
+        run: |
+          set -eu
+          git fetch -q origin main
+          if [ -z "$WANT" ]; then sha=$(git rev-parse origin/main); else sha=$(git rev-parse --verify "$WANT^{commit}"); fi
+          git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha is not on main"; exit 1; }
+          for check in "Tests (Postgres 16, as in production)" "Tests (SQLite)" "Scoring profiles are valid" \
+                       "Docker images build" "Backup scripts and AWS template"; do
+            got=$(gh api "repos/${GITHUB_REPOSITORY}/commits/$sha/check-runs?per_page=100" \
+                  --jq "[.check_runs[] | select(.name == \"$check\") | .conclusion] | first // \"missing\"")
+            if [ "$got" != success ]; then echo "::error::$check is $got on $sha"; exit 1; fi
+          done
+          echo "SHA=$sha" >> "$GITHUB_ENV"
+      - name: Move release
+        run: |
+          set -eu
+          git push origin "$SHA:refs/heads/release" --force
+          echo "release is now $SHA. The laptop picks it up within 15 minutes." >> "$GITHUB_STEP_SUMMARY"

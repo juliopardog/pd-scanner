@@ -143,3 +143,57 @@ host as the Compose service name in the private environment file. Schedule
 #     entrypoint: ["python3", "/ops/backup_verify.py"]
 #     command: ["nightly", "--backup-dir", "/backups", "--pg-restore-test", "--json"]
 ```
+
+## Self-updating server (Dec 24)
+
+`ops/auto-update.sh` runs every 15 minutes on the laptop and deploys the
+`release` branch, never main directly. Merging a PR doesn't put it live; moving
+`release` does. Each run:
+
+1. Fetches `origin/release`. If it's the commit already running, it stops.
+2. Reads `/health` (ok, degraded, ...; "down" when it doesn't answer).
+3. Moves the laptop's `release` branch to the new commit, runs `ops/stamp-build.sh`
+   and `docker compose -p sam-scanner up -d --build api worker`.
+4. Waits up to 4 minutes for `/health`, then compares.
+5. Rolls back to the commit that was running only when the deploy made it worse:
+   it was `ok` and isn't now, it answered and doesn't now, or the build failed.
+   Already degraded and still degraded (a state listing check failing, say) keeps
+   the new code. A rolled-back commit isn't tried again; the next release is.
+
+It never touches `.env`, the database or backups. If a tracked file was edited
+on the laptop (the profile YAML, say), git refuses to move and the script stops
+without changing anything. Every deploy, rollback or stop is one line in
+`logs/auto-update.log`, and **Settings → Running commit** shows what is live.
+
+**Move release (each time you want new code live):** GitHub → Actions → Release →
+Run workflow. Leave the box empty for the newest main, or paste an older main
+commit to go back to it. It refuses a commit whose required checks didn't pass.
+From a terminal instead: `git push origin origin/main:refs/heads/release`.
+
+**One-time setup on the laptop** (after the Release workflow has run once, so the
+branch exists):
+
+```bash
+cd ~/sam-scanner
+git status --short                 # tracked files must be unchanged; commit or undo edits first
+git fetch origin
+git checkout -B release origin/release
+ops/stamp-build.sh && docker compose -p sam-scanner up -d --build api worker
+ops/auto-update.sh && tail -3 logs/auto-update.log     # nothing to do yet: prints nothing
+crontab -e
+```
+
+Add this line in the editor (the PATH line lets cron find docker; on macOS with
+Docker Desktop keep `/usr/local/bin`):
+
+```cron
+PATH=/usr/local/bin:/usr/bin:/bin
+*/15 * * * * cd "$HOME/sam-scanner" && ops/auto-update.sh >/dev/null 2>&1
+```
+
+On Windows with WSL, use Task Scheduler instead: a task every 15 minutes running
+`wsl.exe -e sh -lc "cd ~/sam-scanner && ops/auto-update.sh"`.
+
+To stop it: remove the cron line (`crontab -e`). Settings it reads, all optional:
+`DEPLOY_BRANCH` (release), `HEALTH_URL` (http://127.0.0.1:8000/health),
+`HEALTH_WAIT` (240 seconds), `COMPOSE_PROJECT` (sam-scanner).
