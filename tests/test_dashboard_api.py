@@ -255,6 +255,28 @@ def test_system_down_when_no_recent_success(client):
     assert s["status"] == "down" and "laptop" in s["problems"][0]
 
 
+@pytest.mark.parametrize("status", ["ok", "skipped"])
+def test_system_shows_recent_import_without_clearing_outage(status):
+    _run("cycle", "ok", 23)
+    _run("ingest_bulk", status, 0.25)
+    s = api_mod._system(NOW)
+    assert s["status"] == "down"
+    assert "file check finished 14 min ago" in s["problems"][0]
+    assert "laptop" in api_mod._system(NOW + timedelta(hours=1))["problems"][0]
+    _run("cycle", "ok", 0.1)
+    assert api_mod._system(NOW)["status"] == "ok"
+
+
+def test_failed_cycle_after_import_does_not_suggest_recovery():
+    _run("cycle", "ok", 23)
+    _run("ingest_bulk", "ok", 0.25)
+    _run("cycle", "failed", 0.1, error="failed step")
+    s = api_mod._system(NOW)
+    assert s["status"] == "down"
+    assert "file check finished" not in s["problems"][0]
+    assert any("failed step" in msg for msg in s["problems"])
+
+
 def test_health_is_public_and_minimal(client):
     _run("cycle", "ok", 1)
     r = client.get("/health")
