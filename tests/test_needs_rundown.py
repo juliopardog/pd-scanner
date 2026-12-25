@@ -46,36 +46,39 @@ def test_rundown_groups_counts_and_soonest_deadline(client):
     seed(notice("n1", response_deadline=NOW + timedelta(days=10)),
          notice("n2", response_deadline=NOW + timedelta(days=4)),
          notice("n3", response_deadline=NOW + timedelta(days=30)),
-         notice("n4", response_deadline=NOW + timedelta(days=20)))
-    a = propose(client, "n1", "no_bid", SPIN_A)
-    b = propose(client, "n2", "no_bid", SPIN_B)
+         notice("n4", response_deadline=NOW + timedelta(days=20)),
+         notice("n5", response_deadline=NOW + timedelta(days=2)))
+    a = propose(client, "n1", "research", SPIN_A)
+    b = propose(client, "n2", "research", SPIN_B)
     c = propose(client, "n3", "bid", "Core IT hardware, SDVOSB set-aside, distributor has stock.")
     d = propose(client, "n4", "research", "Need the brand list from the attachment first.",
                 headers=bot("partner-finder"))
+    propose(client, "n5", "no_bid", SPIN_A)            # Dec 24: no-bids are left off this list
     ask(client, "n3")
     out = rundown(client)
     r = out["rundown"]
     assert r["kinds"]["proposals"] == 4 and r["kinds"]["questions"] == 1 and r["kinds"]["staged"] == 0
     assert r["kinds"]["proposal_bids"] == 4
+    assert out["counts"] == {"proposals": 4, "questions": 1, "bids": 4}
     assert r["kinds"]["questions_next_due"][:10] == (NOW + timedelta(days=30)).date().isoformat()
     by_status = {g["status"]: g for g in r["by_status"]}
-    assert [g["status"] for g in r["by_status"]] == ["bid", "research", "no_bid"]
-    assert by_status["no_bid"]["count"] == 2 and sorted(by_status["no_bid"]["ids"]) == sorted([a, b])
-    assert by_status["no_bid"]["next_due"][:10] == (NOW + timedelta(days=4)).date().isoformat()
+    assert [g["status"] for g in r["by_status"]] == ["bid", "research"]
+    assert by_status["research"]["count"] == 3 and sorted(by_status["research"]["ids"]) == sorted([a, b, d])
+    assert by_status["research"]["next_due"][:10] == (NOW + timedelta(days=4)).date().isoformat()
     bots = {g["bot"]: g["count"] for g in r["by_bot"]}
     assert bots == {"grok-test": 3, "partner-finder": 1}
     spin = r["by_reason"][0]
-    assert spin["key"] == "spin" and spin["count"] == 2 and spin["statuses"] == ["no_bid"]
+    assert spin["key"] == "spin" and spin["count"] == 2 and spin["statuses"] == ["research"]
     assert spin["label"] == "USAC SPIN (E-Rate Form 498)"
-    # The bids that need a real decision come first; plain no-bids last.
-    assert [i["notice_id"] for i in out["items"]] == ["n3", "n4", "n2", "n1"]
-    assert out["items"][2]["proposals"][0]["reason_key"] == "spin"
+    # The bids that need a real decision come first (a question, then bid, then research).
+    assert [i["notice_id"] for i in out["items"]] == ["n3", "n2", "n1", "n4"]
+    assert out["items"][1]["proposals"][0]["reason_key"] == "spin"
     assert {p["id"] for i in out["items"] for p in i["proposals"]} == {a, b, c, d}
 
 
 def test_plain_needs_julio_is_unchanged_for_bots(client):
     seed(notice("n1", response_deadline=NOW + timedelta(days=3)), notice("n2", response_deadline=NOW + timedelta(days=9)))
-    propose(client, "n1", "no_bid", SPIN_A)
+    propose(client, "n1", "research", SPIN_A)
     propose(client, "n2", "bid", "Core IT hardware, SDVOSB set-aside, distributor has stock.")
     out = client.get("/needs-julio", headers=BOT).json()
     assert "rundown" not in out

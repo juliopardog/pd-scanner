@@ -1938,7 +1938,8 @@ class AnnotationIn(BaseModel):
 
 
 @app.post("/opportunities/{notice_id}/annotations", status_code=201)
-def add_annotation(notice_id: str, body: AnnotationIn, who: str = Depends(caller)) -> dict:
+def add_annotation(notice_id: str, body: AnnotationIn, background: BackgroundTasks,
+                   who: str = Depends(caller)) -> dict:
     pid = _profile_id(body.profile_id)
     notice_id = _require_notice(notice_id)
     from .recheck import current_version
@@ -1948,7 +1949,16 @@ def add_annotation(notice_id: str, body: AnnotationIn, who: str = Depends(caller
                                                       kind=body.kind, fit_score=body.fit_score,
                                                       body=body.body, data=body.data,
                                                       notice_version=version)).inserted_primary_key[0]
-    return {"ok": True, "id": aid, "notice_version": version}
+    out = {"ok": True, "id": aid, "notice_version": version}
+    # Dec 24 rule: a bot's LEAN BID fit assessment waits on Julio as a bid proposal.
+    # Runs after the note is committed and never raises, so the note always saves.
+    from . import bidrecord
+    lean = bidrecord.propose_lean_from_note(notice_id, who, body.kind, body.body, body.data)
+    if lean:
+        out["lean_bid_proposal_id"] = lean["id"]
+        from .record_api import _deliver
+        background.add_task(_deliver)
+    return out
 
 
 # ------------------------------------------------------------- profiles ---

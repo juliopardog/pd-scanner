@@ -40,7 +40,8 @@ class AnswerIn(BaseModel):
 
 
 class ProposalIn(BaseModel):
-    status: Literal["bid", "no_bid", "research", "cancelled", "interested"]
+    # "lean_bid" / "lean bid" / "lean-bid" is stored as a bid proposal marked LEAN BID (Dec 24 rule).
+    status: Literal["bid", "no_bid", "research", "cancelled", "interested", "lean_bid", "lean bid", "lean-bid"]
     reason: str = Field(min_length=1, max_length=4000)
     notice_version: Optional[int] = Field(default=None, ge=1)          # optional: the version you read
 

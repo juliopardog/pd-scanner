@@ -294,17 +294,29 @@ When you are not sure, you can still propose instead and let Julio decide:
 
 ```
 POST /opportunities/{id}/status-proposals
-{"status": "bid" | "research" | "interested" | "no_bid" | "cancelled", "reason": "why, in one or two sentences"}
+{"status": "bid" | "lean_bid" | "research" | "interested" | "no_bid" | "cancelled", "reason": "why, in one or two sentences"}
 ```
 
 Julio accepts or rejects it on his phone. If he accepts, it becomes the bid's status.
 Your newer proposal on the same bid replaces your older pending one.
 
+**Lean bids (Dec 24 rule).** A lean bid is a `bid` proposal whose reason starts with
+`LEAN BID`. You can send `"status": "lean_bid"` (or `"lean bid"`): it is stored as
+`status: "bid"` and `LEAN BID: ` is put in front of your reason unless it already
+starts that way. A `fit_assessment` note whose call is a lean bid ("Recommendation:
+LEAN BID ...") files that proposal for you: the note response then has
+`lean_bid_proposal_id`. It is skipped when the lead already has any pending
+proposal (any status), is already bid, won, cancelled or rejected, or you already
+filed the same note. It never sets a status and never changes a stored proposal.
+A note that says only "review" or "conditional" does not count.
+
 A bid, research or interested proposal also shows in Approvals (type
 `status_proposal`; the response's `action_id` is that item). Approving it there
 accepts your proposal, skipping it rejects it, and deciding the proposal anywhere
 closes the item. You can't stage or edit that item yourself through `/actions`:
-propose again instead. No-bid and cancelled proposals stay in Needs the team only.
+propose again instead. No-bid and cancelled proposals don't show in Approvals or in
+Needs the team (`GET /needs-julio`) since Julio's Dec 24 rule; they stay pending and
+are still listed by `GET /status-proposals` and in the lead's brief.
 
 Bots cannot do these. Each attempt gets a 403:
 - decide a proposal;
@@ -689,7 +701,7 @@ is the item's `action_type`; `notice_id` is null for standalone items.
 
 - `GET /research` is the research library (section 2b). Check it before you research.
 - `GET /command-center` is one read-only call with Needs the team (Needs Julio before Dec 23), open bids (soonest first) and recent award research.
-- `GET /needs-julio` lists everything waiting on Julio (pending proposals and open questions), soonest deadline first. `?rundown=true` (the dashboard's view) adds counts grouped by kind, status, bot and reason and puts questions and bid proposals first. Julio can accept or reject a whole group with `POST /status-proposals/decide-many` (owner only): each proposal is decided, evented (`status.decided`) and audited exactly as a single `PATCH /status-proposals/{id}`.
+- `GET /needs-julio` lists everything waiting on Julio (pending bid, lean bid, research and interested proposals, and open questions; no-bid and cancelled proposals are left off since Dec 24), soonest deadline first. `?rundown=true` (the dashboard's view) adds counts grouped by kind, status, bot and reason and puts questions and bid proposals first. Julio can accept or reject a whole group with `POST /status-proposals/decide-many` (owner only): each proposal is decided, evented (`status.decided`) and audited exactly as a single `PATCH /status-proposals/{id}`.
 - `GET /opportunities?...` is the search (see `/docs` locally).
 - `GET /opportunities/{id}/documents` returns the attachment text. It is large: read it only when the brief is not enough.
 - `GET /opportunities/{id}/awards` returns the USAspending award history and `comps` (pricing comps, top 5). Every `GET /opportunities` item also carries `comps` (top 3).
