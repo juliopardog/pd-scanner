@@ -140,6 +140,27 @@ function botRecap(moves) {
     </div>`;
 }
 
+/** Lean bids waiting on Julio (Dec 24 rule: a lean bid is a bid proposal whose reason
+ * says LEAN BID). Read-only: Accept or Reject is on Needs the team and Approvals. */
+const LEAN_RX = /\blean[\s\-_]*bids?\b/i;
+
+function leanBids(needs) {
+  const rows = ((needs && needs.items) || []).flatMap((i) => (i.proposals || [])
+    .filter((p) => p.status === "bid" && LEAN_RX.test(p.reason || ""))
+    .map((p) => ({ ...p, title: i.title, due: i.due })));
+  if (!rows.length) return "";
+  return html`
+    <div class="section-head section" data-lean-bids><h2>Lean bids <span class="tabular muted">${num(rows.length)}</span></h2>
+      <a class="small" href="#/needs">Needs the team →</a></div>
+    <p class="small muted" style="margin-top:0">A bot leans toward bidding these and is waiting on your call.</p>
+    <div class="card flush list">${rows.map((p) => html`
+      <a class="list-item" href="#/opp/${encodeURIComponent(p.notice_id)}" style="display:block">
+        <div class="t">${p.title || p.notice_id}</div>
+        <div class="s">Proposed by ${p.author} · ${ago(p.created_at)}${p.due ? html` · ${due(p.due)}` : ""}</div>
+        <div class="s muted">${(p.reason || "").length > 200 ? p.reason.slice(0, 200) + "…" : p.reason}</div>
+      </a>`)}</div>`;
+}
+
 function isPast(iso) { return !!iso && new Date(iso).getTime() < Date.now(); }
 
 function pursuingStrip(items) {
@@ -237,10 +258,12 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       get("/submitted-bids").catch(() => ({ items: [] })),
       // Open leads the Dec 22 rules rejected (an older server just shows none).
       get("/rejects/new-rules", { limit: 10 }).catch(() => null),
+      // Proposals waiting on Julio, for the Lean bids list (an older server just shows none).
+      get("/needs-julio").catch(() => null),
     ]);
   }
 
-  function draw([sys, act, picks, maybes, pursuing, interested, research, tracking, rejected, moves, submitted, ruleRejects]) {
+  function draw([sys, act, picks, maybes, pursuing, interested, research, tracking, rejected, moves, submitted, ruleRejects, needs]) {
     // A bid he marked submitted leaves Pursuing for the Submitted tab (a Won stays in Pursuing).
     const sent = new Set(((submitted && submitted.items) || []).map((b) => b.notice_id));
     pursuing = { ...pursuing, items: pursuing.items.filter((o) => !(o.label === "bid" && sent.has(o.notice_id))) };
@@ -343,6 +366,8 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
           <div class="card">
             ${events.length ? timeline(events) : empty("Quiet since your last visit.", "No scans, alerts or bot actions in this window.")}
           </div>
+
+          ${leanBids(needs)}
 
           ${botRecap(moves)}
 

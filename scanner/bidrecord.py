@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -313,8 +314,23 @@ def award_evidence(conn, notice_id: str) -> Optional[str]:
     return None
 
 
+# Dec 24 rule: a lean bid is filed as a "bid" proposal whose reason says LEAN BID.
+LEAN_STATUSES = ("lean_bid", "lean bid", "lean-bid")
+LEAN_PREFIX = "LEAN BID"
+_LEAN_RX = re.compile(r"\blean[\s\-_]*bids?\b", re.I)
+
+
+def is_lean_reason(reason: Optional[str]) -> bool:
+    return bool(_LEAN_RX.search(reason or ""))
+
+
 def propose_status(notice_id: str, author: str, status: str, reason: str, conn=None,
                    emit_events: bool = True, notice_version: Optional[int] = None) -> dict:
+    if (status or "").strip().lower() in LEAN_STATUSES:
+        status = "bid"
+        text = " ".join((reason or "").split())
+        if len(text) >= 10 and not text.lstrip("🟡 ").upper().startswith(LEAN_PREFIX):
+            reason = f"{LEAN_PREFIX}: {text}"
     if status not in STATUSES:
         raise RecordError(422, f"status must be one of: {', '.join(STATUSES)}")
     reason = " ".join((reason or "").split())
@@ -357,6 +373,65 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
         return run(conn)
     with engine.begin() as c:
         return run(c)
+
+
+POSITIVE_STATUSES = ("bid", "research", "interested")
+LEAN_EXCERPT = 300
+# A lead already decided this way gets no lean-bid proposal from a note.
+_NO_LEAN_LABELS = ("bid", "won", "cancelled") + tuple(REJECTION_LABELS)
+
+
+def _says_lean_bid(body: Optional[str], data) -> bool:
+    """The note itself says "lean bid", in its body or a structured call field.
+    bidcall also reads "review" and "conditional" as lean; those don't count here."""
+    if is_lean_reason(body):
+        return True
+    from . import bidcall
+    d = bidcall._coerce_data(data)
+    if not isinstance(d, dict):
+        return False
+    blobs = [d] + [v for v in d.values() if isinstance(v, dict)]
+    return any(isinstance(b.get(k), str) and is_lean_reason(b.get(k))
+               for b in blobs for k in bidcall._DATA_KEYS)
+
+
+def propose_lean_from_note(notice_id: str, author: str, kind: Optional[str], body: Optional[str],
+                           data: Optional[dict] = None) -> Optional[dict]:
+    """A bot's fit assessment that calls LEAN BID becomes a pending "bid" proposal
+    marked LEAN BID (Dec 24 rule), so it waits on Julio in Needs the team and
+    Approvals. Never sets a status and never changes a stored proposal: skipped
+    when the lead has any pending proposal (any status, any bot), when it is already
+    bid, won, cancelled or rejected, or when this bot already filed this same note.
+    Only a note that actually says "lean bid" counts (not "review" or "conditional").
+    Never raises: the note is already saved and must stay saved."""
+    try:
+        if kind != "fit_assessment":
+            return None
+        from . import bidcall
+        if bidcall.classify(body, data) != bidcall.LEAN or not _says_lean_bid(body, data):
+            return None
+        from .credentials import owner_names
+        if author in owner_names():
+            return None
+        excerpt = _clip(body, LEAN_EXCERPT) or ""
+        reason = _clip(f"{LEAN_PREFIX} (from {author}'s fit assessment, for Julio's approval): {excerpt}", 1000)
+        with engine.begin() as c:
+            # Any pending proposal, from any bot, blocks it: filing would supersede
+            # that bot's own pending one, and nothing here may change a stored proposal.
+            if c.execute(select(status_proposals.c.id).where(
+                    status_proposals.c.notice_id == notice_id,
+                    status_proposals.c.state == "pending").limit(1)).first():
+                return None
+            if live_label(c, notice_id) in _NO_LEAN_LABELS:
+                return None
+            if c.execute(select(status_proposals.c.id).where(
+                    status_proposals.c.notice_id == notice_id, status_proposals.c.author == author,
+                    status_proposals.c.reason == reason).limit(1)).first():
+                return None
+            return propose_status(notice_id, author, "bid", reason, conn=c)
+    except Exception:
+        log.exception("lean-bid proposal from a note on %s failed; the note is saved", notice_id)
+        return None
 
 
 def _proposal(r) -> dict:
@@ -828,12 +903,16 @@ def recent_research(limit: int = 10) -> dict:
 # ----------------------------------------------------------- needs julio ---
 
 def needs_julio(limit: int = 200, rundown: bool = False) -> dict:
-    """Pending status proposals and open questions, grouped by bid, soonest first.
-    With `rundown`, also a grouped summary (needs_rundown) and the bids in decision
-    order: questions and bid proposals first, plain no-bids last."""
+    """Pending positive status proposals (bid, lean bid, research, interested) and open
+    questions, grouped by bid, soonest first. Julio's Dec 24 rule: no-bid and cancelled
+    proposals are left off this list (display only; they stay pending and show in
+    GET /status-proposals and the lead's brief). With `rundown`, also a grouped summary
+    (needs_rundown) and the bids in decision order: questions and bid proposals first."""
     with engine.connect() as conn:
         props = [_proposal(r) for r in conn.execute(
-            select(status_proposals).where(status_proposals.c.state == "pending").order_by(status_proposals.c.id))]
+            select(status_proposals).where(status_proposals.c.state == "pending",
+                                           status_proposals.c.status.in_(POSITIVE_STATUSES))
+            .order_by(status_proposals.c.id))]
         qs = [fact_row(r) for r in conn.execute(
             select(bid_facts).where(bid_facts.c.kind == "question_for_julio", bid_facts.c.resolved_at.is_(None),
                                     bid_facts.c.superseded_by_id.is_(None)).order_by(bid_facts.c.id))]
