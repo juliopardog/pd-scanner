@@ -325,7 +325,11 @@ def test_bots_can_propose_cancelled_and_julio_accepts():
                    headers=BOT)
         assert r.status_code == 201, r.text
         pid_ = r.json()["id"]
-        assert c.get("/needs-julio", headers=OWNER).json()["items"][0]["proposals"][0]["status"] == "cancelled"
+        # Dec 24: Needs the team shows positive proposals only; a cancelled one stays pending
+        # in GET /status-proposals and Julio can still decide it.
+        assert c.get("/needs-julio", headers=OWNER).json()["counts"]["proposals"] == 0
+        pending = c.get("/status-proposals", headers=OWNER).json()["items"]
+        assert [(p["id"], p["status"]) for p in pending] == [(pid_, "cancelled")]
         r = c.patch(f"/status-proposals/{pid_}", json={"decision": "accept"}, headers=OWNER)
         assert r.status_code == 200, r.text
         assert c.get("/opportunities/n1", headers=BOT).json()["status_now"]["status"] == "cancelled"
