@@ -188,3 +188,16 @@ def test_needs_page_is_named_for_the_team():
     needs = (JS / "views" / "needs.js").read_text()
     assert ">Needs the team<" in needs and ">Needs Julio<" not in needs
     assert '"/needs-julio?rundown=true"' in needs
+
+
+def test_brief_lists_lean_bids_waiting_on_julio():
+    """Dec 24: lean bids (bid proposals whose reason says LEAN BID) show on the Brief,
+    read from Needs the team, each linked to its lead. No-bids are not on Needs the team."""
+    brief = (JS / "views" / "brief.js").read_text(encoding="utf-8")
+    assert "Lean bids" in brief and "data-lean-bids" in brief
+    assert 'get("/needs-julio").catch(() => null)' in brief
+    assert 'p.status === "bid" && LEAN_RX.test(p.reason' in brief
+    assert "${leanBids(needs)}" in brief
+    assert 'href="#/opp/${encodeURIComponent(p.notice_id)}"' in brief
+    needs = (JS / "views" / "needs.js").read_text(encoding="utf-8")
+    assert "Accept all no-bids" not in needs
