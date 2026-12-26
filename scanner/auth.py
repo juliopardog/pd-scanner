@@ -73,6 +73,19 @@ def make_session(user: str, secret: str, password_hash: str, days: int = SESSION
     return f"{body}.{sig}"
 
 
+def session_claimed_user(token: str | None) -> str | None:
+    """The user a cookie says it is for, before any check, to pick which password it
+    must match. Never trust it on its own: read_session() verifies it."""
+    if not token or "." not in token:
+        return None
+    try:
+        data = json.loads(_unb64(token.partition(".")[0]))
+    except (ValueError, TypeError):
+        return None
+    u = data.get("u") if isinstance(data, dict) else None
+    return u if isinstance(u, str) and u else None
+
+
 def read_session(token: str | None, secret: str, password_hash: str,
                  now: float | None = None) -> str | None:
     """-> user name if the cookie is genuine, unexpired and for the current password."""

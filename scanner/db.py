@@ -1556,6 +1556,25 @@ contract_drafts = Table(
     Column("updated_by", String(64)),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
 )
+# People on the team who sign in to the dashboard (Dec 26), like IAM users. Julio is the
+# root account (SCANNER_DASHBOARD_USER) and is not a row here, so no profile can change him.
+# A removed profile keeps its row so its name in the audit log still means someone.
+team_profiles = Table(
+    "team_profiles", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("username", String(32), nullable=False, unique=True),
+    Column("display_name", String(120), nullable=False),
+    Column("email", String(254), nullable=True),
+    Column("role", String(16), nullable=False),              # viewer | member | admin
+    Column("password_hash", String(255), nullable=True),     # set on the laptop; never through the API
+    Column("active", Boolean, nullable=False, default=True),
+    Column("created_by", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_by", String(64)),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+    Column("last_login_at", DateTime(timezone=True), nullable=True),
+    Column("removed_at", DateTime(timezone=True), nullable=True),
+)
 # Every change to a blocker or a draft, so an overwrite never loses earlier text.
 contract_item_history = Table(
     "contract_item_history", metadata,
@@ -1820,6 +1839,7 @@ def ensure_schema() -> None:
         if "for_person" not in {c["name"] for c in inspect(conn).get_columns("contract_drafts")}:
             conn.execute(text("ALTER TABLE contract_drafts ADD COLUMN for_person VARCHAR(64)"))
         contract_item_history.create(conn, checkfirst=True)
+        team_profiles.create(conn, checkfirst=True)
         # Dec 26: prescreen verdicts remember which prompt made them, so a better prompt re-asks.
         if "prompt_version" not in {c["name"] for c in inspect(conn).get_columns("prescreen_results")}:
             conn.execute(text("ALTER TABLE prescreen_results ADD COLUMN prompt_version INTEGER"))

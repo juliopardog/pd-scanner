@@ -118,6 +118,57 @@ def _bakeoff(a) -> None:
         raise SystemExit(str(e))
 
 
+
+def _team_cmd(a) -> None:
+    """Laptop side of team profiles. Changes are signed "julio (laptop)" in the audit log."""
+    import getpass
+    from datetime import datetime, timezone
+    from . import audit, profiles
+    by = f"{profiles.root_name()} (laptop)"
+
+    def log(event: str, detail: dict) -> None:
+        audit.write(dict(at=datetime.now(timezone.utc), actor=by, actor_kind="human", event=event, method="CLI",
+                         path=f"cli:team {a.action}", status=200, request=detail))
+
+    try:
+        if a.action == "list":
+            for p in profiles.listing(include_removed=True):
+                state = "removed" if p["removed"] else ("on" if p["active"] else "off")
+                pw = "password set" if p["password_set"] else "no password yet"
+                print(f"{p['username']:<20} {p['role']:<7} {state:<8} {pw:<16} {p['email'] or ''}  {p['display_name']}")
+            return
+        if not a.username:
+            raise SystemExit("give the profile's username")
+        if a.action == "create":
+            out = profiles.create({"username": a.username, "display_name": a.name or a.username,
+                                   "email": a.email, "role": a.role}, by)
+            log("CLI team create", {k: out[k] for k in ("username", "role", "email")})
+            print(f"Made {out['username']} ({out['role']}). Next: python -m scanner team set-password {out['username']}")
+        elif a.action == "set-password":
+            pw = getpass.getpass(f"New password for {a.username} (12+ characters): ")
+            if pw != getpass.getpass("Again: "):
+                raise SystemExit("the two didn't match; nothing changed")
+            profiles.set_password(a.username, pw, by)
+            log("CLI team set-password", {"username": a.username})      # never the password itself
+            print(f"Password set. {a.username} is signed out everywhere and signs in with the new one.")
+        elif a.action == "role":
+            if not a.role:
+                raise SystemExit("give --role viewer, member or admin")
+            out = profiles.change(a.username, {"role": a.role}, by)
+            log("CLI team role", {"username": a.username, "role": a.role})
+            print(f"{out['username']} is now {out['role']}.")
+        elif a.action in ("disable", "enable"):
+            out = profiles.change(a.username, {"active": a.action == "enable"}, by)
+            log(f"CLI team {a.action}", {"username": a.username})
+            print(f"{out['username']} is {'on' if out['active'] else 'off'}.")
+        elif a.action == "remove":
+            profiles.remove(a.username, by)
+            log("CLI team remove", {"username": a.username})
+            print(f"Removed {a.username}. Its name stays in the audit log.")
+    except profiles.ProfileError as e:
+        raise SystemExit(e.message)
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="scanner")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -211,6 +262,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--apply", action="store_true", help="write the changes (default: report only)")
     sub.add_parser("deliver-events", help="send queued bot webhook deliveries now")
     sub.add_parser("orphans", help="list rows pointing at a lead that no longer exists (read-only)")
+    p = sub.add_parser("team", help="team profiles: list | create | set-password | role | disable | enable | remove")
+    p.add_argument("action", choices=["list", "create", "set-password", "role", "disable", "enable", "remove"])
+    p.add_argument("username", nargs="?")
+    p.add_argument("--name", help="display name (create)")
+    p.add_argument("--email", help="their Pardo Digital address (create)")
+    p.add_argument("--role", choices=["viewer", "member", "admin"], help="create: default viewer; role: the new one")
     p = sub.add_parser("mailbox-drafts", help="put ready contract drafts into the business mailbox's drafts now "
                                               "(never sends)")
     p.add_argument("--dry-run", action="store_true", help="list what would go in; touch nothing")
@@ -414,6 +471,8 @@ def main(argv: list[str] | None = None) -> None:
                   "to .env and restart the worker.")
         else:
             print("NOT PASSED: leave the screen in shadow mode.")
+    elif a.cmd == "team":
+        _team_cmd(a)
     elif a.cmd == "orphans":
         from .orphans import print_report
         print_report()
