@@ -1483,6 +1483,39 @@ action_events = Table(
     Column("note", Text, nullable=True),
 )
 
+# Contract work record (scanner/work_record.py): one row per contract being
+# worked, for the parts no other table holds (how to submit, who owns it, what's
+# drafted / done / blocking, the next step, BidSculper's full requirements list).
+# Solicitation number, agency, set-aside, due date and Q&A deadline are read
+# from the lead and the deadline tables, never copied here. Every overwrite also
+# writes a contract_work_record_history row, so earlier text is never lost.
+contract_work_records = Table(
+    "contract_work_records", metadata,
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), primary_key=True),
+    Column("submission_method", String(16), nullable=True),     # portal | email | hard_copy
+    Column("submission_detail", Text, nullable=True),           # portal name / URL, email address, mail-to
+    Column("team_owner", String(120), nullable=True),
+    Column("drafted", Text, nullable=True),
+    Column("done", Text, nullable=True),
+    Column("blocking", Text, nullable=True),
+    Column("next_step", Text, nullable=True),
+    Column("requirements", Text, nullable=True),                # BidSculper's full requirements list
+    Column("updated_by", String(64), nullable=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+contract_work_record_history = Table(
+    "contract_work_record_history", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("field", String(32)),
+    Column("old_value", Text, nullable=True),
+    Column("new_value", Text, nullable=True),
+    Column("changed_by", String(64)),
+    Column("changed_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
 _url = make_url(settings.database_url)
 _postgres = _url.get_backend_name() == "postgresql"
 if _postgres and _url.get_driver_name() in ("psycopg", "psycopg2") and "connect_timeout" not in _url.query:
@@ -1723,6 +1756,9 @@ def ensure_schema() -> None:
         # Waiting on Julio: new tables only; leads and statuses are not altered.
         action_items.create(conn, checkfirst=True)
         action_events.create(conn, checkfirst=True)
+        # Contract work record: new tables only; leads, facts and statuses are not altered.
+        contract_work_records.create(conn, checkfirst=True)
+        contract_work_record_history.create(conn, checkfirst=True)
 
 
 def _wait_for_postgres(db, timeout: float = 180) -> None:

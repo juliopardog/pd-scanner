@@ -2510,6 +2510,10 @@ app.include_router(_portal_email_router(auth))
 from .actions_api import make_router as _actions_router  # noqa: E402
 app.include_router(_actions_router(auth, lambda nid: _require_notice(nid)))
 
+# ---- Contract work record: the 12 fields per contract being worked (scanner/work_record.py) ----
+from .work_record import make_router as _work_record_router  # noqa: E402
+app.include_router(_work_record_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
+
 # The dashboard (installable web app). Mounted last so API routes win.
 if STATIC_DIR.is_dir():
     app.mount("/app", StaticFiles(directory=STATIC_DIR, html=True), name="app")

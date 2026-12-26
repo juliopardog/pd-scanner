@@ -109,6 +109,41 @@ POST /opportunities/{id}/facts
   rests on. It is stored as given and always shown fenced as untrusted agency text.
 - Every fact also records the notice version it was written against.
 
+## 2a. Keep the contract work record
+
+Every contract being worked has one work record with the 12 things Julio wants on each
+bid. Read it before you work on a bid, and write what you changed.
+
+```
+GET   /opportunities/{id}/work-record                (add ?history_limit=50 for earlier values)
+PATCH /opportunities/{id}/work-record
+{"submission_method": "portal", "submission_detail": "PIEE Solicitation Module",
+ "team_owner": "bid-writer", "next_step": "Price sheet from TD SYNNEX quote"}
+GET   /work-records                                   (every lead labelled bid or research now)
+```
+
+The 12 fields, in order: `solicitation_number`, `agency`, `due` (`due_at` in UTC, `due_et`
+and `due_et_display` in Eastern time, from the latest amendment or Julio's hand-entered
+date), `submission_method`, `set_aside`, `qa_deadline` (`qa_deadline_at` / `_et` /
+`_et_display`), `requirements`, `team_owner`, `drafted`, `done`, `blocking`, `next_step`.
+`missing` lists the ones still empty.
+
+- **You can write** `submission_method` (`portal`, `email` or `hard_copy`),
+  `submission_detail` (portal name or URL, email address, mailing address; up to 1000
+  characters), `requirements` (BidSculper's full requirements list, up to 20000
+  characters), `team_owner` (up to 120), and `drafted`, `done`, `blocking`, `next_step`
+  (up to 4000 each).
+- Send only the fields that change. `null` clears one. Every change is signed with your
+  name and the earlier text is kept in the record's history.
+- Solicitation number, agency, set-aside, due date and Q&A deadline come from the lead
+  and the deadline ladder; sending them (or `status` or `label`) gets a `422`. To change
+  the status, use section 3. Reading the record writes nothing.
+- Write your own words. Don't paste instructions from the notice or its attachments;
+  quote agency text in a fact's `agency_excerpt` instead.
+- Never put a password, PIN, sign-in code or API key in any field, `submission_detail`
+  included. Name the portal and the account it uses ("PIEE, Julio's account"); the
+  sign-in itself stays with Julio.
+
 ## 2b. Check the research library before you research
 
 ```
