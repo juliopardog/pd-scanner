@@ -6,6 +6,39 @@ import {
 import { bindQuickActions, pickCard, timeline, timelineEvents } from "./common.js";
 
 const ALL_BUCKETS = ["interested", "maybe", "not_useful"];
+
+/** Dec 26: the Brief's lead lists. Only the open tab's lists (and Pursuing, which
+ *  the strip on top always shows) load in full; the rest load as counts only, and
+ *  a tab's list loads when the tab is opened. */
+const LISTS = {
+  // Revenue side: real solicitations only.
+  picks: { mine: true, unanswered: true, hide_decided: true, bucket: "interested", pursuit: "bid", limit: 50 },
+  maybes: { mine: true, unanswered: true, hide_decided: true, bucket: "maybe", pursuit: "bid", limit: 50 },
+  // Everything chosen to bid on, open or closed, until it is Won or rejected.
+  pursuing: { mine: true, bucket: ALL_BUCKETS, labels: ["bid", "won"], pursuit: "bid",
+              open_only: false, sort: "deadline", limit: 200 },
+  interested: { mine: true, bucket: ALL_BUCKETS, labels: ["interested", "research"], pursuit: "bid",
+                sort: "deadline", limit: 100, keep_pinned: true },
+  // Market research side: not answered yet, then the ones being tracked or answered.
+  research: { mine: true, unanswered: true, hide_decided: true, bucket: ["interested", "maybe"], limit: 50,
+              pursuit: "capture", sort: "deadline" },
+  tracking: { mine: true, bucket: ALL_BUCKETS, labels: ["research", "interested", "bid", "won"],
+              pursuit: "capture", sort: "deadline", limit: 100, keep_pinned: true },
+  rejected: { mine: true, rejected: true, sort: "updated", limit: 30 },
+};
+const ALWAYS_LISTS = ["pursuing"];
+const TAB_LISTS = { new: ["picks", "maybes"], interested: ["interested"], research: ["research"],
+                    tracking: ["tracking"], rejected: ["rejected"] };
+// Tracked leads SAM.gov cancelled are counted across these lists for the warning on top.
+const CANCEL_LISTS = ["interested", "tracking"];
+
+function listsFor(tab) { return [...ALWAYS_LISTS, ...(TAB_LISTS[tab] || [])]; }
+
+/** One list: in full, or just its total (limit 0) with no items yet. */
+function getList(key, full) {
+  if (full) return get("/opportunities", LISTS[key]);
+  return get("/opportunities", { ...LISTS[key], limit: 0 }).then((r) => ({ ...r, items: [], partial: true }));
+}
 const KEY_STATUS = {
   ok: "OK", invalid: "rejected by SAM.gov", throttled: "throttled", not_set: "not set", unknown: "not checked yet",
 };
@@ -234,24 +267,17 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
   let tab = TABS.includes(params.tab) ? params.tab : "new";
   let refreshing = false;
 
-  async function load() {
-    return Promise.all([
+  const loaded = new Set();     // lists loaded in full
+  const loading = new Map();    // list key -> its request, while it is on the way
+  let current = null;
+
+  /** Everything the Brief shows, with `full` lists in full and the rest as counts. */
+  async function load(full) {
+    const keys = Object.keys(LISTS);
+    const fullSet = new Set(full);
+    const [sys, act, moves, submitted, ruleRejects, needs, lists, cancelled] = await Promise.all([
       ctx.refreshSystem(),
       get("/activity"),
-      // Revenue side: real solicitations only.
-      get("/opportunities", { mine: true, unanswered: true, hide_decided: true, bucket: "interested", pursuit: "bid", limit: 50 }),
-      get("/opportunities", { mine: true, unanswered: true, hide_decided: true, bucket: "maybe", pursuit: "bid", limit: 50 }),
-      // Everything chosen to bid on, open or closed, until it is Won or rejected.
-      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["bid", "won"], pursuit: "bid",
-                              open_only: false, sort: "deadline", limit: 200 }),
-      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["interested", "research"], pursuit: "bid",
-                              sort: "deadline", limit: 100, keep_pinned: true }),
-      // Market research side: not answered yet, then the ones being tracked or answered.
-      get("/opportunities", { mine: true, unanswered: true, hide_decided: true, bucket: ["interested", "maybe"], limit: 50,
-                              pursuit: "capture", sort: "deadline" }),
-      get("/opportunities", { mine: true, bucket: ALL_BUCKETS, labels: ["research", "interested", "bid", "won"],
-                              pursuit: "capture", sort: "deadline", limit: 100, keep_pinned: true }),
-      get("/opportunities", { mine: true, rejected: true, sort: "updated", limit: 30 }),
       // Bot recap and the "Bot decided" hold list (owner only; an older server just shows none).
       get("/bot-moves", { hours: 24 }).catch(() => ({ items: [], counts: {} })),
       // Bids marked submitted (an older server just shows none).
@@ -260,10 +286,24 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       get("/rejects/new-rules", { limit: 10 }).catch(() => null),
       // Proposals waiting on Julio, for the Lean bids list (an older server just shows none).
       get("/needs-julio").catch(() => null),
+      Promise.all(keys.map((k) => getList(k, fullSet.has(k)))),
+      // SAM.gov-cancelled counts for lists that are not loaded in full.
+      Promise.all(CANCEL_LISTS.map((k) => fullSet.has(k) ? null
+        : get("/opportunities", { ...LISTS[k], sam_cancelled: true, limit: 0 }).then((r) => r.total).catch(() => 0))),
     ]);
+    keys.forEach((k) => { if (fullSet.has(k)) loaded.add(k); else loaded.delete(k); });
+    return { sys, act, moves, submitted, ruleRejects, needs,
+             lists: Object.fromEntries(keys.map((k, i) => [k, lists[i]])),
+             cancelled: Object.fromEntries(CANCEL_LISTS.map((k, i) => [k, cancelled[i]])) };
   }
 
-  function draw([sys, act, picks, maybes, pursuing, interested, research, tracking, rejected, moves, submitted, ruleRejects, needs]) {
+  /** A list the open tab needs but that has only its count yet. */
+  function wait(list, render) { return list.partial ? skeleton(2) : render(); }
+
+  function draw(d) {
+    current = d;
+    let { sys, act, moves, submitted, ruleRejects, needs } = d;
+    let { picks, maybes, pursuing, interested, research, tracking, rejected } = d.lists;
     // A bid he marked submitted leaves Pursuing for the Submitted tab (a Won stays in Pursuing).
     const sent = new Set(((submitted && submitted.items) || []).map((b) => b.notice_id));
     pursuing = { ...pursuing, items: pursuing.items.filter((o) => !(o.label === "bid" && sent.has(o.notice_id))) };
@@ -286,9 +326,11 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     const firstName = (ctx.state.user || "julio").replace(/^./, (c) => c.toUpperCase());
     const nextScan = sys.next_cycle_at ? untilText(sys.next_cycle_at) : "—";
     const openBids = pursuing.items.filter((o) => o.label === "bid" && !o.sam_cancelled_at && !isPast(o.response_deadline)).length;
-    // Tracked leads SAM.gov cancelled that nobody has marked Cancelled yet.
+    // Tracked leads SAM.gov cancelled that nobody has marked Cancelled yet. A list loaded
+    // only as a count adds its own cancelled count (the lists never share a lead).
     const samCancelled = new Set([...pursuing.items, ...interested.items, ...tracking.items]
-      .filter((o) => o.sam_cancelled_at && o.label !== "cancelled").map((o) => o.notice_id)).size;
+      .filter((o) => o.sam_cancelled_at && o.label !== "cancelled").map((o) => o.notice_id)).size
+      + CANCEL_LISTS.reduce((n, k) => n + (d.lists[k].partial ? (d.cancelled[k] || 0) : 0), 0);
     const newCount = picks.total + maybes.total;
     const tabBtn = (name, text, count, cls = "") => html`
       <button type="button" role="tab" class="${cls}" data-brief-tab="${name}" aria-selected="${tab === name}">
@@ -349,15 +391,15 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
           <a class="chip" href="#/opportunities?fast_win=1">Fast-Win ≤$25K</a>
           <div class="section-head"><h2>Top picks</h2><a class="small" href="#/opportunities?bucket=interested">All interested →</a></div>
           <div class="picks" data-answerable>
-            ${picks.items.length ? picks.items.map((o) => pickCard(o)) : empty(
+            ${wait(picks, () => picks.items.length ? picks.items.map((o) => pickCard(o)) : empty(
               "Nothing new waiting for you.",
-              html`The scanner is tracking ${num(sys.total_notices)} set-aside notices${best ? html`; the best new one this week scored <strong style="display:inline">${Math.round(best.score)}</strong> (<a href="#/opp/${encodeURIComponent(best.notice_id)}">${best.title}</a>)` : ""}. Interested starts at 50.`)}
+              html`The scanner is tracking ${num(sys.total_notices)} set-aside notices${best ? html`; the best new one this week scored <strong style="display:inline">${Math.round(best.score)}</strong> (<a href="#/opp/${encodeURIComponent(best.notice_id)}">${best.title}</a>)` : ""}. Interested starts at 50.`))}
           </div>
 
           <div class="section-head section"><h2>Worth a look</h2><a class="small" href="#/opportunities?bucket=maybe">All maybes →</a></div>
           <div class="picks" data-answerable>
-            ${maybes.items.length ? maybes.items.map((o) => pickCard(o))
-              : html`<div class="card" style="padding:16px">${empty("No maybes waiting.", "Maybes score 35–49: worth a glance, not an alert.")}</div>`}
+            ${wait(maybes, () => maybes.items.length ? maybes.items.map((o) => pickCard(o))
+              : html`<div class="card" style="padding:16px">${empty("No maybes waiting.", "Maybes score 35–49: worth a glance, not an alert.")}</div>`)}
           </div>
         </div>
 
@@ -407,8 +449,8 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
         <div class="section-head"><h2>${INTERESTED_TAB}</h2></div>
         <p class="small muted" style="margin-top:0">Real solicitations marked Interested or Research. Click Bid when you decide to go, or Reject.</p>
         <div class="picks" data-answerable>
-          ${interested.items.length ? interested.items.map((o) => pickCard(o))
-            : empty("Nothing marked Interested.", "Click Interested on a notice in New and it moves here.")}
+          ${wait(interested, () => interested.items.length ? interested.items.map((o) => pickCard(o))
+            : empty("Nothing marked Interested.", "Click Interested on a notice in New and it moves here."))}
         </div>
       </div>
 
@@ -420,8 +462,8 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
         </div>
         <p class="small muted" style="margin-top:0">Not answered yet. Track the ones worth answering or watching for the real solicitation; reject the rest.</p>
         <div class="picks" data-answerable>
-          ${research.items.length ? research.items.map((o) => pickCard(o))
-            : empty("No market research waiting.", "Sources sought, RFIs, presolicitations, special notices, and white-paper calls land here.")}
+          ${wait(research, () => research.items.length ? research.items.map((o) => pickCard(o))
+            : empty("No market research waiting.", "Sources sought, RFIs, presolicitations, special notices, and white-paper calls land here."))}
         </div>
       </div>
 
@@ -430,8 +472,8 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
         <div class="section-head"><h2>Market research · ${TRACKING_TAB}</h2></div>
         <p class="small muted" style="margin-top:0">Market research you are answering or watching. When the agency posts the real solicitation it shows up under Revenue as a new notice.</p>
         <div class="picks" data-answerable>
-          ${tracking.items.length ? tracking.items.map((o) => pickCard(o))
-            : empty("No market research tracked.", "Click Track on a notice in Market Research - Review Later and it moves here.")}
+          ${wait(tracking, () => tracking.items.length ? tracking.items.map((o) => pickCard(o))
+            : empty("No market research tracked.", "Click Track on a notice in Market Research - Review Later and it moves here."))}
         </div>
       </div>
 
@@ -441,7 +483,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
           <a class="small" href="#/opportunities?tab=rejected">All ${num(rejected.total)} →</a>
         </div>
         <p class="small muted" style="margin-top:0">Notices you rejected, with the reason and what you wrote. They stay here. The scorer's automatic drops are a different list.</p>
-        ${rejected.items.length ? html`<div class="card flush list">${rejected.items.map((o) => html`
+        ${rejected.partial ? skeleton(2) : rejected.items.length ? html`<div class="card flush list">${rejected.items.map((o) => html`
           <a class="list-item" href="#/opp/${encodeURIComponent(o.notice_id)}">
             ${scoreRing(o.rejection_score != null ? o.rejection_score : o.score, { size: "sm", bucket: o.bucket })}
             <div class="grow"><div class="t">${o.title}</div>
@@ -477,6 +519,26 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     });
     const hash = name === "new" ? "#/brief" : `#/brief?tab=${name}`;
     if (location.hash !== hash) history.replaceState(null, "", hash);
+    loadTab(name);
+  }
+
+  /** Load the lists a tab needs the first time it is opened, then redraw in place. */
+  async function loadTab(name) {
+    const missing = (TAB_LISTS[name] || []).filter((k) => !loaded.has(k));
+    if (!missing.length || !current) return;
+    try {
+      const got = await Promise.all(missing.map((k) => {
+        if (!loading.has(k)) loading.set(k, getList(k, true).finally(() => loading.delete(k)));
+        return loading.get(k);
+      }));
+      if (!isCurrent() || !current) return;
+      missing.forEach((k, i) => { current.lists[k] = got[i]; loaded.add(k); });
+      const y = window.scrollY;
+      draw(current);
+      window.scrollTo(0, y);
+    } catch (err) {
+      toast(err.message || "That list didn't load. Open the tab again.", { error: true });
+    }
   }
 
   /** Undo (or Keep) a bot's status in one tap, then reload so every tab is right. */
@@ -508,7 +570,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     if (refreshing) return;
     refreshing = true;
     try {
-      const data = await load();
+      const data = await load([...new Set([...loaded, ...listsFor(tab)])]);
       if (!isCurrent()) return;
       const y = window.scrollY;
       draw(data);
@@ -522,7 +584,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     if (refreshing) return;
     refreshing = true;
     try {
-      const data = await load();
+      const data = await load([...new Set([...loaded, ...listsFor(tab)])]);
       if (!isCurrent()) return;
       const y = window.scrollY;
       draw(data);
@@ -531,7 +593,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
   }
 
   let data;
-  try { data = await load(); } catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
+  try { data = await load(listsFor(tab)); } catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
   if (!isCurrent()) return;
   draw(data);
   post("/auth/seen").catch(() => {});
