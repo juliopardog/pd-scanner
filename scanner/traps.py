@@ -12,12 +12,14 @@ Evidence snippets are agency text. The API lists them in ``untrusted_fields``.
 """
 from __future__ import annotations
 
+import copy
+import hashlib
 import re
 from datetime import date, datetime, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .db import engine, notice_documents, opportunities, utcnow
 
@@ -218,17 +220,44 @@ def _bundle(title: str, description: str, names: list[str], texts: list[str],
     return detect_fields(fields, today)
 
 
+# Dec 26: every lead list re-read the full text of every attached document of
+# every lead on the page and ran these patterns over it, on every request. The
+# result is kept per lead and reused while the lead's title, description and
+# document list (id, name, status, text length) and the day are the same.
+_CACHE: dict[str, tuple[tuple, list[dict]]] = {}
+_CACHE_MAX = 5000
+
+
+def clear_cache() -> None:
+    _CACHE.clear()
+
+
+def _fingerprint(title: str, description: str, docs: list, today: date) -> tuple:
+    body = hashlib.sha256(f"{title}\0{description}".encode("utf-8", "replace")).hexdigest()
+    return (today.isoformat(), body, tuple(sorted(docs)))
+
+
 def for_ids(ids: list[str], today: Optional[date] = None) -> dict[str, list[dict]]:
     if not ids:
         return {}
     today = today or today_et()
+    ids = list(dict.fromkeys(ids))
     with engine.connect() as conn:
         notices = conn.execute(select(
             opportunities.c.notice_id, opportunities.c.title, opportunities.c.description,
-        ).where(opportunities.c.notice_id.in_(list(ids)))).all()
+        ).where(opportunities.c.notice_id.in_(ids))).all()
+        meta: dict[str, list] = {}
+        for d in conn.execute(select(
+            notice_documents.c.notice_id, notice_documents.c.id, notice_documents.c.name,
+            notice_documents.c.status, func.length(notice_documents.c.text).label("chars"),
+        ).where(notice_documents.c.notice_id.in_(ids))):
+            meta.setdefault(d.notice_id, []).append((d.id, d.name or "", d.status or "", d.chars or 0))
+        prints = {n.notice_id: _fingerprint(n.title or "", n.description or "", meta.get(n.notice_id, []), today)
+                  for n in notices}
+        need = [nid for nid, fp in prints.items() if (_CACHE.get(nid) or (None,))[0] != fp]
         docs = conn.execute(select(
             notice_documents.c.notice_id, notice_documents.c.name, notice_documents.c.text,
-        ).where(notice_documents.c.notice_id.in_(list(ids)))).all()
+        ).where(notice_documents.c.notice_id.in_(need))).all() if need else []
     names: dict[str, list[str]] = {}
     texts: dict[str, list[str]] = {}
     for d in docs:
@@ -236,10 +265,16 @@ def for_ids(ids: list[str], today: Optional[date] = None) -> dict[str, list[dict
             names.setdefault(d.notice_id, []).append(d.name)
         if d.text:
             texts.setdefault(d.notice_id, []).append(d.text)
+    wanted = set(need)
+    if len(_CACHE) + len(wanted) > _CACHE_MAX:
+        _CACHE.clear()
     out = {}
     for n in notices:
-        out[n.notice_id] = _bundle(n.title or "", n.description or "",
-                                   names.get(n.notice_id, []), texts.get(n.notice_id, []), today)
+        if n.notice_id in wanted:
+            found = _bundle(n.title or "", n.description or "",
+                            names.get(n.notice_id, []), texts.get(n.notice_id, []), today)
+            _CACHE[n.notice_id] = (prints[n.notice_id], found)
+        out[n.notice_id] = copy.deepcopy(_CACHE[n.notice_id][1])
     return out
 
 

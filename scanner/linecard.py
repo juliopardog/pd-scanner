@@ -40,6 +40,7 @@ score, bucket or labels, and nothing is deleted.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -973,19 +974,54 @@ def _store(conn, row: dict) -> None:
         conn.execute(insert(notice_linecard_tags).values(**row))
 
 
+# Dec 26: rows computed for a read-only list but not saved, reused while the
+# notice's inputs (same hash as the stored rows use) are unchanged.
+_FRESH: dict[str, tuple[str, dict]] = {}
+_FRESH_MAX = 5000
+
+
+def clear_cache() -> None:
+    _FRESH.clear()
+
+
+def _fresh_row(conn, notice_id: str, cfg: dict, vcfg: Optional[dict]) -> Optional[dict]:
+    i = _inputs(conn, notice_id, cfg)
+    if i is None:
+        return None
+    h = _hash(i, cfg, vcfg)
+    hit = _FRESH.get(notice_id)
+    if hit is not None and hit[0] == h:
+        return copy.deepcopy(hit[1])
+    row = _row(notice_id, i, cfg, vcfg)
+    if len(_FRESH) >= _FRESH_MAX:
+        _FRESH.clear()
+    _FRESH[notice_id] = (h, copy.deepcopy(row))
+    return row
+
+
 def refresh(notice_id: str, cfg: Optional[dict] = None, force: bool = False, vcfg: Any = "load") -> Optional[dict]:
-    """Recompute one notice and store it if anything changed. Returns the API item."""
+    """Recompute one notice and store it if anything changed. Returns the API item.
+
+    Dec 26: the lead page calls this on every view. When the stored row was made
+    from the same inputs, it is returned as stored and the matcher does not run."""
     cfg = cfg if cfg is not None else config_from(None)
     if cfg is None:
         return None
-    row = compute(notice_id, cfg, vcfg=vcfg)
-    if row is None:
-        return None
+    if vcfg == "load":
+        vcfg = value_config()
+    with engine.connect() as conn:
+        i = _inputs(conn, notice_id, cfg)
+        if i is None:
+            return None
+        stored = conn.execute(select(notice_linecard_tags)
+                              .where(notice_linecard_tags.c.notice_id == notice_id)).first()
+    if (not force and stored is not None and stored.input_hash == _hash(i, cfg, vcfg)
+            and stored.line_card_tier in TIERS):
+        return item(dict(stored._mapping), stored=True)
+    row = _row(notice_id, i, cfg, vcfg)
     with engine.begin() as conn:
-        prev = conn.execute(select(notice_linecard_tags.c.input_hash)
-                            .where(notice_linecard_tags.c.notice_id == notice_id)).scalar()
-        if force or prev != row["input_hash"]:
-            _store(conn, row)
+        _store(conn, row)
+    _FRESH.pop(notice_id, None)
     return item(row, stored=True)
 
 
@@ -1093,7 +1129,7 @@ def for_notices(ids: list[str]) -> dict[str, dict]:
             elif cfg is None:
                 out[nid] = item(None)
             else:
-                fresh = compute(nid, cfg, conn=conn, vcfg=vcfg)
+                fresh = _fresh_row(conn, nid, cfg, vcfg)
                 out[nid] = item(fresh, stored=False) if fresh else item(None)
     return out
 
