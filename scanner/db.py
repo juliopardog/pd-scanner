@@ -381,6 +381,7 @@ prescreen_results = Table(
     Column("notice_version", Integer),
     Column("model", String(48)),
     Column("doc_chars", Integer),        # attachment text read when screened; more read later means rescreen
+    Column("prompt_version", Integer, nullable=True),   # verdicts from an older prompt are asked again
     Column("verdict", String(8)),        # review | skip ; null when the call failed
     Column("reason", Text),
     Column("blockers", JSON, nullable=True),
@@ -1839,6 +1840,9 @@ def ensure_schema() -> None:
             conn.execute(text("ALTER TABLE contract_drafts ADD COLUMN for_person VARCHAR(64)"))
         contract_item_history.create(conn, checkfirst=True)
         team_profiles.create(conn, checkfirst=True)
+        # Dec 26: prescreen verdicts remember which prompt made them, so a better prompt re-asks.
+        if "prompt_version" not in {c["name"] for c in inspect(conn).get_columns("prescreen_results")}:
+            conn.execute(text("ALTER TABLE prescreen_results ADD COLUMN prompt_version INTEGER"))
 
 
 def _wait_for_postgres(db, timeout: float = 180) -> None:
