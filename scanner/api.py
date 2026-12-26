@@ -2514,6 +2514,12 @@ app.include_router(_actions_router(auth, lambda nid: _require_notice(nid)))
 from .work_record import make_router as _work_record_router  # noqa: E402
 app.include_router(_work_record_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
 
+# ---- Blockers and drafts per contract (scanner/contract_items.py, scanner/mailbox_drafts.py) ----
+from .mailbox_drafts import make_router as _mailbox_router  # noqa: E402
+app.include_router(_mailbox_router(auth, auth_readonly))      # /drafts/ready before /drafts/{id}
+from .contract_items import make_router as _items_router  # noqa: E402
+app.include_router(_items_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
+
 # The dashboard (installable web app). Mounted last so API routes win.
 if STATIC_DIR.is_dir():
     app.mount("/app", StaticFiles(directory=STATIC_DIR, html=True), name="app")

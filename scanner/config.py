@@ -146,6 +146,14 @@ class Settings:
     # URL" monitor). When pings stop, that service emails you, even if this
     # laptop is off. Blank = off.
     heartbeat_url: str = os.getenv("SCANNER_HEARTBEAT_URL", "").strip()
+    # Ready contract drafts go into this business mailbox's drafts folder once a day
+    # (scanner/mailbox_drafts.py). Never a personal Gmail. Nothing is ever sent.
+    drafts_mailbox: str = os.getenv("SCANNER_DRAFTS_MAILBOX", "").strip()
+    drafts_hour: int = int(os.getenv("SCANNER_DRAFTS_HOUR", "4") or 4)
+    gmail_client_id: str = os.getenv("SCANNER_GMAIL_CLIENT_ID", "").strip()
+    gmail_client_secret: str = os.getenv("SCANNER_GMAIL_CLIENT_SECRET", "").strip()
+    gmail_refresh_token: str = os.getenv("SCANNER_GMAIL_REFRESH_TOKEN", "").strip()
+    mailbox_bot: str = os.getenv("SCANNER_MAILBOX_BOT", "").strip()     # the head bot, if it does the drop
     # Alert emails per kind (scanner/alerting.py): "instant", "digest" (held for
     # the daily digest email) or "off"; deadlines also "split" (their default,
     # see below). Others default to instant. Webhooks are not affected.

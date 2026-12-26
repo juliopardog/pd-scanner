@@ -1516,6 +1516,58 @@ contract_work_record_history = Table(
     Column("changed_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
+# One row per blocker on a contract (Dec 26): who clears it and when it cleared.
+# Replaces matching "what's blocking it" text by hand; the free-text field stays.
+contract_blockers = Table(
+    "contract_blockers", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), nullable=False, index=True),
+    Column("text", String(300), nullable=False),
+    Column("owner", String(120), nullable=True),               # who clears it: Julio, Geoffrey, a distributor
+    Column("raised_by", String(64)),
+    Column("raised_at", DateTime(timezone=True), default=utcnow),
+    Column("cleared_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("cleared_by", String(64), nullable=True),
+    Column("cleared_note", String(300), nullable=True),
+)
+# One row per email or question a bot drafted for a contract (Dec 26). The scanner
+# puts drafts marked ready into the drafts folder of Pardo's business mailbox once
+# a day (scanner/mailbox_drafts.py). It never sends anything.
+contract_drafts = Table(
+    "contract_drafts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), nullable=False, index=True),
+    Column("external_key", String(200), nullable=True, unique=True),   # bot's idempotency key
+    Column("kind", String(16), nullable=False),                         # email | question | follow_up
+    Column("to_addrs", JSON),                                           # ["co@agency.gov"]
+    Column("cc_addrs", JSON),
+    Column("subject", String(300), nullable=True),
+    Column("body", Text, nullable=True),
+    Column("state", String(16), nullable=False, index=True),            # draft | ready | in_mailbox | skipped
+    Column("not_before", DateTime(timezone=True), nullable=True),       # don't put it in the mailbox before this
+    Column("mailbox", String(320), nullable=True),
+    Column("mailbox_draft_id", String(128), nullable=True),
+    Column("put_in_mailbox_at", DateTime(timezone=True), nullable=True),
+    Column("mailbox_error", String(500), nullable=True),
+    Column("created_by", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_by", String(64)),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+# Every change to a blocker or a draft, so an overwrite never loses earlier text.
+contract_item_history = Table(
+    "contract_item_history", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("item", String(16)),                 # blocker | draft
+    Column("item_id", Integer, index=True),
+    Column("notice_id", String(64), index=True),
+    Column("field", String(32)),
+    Column("old_value", Text, nullable=True),
+    Column("new_value", Text, nullable=True),
+    Column("changed_by", String(64)),
+    Column("changed_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
 _url = make_url(settings.database_url)
 _postgres = _url.get_backend_name() == "postgresql"
 if _postgres and _url.get_driver_name() in ("psycopg", "psycopg2") and "connect_timeout" not in _url.query:
@@ -1759,6 +1811,10 @@ def ensure_schema() -> None:
         # Contract work record: new tables only; leads, facts and statuses are not altered.
         contract_work_records.create(conn, checkfirst=True)
         contract_work_record_history.create(conn, checkfirst=True)
+        # Blockers and drafts per contract (Dec 26): new tables only.
+        contract_blockers.create(conn, checkfirst=True)
+        contract_drafts.create(conn, checkfirst=True)
+        contract_item_history.create(conn, checkfirst=True)
 
 
 def _wait_for_postgres(db, timeout: float = 180) -> None:
