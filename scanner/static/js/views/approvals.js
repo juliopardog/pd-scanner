@@ -30,38 +30,64 @@ function uploaded(a) {
     · <a href="${url(f)}" download>Download</a></li>`)}</ul>`;
 }
 
-/** One staged item. `withLead` shows the lead it belongs to (the Approvals list). */
+// Dec 26: a date more than ~10 months out is usually a typo in the notice or in the
+// bot's reading of it (the ITSS card said Dec 17, 2027), so the card says to check.
+const FAR_DAYS = 300;
+const fullET = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short", month: "short",
+  day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+/** "Due Mon Dec 28, 2026, 3:00 PM ET" */
+const dueET = (iso) => `Due ${fullET.format(new Date(iso)).replace(/^(\w{3}), /, "$1 ")} ET`;
+
+function factRow(label, value) {
+  return value ? html`<div class="fact"><span class="muted">${label}</span> <span>${value}</span></div>` : "";
+}
+
+/** One staged item as one plain question (Dec 26 layout): who asks, when it's due in
+ *  Eastern time, the question, then the lead's own facts (from the lead, not the bot),
+ *  and three answers. `withLead` shows the lead it belongs to (the Approvals list). */
 export function actionBlock(a, { withLead = true } = {}) {
   const [qaCls, qaText] = QA[a.qa_status] || QA.unverified;
   const decide = a.status === "pending" || a.status === "held";
+  const when = a.deadline_at || null;
+  const far = when && (new Date(when) - Date.now()) / 864e5 > FAR_DAYS;
+  const asker = a.owner_bot || a.created_by;
   return html`<div class="needs-item action-item" data-action="${a.id}" data-version="${a.content_version}">
+    <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:space-between">
+      <span class="label primary">${asker} asks</span>
+      ${when ? html`<span class="small ${far ? "warn" : ""}">${dueET(when)}${far ? "?" : ""}</span>` : ""}
+    </div>
+    ${far ? html`<p class="small warn" role="note" style="margin:0">This date is almost a year out, which is unusual.
+      Check the notice before you decide.</p>` : ""}
+    <strong class="needs-text">${a.title}</strong>
+    <div class="facts small">
+      ${withLead && a.notice_id ? factRow("Contract", html`<a href="#/opp/${encodeURIComponent(a.notice_id)}">${a.notice_title || a.notice_id}</a>`) : ""}
+      ${factRow("Agency", a.notice_agency)}
+      ${factRow("Solicitation", a.notice_solicitation_number)}
+      ${factRow("Type", ACTION_TYPES[a.action_type] || a.action_type)}
+    </div>
+    <p class="needs-text" style="margin:0">${a.summary}</p>
     <div class="row" style="gap:6px;flex-wrap:wrap">
-      <span class="badge">${ACTION_TYPES[a.action_type] || a.action_type}</span>
       <span class="badge ${qaCls}" title="${a.qa_note || ""}">${qaText}</span>
-      ${a.deadline_at ? due(a.deadline_at, { long: true }) : ""}
       ${a.status !== "pending" ? html`<span class="badge">${STATUS[a.status] || a.status}</span>` : ""}
     </div>
-    <strong>${a.title}</strong>
-    ${withLead && a.notice_id ? html`<a class="small" href="#/opp/${encodeURIComponent(a.notice_id)}">${a.notice_title || a.notice_id}</a>` : ""}
-    <p class="needs-text" style="margin:0">${a.summary}</p>
     ${a.qa_note ? html`<div class="small muted">QA: ${a.qa_note}</div>` : ""}
     ${a.recipients.length ? html`<div class="small"><span class="muted">To:</span> ${a.recipients.join(", ")}</div>` : ""}
     ${uploaded(a)}
     ${a.artifact_paths.length ? html`<div class="small"><span class="muted">${(a.files || []).length ? "Also on the bot's computer:" : "Files (on the bot's computer, not uploaded):"}</span> ${a.artifact_paths.map((p, i) => html`${i ? ", " : ""}<span title="${p}">${fileName(p)}</span>`)}</div>` : ""}
-    <div class="label">${a.owner_bot || a.created_by} staged it · ${fmtWhen(a.created_at)}${a.content_version > 1 ? ` · changed ${a.content_version - 1}x` : ""}</div>
+    <div class="label">Asked ${fmtWhen(a.created_at)}${a.content_version > 1 ? ` · changed ${a.content_version - 1}x` : ""}</div>
     ${a.decision_note ? html`<div class="small"><span class="muted">Your note:</span> ${a.decision_note}</div>` : ""}
     ${a.completion_note ? html`<div class="small"><span class="muted">${a.completed_by} did it:</span> ${a.completion_note}</div>` : ""}
     ${decide ? html`
       <input class="input" name="note" maxlength="2000" placeholder="Note (optional)" aria-label="Note on ${a.title}">
       <div class="needs-actions">
-        <button class="btn primary" data-act="approved">Approve</button>
-        ${a.status === "held" ? "" : html`<button class="btn" data-act="held">Hold</button>`}
-        <button class="btn ghost" data-act="skipped">Skip</button>
+        <button class="btn primary" data-act="approved">Yes, go ahead</button>
+        <button class="btn ghost" data-act="skipped">Skip it</button>
+        ${a.status === "held" ? "" : html`<button class="btn" data-act="held">Ask me later</button>`}
       </div>` : ""}
   </div>`;
 }
 
-const DONE = { approved: "Approved. The bot will do the send and log it.", held: "On hold.", skipped: "Skipped." };
+const DONE = { approved: "Yes recorded. The bot does the work and logs it.", held: "Saved for later.", skipped: "Skipped." };
 
 /** Approve / Hold / Skip buttons inside `box`; `onDone` redraws. One listener per fresh box. */
 export function bindActionButtons(box, onDone) {
@@ -120,9 +146,9 @@ export async function render(el, { params, ctx, isCurrent }) {
     mount(el, html`
       <section class="hero" aria-labelledby="appr-h">
         <div class="label primary">Approvals</div>
-        <h1 id="appr-h">${n ? `${n} waiting on you` : "All clear"}</h1>
-        <p class="summary">Work the bots have ready that needs your yes: RFQs, buyer questions, RFI answers, bid packages.
-          Approving sends nothing by itself. The bot that owns it does the send and logs it.</p>
+        <h1 id="appr-h">${n ? `${n} ${n === 1 ? "question" : "questions"} for you` : "All clear"}</h1>
+        <p class="summary">Only a bot asking the team something lands here. Bid decisions stay on Needs the team.
+          Saying yes sends nothing by itself: the bot that asked does the work and logs it.</p>
         <div class="row" style="gap:8px;margin-top:12px">
           <a class="btn sm ${showDone ? "ghost" : "primary"}" href="#/approvals">Waiting (${n})</a>
           <a class="btn sm ${showDone ? "primary" : "ghost"}" href="#/approvals?view=decided">Decided</a>

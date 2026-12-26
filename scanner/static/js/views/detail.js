@@ -622,6 +622,85 @@ function wireOutreach(el, noticeId, contacts, rerender) {
   });
 }
 
+// ---- Dec 26 layout: summary box, drafts, details folded ----
+
+/** A folded group of the old cards. Opens by itself only when something in it waits on Julio. */
+function fold(title, body, { open = false } = {}) {
+  return html`<details class="fold card"${open ? raw(" open") : ""}><summary><h2>${title}</h2>
+    <span class="small muted">${open ? "" : "Show"}</span></summary><div class="stack fold-body" style="gap:24px">${body}</div></details>`;
+}
+
+const DRAFT_STATE = { draft: "drafting", ready: "ready for your mailbox", in_mailbox: "in your mailbox", skipped: "skipped" };
+
+function daysLeft(iso) {
+  if (!iso) return "";
+  const d = Math.ceil((new Date(iso) - Date.now()) / 864e5);
+  return d < 0 ? "past due" : d === 0 ? "due today" : d === 1 ? "1 day left" : `${d} days left`;
+}
+
+function firstLine(text, n = 220) {
+  const t = String(text || "").trim().split(/\n+/)[0] || "";
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+}
+
+/** The five lines, same on every contract: what, due, blockers, next step, drafts. */
+function summaryBox(wr) {
+  const blockers = wr.open_blockers || [];
+  const c = wr.draft_counts || {};
+  const how = { portal: "Submit on the portal", email: "Submit by email", hard_copy: "Mail a hard copy" }[wr.submission_method];
+  const what = firstLine(wr.requirements) || null;
+  return html`
+    <div class="section-head"><h2 id="cs-h">Summary${blockers.length ? " · blocked" : ""}</h2>
+      ${blockers.length ? html`<span class="badge fail">${blockers.length} ${blockers.length === 1 ? "blocker" : "blockers"}</span>` : ""}</div>
+    <ol class="summary-lines">
+      <li><span class="label">What</span>
+        <span>${what || html`<span class="muted">Not written yet. BidSculper's requirements list goes here.</span>`}</span></li>
+      <li><span class="label">Due</span>
+        <span>${wr.due_et_display ? html`${wr.due_et_display} · ${daysLeft(wr.due_at)}` : html`<span class="muted">No due date found</span>`}
+          ${how ? html`<br><span class="small">${how}${wr.submission_detail ? `: ${wr.submission_detail}` : ""}.</span>` : ""}</span></li>
+      <li><span class="label">Blockers</span>
+        ${blockers.length ? html`<ul class="blocker-list">${blockers.map((b) => html`<li>${b.text}${b.owner ? html` <span class="muted">· Owner: ${b.owner}</span>` : ""}</li>`)}</ul>`
+          : wr.blocking ? html`<span>${firstLine(wr.blocking)} <span class="muted small">(older note)</span></span>`
+          : html`<span class="muted">None</span>`}</li>
+      <li><span class="label">Next step</span>
+        <span>${wr.next_step ? firstLine(wr.next_step) : html`<span class="muted">Not set</span>`}${wr.team_owner ? html` <span class="muted">· ${wr.team_owner}</span>` : ""}</span></li>
+      <li><span class="label">Drafts</span>
+        <span>${c.draft || 0} drafting · ${c.ready || 0} ready · ${c.in_mailbox || 0} in your mailbox${c.skipped ? ` · ${c.skipped} skipped` : ""}</span></li>
+    </ol>`;
+}
+
+function draftsList(items) {
+  const live = items.filter((x) => x.state !== "skipped");
+  return html`
+    <div class="section-head"><h2 id="cd-h">Drafts for this contract</h2><span class="label">${live.length}</span></div>
+    ${live.length ? html`<div class="stack">${live.map((x) => html`<div class="needs-item">
+        <div class="row" style="gap:6px;flex-wrap:wrap"><span class="badge ${x.state === "ready" ? "okb" : ""}">${DRAFT_STATE[x.state] || x.state}</span>
+          ${x.not_before ? html`<span class="small muted">held until ${fmtFull(x.not_before)} ET</span>` : ""}</div>
+        <strong>${x.subject || "(no subject yet)"}</strong>
+        <div class="small"><span class="muted">To:</span> ${(x.to_addrs || []).join(", ") || "not set"}${(x.cc_addrs || []).length ? html` · <span class="muted">Cc:</span> ${x.cc_addrs.join(", ")}` : ""}</div>
+        <div class="label">${x.created_by} wrote it · ${fmtWhen(x.created_at)}${x.mailbox_error ? html` · <span class="warn">couldn't go in: ${x.mailbox_error}</span>` : ""}</div>
+      </div>`)}</div>` : html`<p class="small muted" style="margin:0">No drafts yet.</p>`}
+    <p class="small muted" style="margin:10px 0 0">Bots write drafts here and mark one ready when it's complete. Every day at 4 AM
+      Eastern the ready ones go into the drafts folder of julio@pardodigital.com, never your personal Gmail. Nothing is sent for you.</p>`;
+}
+
+async function contractSummary(el, noticeId) {
+  const box = el.querySelector("#contract-summary"), dbox = el.querySelector("#contract-drafts");
+  const id = encodeURIComponent(noticeId);
+  const [wr, dr] = await Promise.all([
+    get(`/opportunities/${id}/work-record`).catch(() => null),
+    get(`/opportunities/${id}/drafts`).catch(() => null),
+  ]);
+  if (box) {
+    if (wr) { mount(box, summaryBox(wr)); box.classList.toggle("is-blocked", (wr.open_blockers || []).length > 0); }
+    else mount(box, html`<div class="section-head"><h2 id="cs-h">Summary</h2></div><p class="small muted" style="margin:0">Couldn't load the summary.</p>`);
+  }
+  if (dbox) mount(dbox, dr ? draftsList(dr.items || []) : html`<p class="small muted" style="margin:0">Couldn't load drafts.</p>`);
+  const req = el.querySelector("#requirements-box");
+  if (req && wr && wr.requirements) mount(req, html`<section class="card"><div class="section-head"><h2>Requirements</h2>
+    <span class="label">BidSculper's list</span></div><div class="desc" style="max-height:none;white-space:pre-wrap">${wr.requirements}</div></section>`);
+}
+
 export async function render(el, { arg, ctx, isCurrent }) {
   mount(el, skeleton(3));
   let d;
@@ -679,52 +758,42 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
     <div class="grid-2 section detail-grid">
       <div class="stack" style="gap:24px">
-        ${(d.staged_actions || []).length ? stagedCard(d.staged_actions) : ""}
-
-        ${hasOutreach ? outreachCard(d.outreach, d.outreach_summary, o.notice_id) : ""}
-
-        ${summaryCard(d.summary, o.notice_id, priceAnchor(d.award_intel, d.comps))}
-
-        ${valueCard(d.value)}
-
-        ${linecardCard(d.linecard, o.notice_id)}
-
-        <section class="card" id="dist-quotes"><div class="section-head"><h2>Distributor quotes</h2></div>
-          <p class="small muted" style="margin:0">Loading credit lines…</p></section>
-
-        ${awardsCard(d.awards, o.notice_id, d.award_intel, d.comps)}
-
-        ${gateCard(d.gate)}
-
-        ${deadlinesCard(d.deadlines, o.notice_id)}
-
-        ${hasOutreach ? "" : outreachCard(d.outreach, d.outreach_summary, o.notice_id)}
-
-        ${o.source === "gpr" ? "" : watchCard(d.watch, o.notice_id)}
-
-        <section class="card"><div class="section-head"><h2>Why it scored ${Math.round(s.score)}</h2><span class="label">${s.reasons.length} rules applied</span></div>${breakdown(s)}</section>
-
-        <section class="card"><div class="section-head"><h2>Description</h2>
-          ${o.description && o.description.length > 1200 ? html`<button class="btn ghost sm" data-expand>Show all</button>` : ""}</div>
-          ${o.description ? html`<div class="desc" id="desc">${o.description}</div>` : empty("No description text.", "SAM.gov didn't include text for this notice. See Documents for its attachments.")}
+        <section class="card contract-summary" id="contract-summary" aria-labelledby="cs-h">
+          <div class="section-head"><h2 id="cs-h">Summary</h2></div>
+          <p class="small muted" style="margin:0">Loading the summary…</p>
         </section>
 
+        <section class="card" id="contract-drafts" aria-labelledby="cd-h">
+          <div class="section-head"><h2 id="cd-h">Drafts for this contract</h2></div>
+          <p class="small muted" style="margin:0">Loading drafts…</p>
+        </section>
+
+        <div class="label" style="margin:4px 0 -12px">Details · open one when you need it</div>
+
+        ${fold("Line items and requirements", html`${summaryCard(d.summary, o.notice_id, priceAnchor(d.award_intel, d.comps))}
+          <div id="requirements-box"></div>`)}
+
+        ${fold("Documents and document gate", html`
         ${documentsCard(d.documents || [], d.document_check, o.source)}
 
-        <section class="card"><div class="section-head"><h2>Version history</h2><span class="label">now v${o.version}</span></div>
-          <ol class="timeline">${d.versions.map((v) => html`<li><span class="node ${v.changes.length ? "amber" : "muted"}"></span>
-            <div class="when">v${v.version}${v.seen_at ? ` · ${fmtWhen(v.seen_at)}` : ""}</div>
-            <div class="what">${v.summary}</div>
-            ${v.changes.length ? html`<ul class="reasons" style="margin-top:4px">${v.changes.map(changeLine)}</ul>` : ""}</li>`)}</ol>
-        </section>
+        ${gateCard(d.gate)}`)}
 
-        <section class="card"><div class="section-head"><h2>Score history</h2></div>
-          ${d.score_history.length ? html`${spark(d.score_history)}
-            <ul class="reasons">${[...d.score_history].reverse().map((h) => html`<li><span class="pts">${Math.round(h.score)}</span>
-              <span>${fmtWhen(h.scored_at)} · ${h.prev_bucket ? html`${h.prev_bucket.replace("_", " ")} → ` : ""}${h.bucket.replace("_", " ")} · v${h.notice_version}${h.rejected_by ? ` · ${REJECT[h.rejected_by] || h.rejected_by}` : ""}</span></li>`)}</ul>`
-            : empty("No score changes recorded yet.", `Scored ${Math.round(s.score)} on ${fmtWhen(s.scored_at)}. Changes are kept from now on.`)}
-        </section>
+        ${fold("Deadlines and SAM.gov changes", html`${deadlinesCard(d.deadlines, o.notice_id)}
+        ${o.source === "gpr" ? "" : watchCard(d.watch, o.notice_id)}`)}
 
+        ${fold("Line card, credit fit and distributor quotes", html`${linecardCard(d.linecard, o.notice_id)}
+        <section class="card" id="dist-quotes"><div class="section-head"><h2>Distributor quotes</h2></div>
+          <p class="small muted" style="margin:0">Loading credit lines…</p></section>`)}
+
+        ${fold("Contract value and who won before", html`${valueCard(d.value)}
+        ${awardsCard(d.awards, o.notice_id, d.award_intel, d.comps)}`)}
+
+        ${fold("Why it scored", html`
+        <section class="card"><div class="section-head"><h2>Why it scored ${Math.round(s.score)}</h2><span class="label">${s.reasons.length} rules applied</span></div>${breakdown(s)}</section>
+`)}
+
+        ${fold("Outreach, staged actions and bot notes", html`${(d.staged_actions || []).length ? stagedCard(d.staged_actions) : ""}
+        ${outreachCard(d.outreach, d.outreach_summary, o.notice_id)}
         <section class="card"><div class="section-head"><h2>Bot notes</h2><span class="row" style="gap:8px">${d.fit_stale ? fitStaleBadge(d.fit_stale_why) : ""}<span class="label">${d.annotations.length} total</span></span></div>
           ${d.fit_stale ? html`<p class="small warn" style="margin:0 0 10px">SAM.gov posted a new amendment after the latest fit note. Ask the bot to assess it again.</p>` : ""}
           ${d.annotations.length ? Object.entries(byBot).map(([bot, list]) => html`
@@ -735,13 +804,32 @@ export async function render(el, { arg, ctx, isCurrent }) {
               <div class="desc" style="max-height:none">${noteBody(a)}</div></div>`)}</div>`)
             : empty("No bot notes yet.", "bidsculper posts fit assessments here after a webhook alert; bid-writer, board-keeper and partner-finder add theirs as they work the bid.")}
         </section>
+`, { open: (d.staged_actions || []).length > 0 || hasOutreach })}
 
+        ${fold("Description, version and score history, alerts", html`
+        <section class="card"><div class="section-head"><h2>Description</h2>
+          ${o.description && o.description.length > 1200 ? html`<button class="btn ghost sm" data-expand>Show all</button>` : ""}</div>
+          ${o.description ? html`<div class="desc" id="desc">${o.description}</div>` : empty("No description text.", "SAM.gov didn't include text for this notice. See Documents for its attachments.")}
+        </section>
+        <section class="card"><div class="section-head"><h2>Version history</h2><span class="label">now v${o.version}</span></div>
+          <ol class="timeline">${d.versions.map((v) => html`<li><span class="node ${v.changes.length ? "amber" : "muted"}"></span>
+            <div class="when">v${v.version}${v.seen_at ? ` · ${fmtWhen(v.seen_at)}` : ""}</div>
+            <div class="what">${v.summary}</div>
+            ${v.changes.length ? html`<ul class="reasons" style="margin-top:4px">${v.changes.map(changeLine)}</ul>` : ""}</li>`)}</ol>
+        </section>
+        <section class="card"><div class="section-head"><h2>Score history</h2></div>
+          ${d.score_history.length ? html`${spark(d.score_history)}
+            <ul class="reasons">${[...d.score_history].reverse().map((h) => html`<li><span class="pts">${Math.round(h.score)}</span>
+              <span>${fmtWhen(h.scored_at)} · ${h.prev_bucket ? html`${h.prev_bucket.replace("_", " ")} → ` : ""}${h.bucket.replace("_", " ")} · v${h.notice_version}${h.rejected_by ? ` · ${REJECT[h.rejected_by] || h.rejected_by}` : ""}</span></li>`)}</ul>`
+            : empty("No score changes recorded yet.", `Scored ${Math.round(s.score)} on ${fmtWhen(s.scored_at)}. Changes are kept from now on.`)}
+        </section>
         <section class="card"><div class="section-head"><h2>Alerts sent</h2></div>
           ${d.alerts.length ? html`<ul class="reasons">${d.alerts.map((a) => html`<li>
             <span class="badge ${a.status === "failed" ? "fail" : "okb"}">${a.status}</span>
             <span>${CHANNEL[a.channel] || a.channel} · v${a.notice_version} · ${fmtWhen(a.at)}${a.detail ? ` · ${a.detail}` : ""}</span></li>`)}</ul>`
             : empty("No alerts for this notice.", s.score >= 55 ? "It qualifies; alerts go out at the next scan." : "Instant alerts go out at 55+; maybes go in the morning digest.")}
         </section>
+`)}
       </div>
 
       <aside class="stack aside-first" style="gap:24px">
@@ -862,6 +950,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
   }
 
   distributorQuotesCard(el.querySelector("#dist-quotes"), o.notice_id);
+  contractSummary(el, o.notice_id);
 
   const lcb = el.querySelector("[data-linecard]");
   if (lcb) lcb.addEventListener("click", async () => {

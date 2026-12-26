@@ -217,7 +217,12 @@ def item(row, titles: Optional[dict] = None) -> dict:
     d["archived"] = d["archived_at"] is not None
     d["waiting_on_julio"] = d["status"] in OPEN and not d["archived"]
     if titles is not None:
-        d["notice_title"] = titles.get(d["notice_id"]) if d["notice_id"] else None
+        # From the lead itself, never the bot's text (Dec 26): the card shows these once.
+        lead = titles.get(d["notice_id"]) or {} if d["notice_id"] else {}
+        d["notice_title"] = lead.get("title")
+        d["notice_solicitation_number"] = lead.get("solicitation_number")
+        d["notice_agency"] = lead.get("agency")
+        d["notice_due_at"] = lead.get("due_at")
     return d
 
 
@@ -225,8 +230,15 @@ def _titles(conn, rows: Iterable) -> dict:
     ids = sorted({r.notice_id for r in rows if r.notice_id})
     if not ids:
         return {}
-    return dict(conn.execute(select(opportunities.c.notice_id, opportunities.c.title)
-                             .where(opportunities.c.notice_id.in_(ids))).all())
+    o = opportunities.c
+    out = {}
+    for r in conn.execute(select(o.notice_id, o.title, o.solicitation_number, o.department, o.subtier,
+                                 o.response_deadline).where(o.notice_id.in_(ids))):
+        agency = r.subtier if r.subtier and r.subtier != r.department else r.department
+        out[r.notice_id] = {"title": r.title, "solicitation_number": r.solicitation_number or None,
+                            "agency": agency or None,
+                            "due_at": as_utc(r.response_deadline).isoformat() if r.response_deadline else None}
+    return out
 
 
 # ----------------------------------------------------------- commands ---
