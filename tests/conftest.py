@@ -58,6 +58,16 @@ import pytest  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def _fresh_result_caches():
+    """Dec 26: trap and line card results are reused while a lead is unchanged.
+    Tests rebuild the database with the same lead ids, so each starts empty."""
+    from scanner import linecard, traps
+    traps.clear_cache()
+    linecard.clear_cache()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _no_sam_downloads(monkeypatch):
     """Tests never reach sam.gov; tests that need attachments patch these."""
     from scanner import documents
