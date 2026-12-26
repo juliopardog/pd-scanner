@@ -141,7 +141,7 @@ def test_login_good_password_sets_secure_cookie(client):
     cookie = r.headers["set-cookie"].lower()
     for flag in ("httponly", "secure", "samesite=strict", "max-age=2592000", "path=/"):
         assert flag in cookie
-    assert client.get("/auth/me").json() == {"user": "julio", "kind": "human"}
+    assert client.get("/auth/me").json() == {"user": "julio", "kind": "human", "role": "root", "manages_team": True}
 
 
 def test_login_bad_password_and_rate_limit(client):

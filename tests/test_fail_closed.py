@@ -43,7 +43,7 @@ def test_dev_open_is_explicit(blank_env, monkeypatch):
     with TestClient(api_mod.app, base_url=ORIGIN) as c:
         r = c.get("/auth/me")
         assert r.status_code == 200
-        assert r.json() == {"user": "local", "kind": "local"}
+        assert r.json() == {"user": "local", "kind": "local", "role": "root", "manages_team": True}
 
 
 def test_dev_open_ignored_once_a_password_is_set(monkeypatch):

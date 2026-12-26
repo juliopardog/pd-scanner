@@ -124,7 +124,8 @@ def create(data: dict, by: str) -> dict:
             "role": _role(data.get("role")), "active": True}
     now = utcnow()
     with engine.begin() as conn:
-        if conn.execute(select(api_credentials.c.name).where(api_credentials.c.name == u)).first():
+        bots = {str(n).lower() for n in (settings.api_tokens or {}).values()}     # names from .env tokens
+        if u in bots or conn.execute(select(api_credentials.c.name).where(api_credentials.c.name == u)).first():
             raise ProfileError(409, f"{u} is a bot's name; pick another username")
         if conn.execute(select(team_profiles.c.id).where(team_profiles.c.username == u)).first():
             raise ProfileError(409, f"{u} already has a profile (a removed one keeps its name for the log)")
