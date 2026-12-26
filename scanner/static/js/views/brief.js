@@ -141,7 +141,7 @@ function botRecap(moves) {
 }
 
 /** Lean bids waiting on Julio (Dec 24 rule: a lean bid is a bid proposal whose reason
- * says LEAN BID). Read-only: Accept or Reject is on Needs the team and Approvals. */
+ * says LEAN BID). Read-only: Accept or Reject is on Needs the team. */
 const LEAN_RX = /\blean[\s\-_]*bids?\b/i;
 
 function leanBids(needs) {

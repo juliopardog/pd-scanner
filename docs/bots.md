@@ -310,12 +310,12 @@ proposal (any status), is already bid, won, cancelled or rejected, or you alread
 filed the same note. It never sets a status and never changes a stored proposal.
 A note that says only "review" or "conditional" does not count.
 
-A bid, research or interested proposal also shows in Approvals (type
-`status_proposal`; the response's `action_id` is that item). Approving it there
-accepts your proposal, skipping it rejects it, and deciding the proposal anywhere
-closes the item. You can't stage or edit that item yourself through `/actions`:
-propose again instead. No-bid and cancelled proposals don't show in Approvals; they
-wait on Julio in Needs the team (`GET /needs-julio`), where he can clear them as a group.
+Every proposal waits on Julio in Needs the team (`GET /needs-julio`), where he can
+decide one or clear a group. Julio's Dec 25 rule: Approvals is only for asking a team
+member something before you act (a quote request, a reply, a submission), never for a
+bid decision. Don't stage a bid, no-bid or research decision there, and you can't
+stage a `status_proposal` item through `/actions`. Copies made Dec 24 and 25 still
+close when Julio decides their proposal.
 
 Bots cannot do these. Each attempt gets a 403:
 - decide a proposal;

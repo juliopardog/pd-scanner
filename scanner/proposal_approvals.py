@@ -1,17 +1,15 @@
-"""Bot status proposals in Approvals (Dec 24).
+"""Bot status proposals that were copied into Approvals (Dec 24 to Dec 25).
 
-A bot's proposal to mark a lead bid, research or interested also lands in
-Approvals, so Julio sees it with the rest of the team's asks. One decision
-covers both places:
+Julio's Dec 25 rule: Approvals is only for a bot asking a team member something,
+and every bid decision happens in Needs the team. New proposals are no longer
+copied here (bidrecord.propose_status doesn't call `stage`). What stays is the
+upkeep for copies made before that, so history stays consistent:
 
-* Approve in Approvals accepts the proposal (the lead gets that status) and the
-  item is marked completed. Skip rejects the proposal.
-* Accepting or rejecting the proposal on the lead page or in Needs the team
-  closes the item the same way.
-* A newer proposal from the same bot on the same lead replaces the older one,
-  and the older item is archived.
+* Approving such an item still accepts its proposal, and skipping it rejects it.
+* Deciding the proposal in Needs the team or on the lead page closes its item.
+* A replaced or stale proposal's item is archived.
 
-No-bid and cancelled proposals stay in Needs the team only. Nothing here sends
+`stage` is kept for tests and in case the rule changes back. Nothing here sends
 anything outside the scanner.
 """
 from __future__ import annotations
