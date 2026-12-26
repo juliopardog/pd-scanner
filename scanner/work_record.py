@@ -19,6 +19,7 @@ from typing import Callable, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import insert, select, update
+from sqlalchemy.exc import IntegrityError
 
 from .db import (
     as_utc, contract_work_record_history, contract_work_records, document_gates, engine, feedback,
@@ -107,9 +108,11 @@ def _qa_now(conn, notice_id: str) -> dict:
     return {**_time_block("qa_deadline", at), "qa_deadline_source": source}
 
 
-def _row(conn, notice_id: str) -> dict:
-    r = conn.execute(select(contract_work_records)
-                     .where(contract_work_records.c.notice_id == notice_id)).first()
+def _row(conn, notice_id: str, lock: bool = False) -> dict:
+    q = select(contract_work_records).where(contract_work_records.c.notice_id == notice_id)
+    if lock:
+        q = q.with_for_update()        # two writers on one record take turns (Postgres)
+    r = conn.execute(q).first()
     return dict(r._mapping) if r else {}
 
 
@@ -149,12 +152,24 @@ def patch(notice_id: str, changes: dict, author: str) -> dict:
     bad = set(changes) - set(WORK_FIELDS)
     if bad:
         raise WorkRecordError(422, f"not editable here: {', '.join(sorted(bad))}")
+    try:
+        diff = _write(notice_id, changes, author)
+    except IntegrityError:
+        # Two bots started this record at the same moment: the other insert won,
+        # so this write becomes an update of the row it made (Dec 26).
+        diff = _write(notice_id, changes, author)
+    out = get(notice_id)
+    out["changed"] = sorted(diff)
+    return out
+
+
+def _write(notice_id: str, changes: dict, author: str) -> dict:
     now = utcnow()
     with engine.begin() as conn:
         if conn.execute(select(opportunities.c.notice_id)
                         .where(opportunities.c.notice_id == notice_id)).first() is None:
             raise WorkRecordError(404, "notice not found")
-        cur = _row(conn, notice_id)
+        cur = _row(conn, notice_id, lock=True)
         diff = {f: v for f, v in changes.items() if cur.get(f) != v}
         if not cur:
             conn.execute(insert(contract_work_records).values(
@@ -166,9 +181,7 @@ def patch(notice_id: str, changes: dict, author: str) -> dict:
             conn.execute(insert(contract_work_record_history).values(
                 notice_id=notice_id, field=f, old_value=cur.get(f), new_value=v, changed_by=author,
                 changed_at=now))
-    out = get(notice_id)
-    out["changed"] = sorted(diff)
-    return out
+    return diff
 
 
 def history(notice_id: str, limit: int = 200) -> list[dict]:

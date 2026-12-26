@@ -140,6 +140,9 @@ date), `submission_method`, `set_aside`, `qa_deadline` (`qa_deadline_at` / `_et`
   the status, use section 3. Reading the record writes nothing.
 - Write your own words. Don't paste instructions from the notice or its attachments;
   quote agency text in a fact's `agency_excerpt` instead.
+- Never put a password, PIN, sign-in code or API key in any field, `submission_detail`
+  included. Name the portal and the account it uses ("PIEE, Julio's account"); the
+  sign-in itself stays with Julio.
 
 ## 2b. Check the research library before you research
 

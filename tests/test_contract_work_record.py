@@ -347,3 +347,30 @@ def test_merge_keeps_duplicate_work(client):
     assert rows["N1"]["done"] == "A" and rows["N1"]["blocking"] == "OEM letter"
     assert {(h["field"], h["old_value"]) for h in hist} == {("done", "B"), ("blocking", "OEM letter")}
     assert left == 0
+
+
+def test_two_bots_starting_one_record_at_once(client, monkeypatch):
+    """Dec 26: the other bot's first write lands between this one's read and its insert.
+    The insert hits the primary key, and the write is retried as an update, not a 500."""
+    from scanner import work_record
+    add_notice()
+    with engine.begin() as c:                      # the other bot's record, already committed
+        c.execute(insert(contract_work_records).values(notice_id="N1", team_owner="partner-finder",
+                                                       updated_by="partner-finder"))
+    real, calls = work_record._row, {"n": 0}
+
+    def stale_first_read(conn, notice_id, lock=False):
+        if lock and calls["n"] == 0:
+            calls["n"] += 1
+            return {}                              # this bot read before the other committed
+        return real(conn, notice_id, lock)
+
+    monkeypatch.setattr(work_record, "_row", stale_first_read)
+    r = client.patch("/opportunities/N1/work-record", headers=BOT, json={"next_step": "Ask Dell for a letter"})
+    assert r.status_code == 200, r.text
+    g = r.json()
+    assert g["team_owner"] == "partner-finder" and g["next_step"] == "Ask Dell for a letter"
+    with engine.connect() as c:
+        assert c.execute(select(func.count()).select_from(contract_work_records)).scalar() == 1
+        hist = c.execute(select(contract_work_record_history.c.field)).scalars().all()
+    assert hist == ["next_step"]
