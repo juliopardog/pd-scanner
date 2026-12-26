@@ -8,7 +8,10 @@ export function render(root, { message, onDone }) {
         <div class="mark" aria-hidden="true">PD</div>
         <h1>Opportunity Command</h1>
         <p class="muted small" style="margin:0 0 18px">Pardo Digital LLC · federal opportunities, scored for you.</p>
-        <input type="text" name="username" autocomplete="username" value="julio" hidden>
+        <div class="field">
+          <label class="label" for="user">Username <span class="muted">(leave empty if you're Julio)</span></label>
+          <input class="input" id="user" name="username" type="text" autocomplete="username" maxlength="64">
+        </div>
         <div class="field">
           <label class="label" for="pw">Password</label>
           <input class="input" id="pw" name="password" type="password" autocomplete="current-password" required autofocus>
@@ -24,7 +27,7 @@ export function render(root, { message, onDone }) {
     const btn = form.querySelector("button");
     btn.disabled = true; err.textContent = "";
     try {
-      await api("/auth/login", { method: "POST", body: { password: form.password.value }, cache: false });
+      await api("/auth/login", { method: "POST", body: { password: form.password.value, username: form.username.value.trim() || null }, cache: false });
       onDone();
     } catch (ex) {
       err.textContent = ex instanceof ApiError && ex.status === 0

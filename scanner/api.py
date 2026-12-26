@@ -102,12 +102,19 @@ async def _security_headers(request: Request, call_next):
 @dataclass
 class Who:
     name: str
-    kind: Literal["bot", "human", "local", "owner"]
+    kind: Literal["bot", "human", "local", "owner", "member"]
+    role: Optional[str] = None          # a team profile's role (scanner/profiles.py): viewer | member | admin
+
+    @property
+    def is_root(self) -> bool:
+        """Julio himself: the dashboard user, an owner token, or local dev. Only root
+        manages team profiles, and no profile can change root (Dec 26)."""
+        return self.kind in ("human", "owner", "local")
 
     @property
     def is_owner(self) -> bool:
-        """Julio: the signed-in dashboard user, an owner token, or local dev (SCANNER_DEV_OPEN=1)."""
-        return self.kind in ("human", "owner", "local")
+        """Julio's powers on contracts: root, or a team profile Julio made an admin."""
+        return self.is_root or (self.kind == "member" and self.role == "admin")
 
 
 _EPHEMERAL_SECRET = secrets.token_urlsafe(32)
@@ -120,8 +127,27 @@ def _secret() -> str:
 
 
 def _session_user(request: Request) -> Optional[str]:
-    return authlib.read_session(request.cookies.get(authlib.COOKIE_NAME), _secret(),
-                                settings.dashboard_password_hash)
+    who = _session_who(request)
+    return who.name if who else None
+
+
+def _session_who(request: Request) -> Optional[Who]:
+    """The signed-in person: Julio (root) or an active team profile. A profile's
+    session is tied to its own password, so a new password, disabling or removing
+    it signs that person out at once."""
+    token = request.cookies.get(authlib.COOKIE_NAME)
+    claimed = authlib.session_claimed_user(token)
+    if not claimed:
+        return None
+    if claimed.lower() == (settings.dashboard_user or "julio").lower():
+        user = authlib.read_session(token, _secret(), settings.dashboard_password_hash)
+        return Who(user, "human") if user else None
+    from . import profiles
+    row = profiles.signin_row(claimed)
+    if row is None:
+        return None
+    user = authlib.read_session(token, _secret(), row.password_hash)
+    return Who(user, "member", row.role) if user else None
 
 
 def _same_origin(request: Request) -> bool:
@@ -158,12 +184,18 @@ def _authenticate(request: Request, authorization: Optional[str], touch: bool) -
             if role != "owner":
                 _cross_contract_read(request, name)
             return Who(name, "owner" if role == "owner" else "bot")
-    user = _session_user(request)
-    if user:
-        audit.set_who(request, user, "human")
+    person = _session_who(request)
+    if person:
+        audit.set_who(request, person.name, person.kind)
         if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
             raise HTTPException(403, "cross-site request blocked")
-        return Who(user, "human")
+        if person.kind == "member":
+            if request.method == "DELETE":
+                raise HTTPException(403, "team profiles can't delete anything")
+            if person.role == "viewer" and request.method not in ("GET", "HEAD", "OPTIONS") \
+                    and request.url.path not in ("/auth/seen", "/auth/logout"):
+                raise HTTPException(403, "your profile can read only; Julio can change that on Settings > Team")
+        return person
     if settings.dev_open and not settings.api_tokens and not settings.dashboard_password_hash:
         audit.set_who(request, "local", "local")
         return Who("local", "local")      # local dev, opened on purpose with SCANNER_DEV_OPEN=1
@@ -208,7 +240,8 @@ def owner(who: Who = Depends(auth)) -> Who:
 
 
 def human(who: Who = Depends(auth)) -> Who:
-    if who.kind != "human":
+    """A signed-in person who decides: Julio, or a team profile he made an admin."""
+    if not (who.kind == "human" or (who.kind == "member" and who.role == "admin")):
         raise HTTPException(403, "only a signed-in person can do this (bots may propose, not decide)")
     return who
 
@@ -224,6 +257,7 @@ def _client_ip(request: Request) -> str:
 
 class LoginIn(BaseModel):
     password: str = Field(max_length=1024)
+    username: Optional[str] = Field(default=None, max_length=64, description="leave out for Julio")
 
 
 @app.post("/auth/login")
@@ -237,15 +271,29 @@ def login(body: LoginIn, request: Request, response: Response) -> dict:
     if wait:
         raise HTTPException(429, f"Too many wrong passwords. Try again in {math.ceil(wait / 60)} min.",
                             headers={"Retry-After": str(wait)})
-    if not authlib.verify_password(body.password, settings.dashboard_password_hash):
+    root_user = (settings.dashboard_user or "julio").lower()
+    name = (body.username or "").strip().lower() or root_user
+    if name == root_user:
+        good, pw_hash, kind, role = (authlib.verify_password(body.password, settings.dashboard_password_hash),
+                                     settings.dashboard_password_hash, "human", None)
+    else:
+        from . import profiles
+        row = profiles.signin_row(name)
+        # The same answer for a wrong name, a disabled profile and a wrong password.
+        good = bool(row) and authlib.verify_password(body.password, row.password_hash)
+        pw_hash, kind, role = (row.password_hash if row else ""), "member", (row.role if row else None)
+    if not good:
         limiter.fail(key)
         raise HTTPException(401, "Wrong password.")
     limiter.reset(key)
-    audit.set_who(request, settings.dashboard_user, "human")       # a wrong password stays anonymous
-    token = authlib.make_session(settings.dashboard_user, _secret(), settings.dashboard_password_hash)
+    audit.set_who(request, name, kind)       # a wrong password stays anonymous
+    if kind == "member":
+        from . import profiles
+        profiles.touch_login(name)
+    token = authlib.make_session(name, _secret(), pw_hash)
     response.set_cookie(authlib.COOKIE_NAME, token, max_age=authlib.SESSION_DAYS * 86400, path="/",
                         httponly=True, secure=True, samesite="strict")
-    return {"ok": True, "user": settings.dashboard_user}
+    return {"ok": True, "user": name, "role": role or "root"}
 
 
 @app.post("/auth/logout")
@@ -261,7 +309,8 @@ def logout(request: Request, response: Response) -> dict:
 
 @app.get("/auth/me")
 def me(who: Who = Depends(auth)) -> dict:
-    return {"user": who.name, "kind": who.kind}
+    return {"user": who.name, "kind": who.kind, "role": "root" if who.is_root else who.role,
+            "manages_team": who.is_root}
 
 
 # ------------------------------------------------------------- helpers ---
@@ -619,8 +668,10 @@ def _visit_since(conn, user: str, now: datetime) -> Optional[datetime]:
 
 
 @app.post("/auth/seen")
-def mark_seen(who: Who = Depends(human)) -> dict:
+def mark_seen(who: Who = Depends(auth)) -> dict:
     """The Brief calls this after loading, to move "since your last visit"."""
+    if who.kind not in ("human", "member"):
+        raise HTTPException(403, "only a signed-in person can do this (bots may propose, not decide)")
     now = datetime.now(timezone.utc)
     with engine.begin() as conn:
         row = conn.execute(select(user_visits).where(user_visits.c.user == who.name)).first()
@@ -716,7 +767,7 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
     source = "param"
     with engine.connect() as conn:
         if since is None:
-            since = _visit_since(conn, who.name, now) if who.kind == "human" else None
+            since = _visit_since(conn, who.name, now) if who.kind in ("human", "member") else None
             source = "last_visit" if since else "default"
             since = since or now - timedelta(hours=24)
         since = as_utc(since)
@@ -2538,6 +2589,63 @@ app.include_router(_actions_router(auth, lambda nid: _require_notice(nid)))
 # ---- Contract work record: the 12 fields per contract being worked (scanner/work_record.py) ----
 from .work_record import make_router as _work_record_router  # noqa: E402
 app.include_router(_work_record_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
+
+# ---- Team profiles: Julio's own IAM (scanner/profiles.py) ----
+def root(who: Who = Depends(auth)) -> Who:
+    """Julio only: the root account manages the team. No profile can, admin or not."""
+    if not who.is_root:
+        raise HTTPException(403, "only Julio (the root account) manages team profiles")
+    return who
+
+
+class ProfileIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    username: Optional[str] = Field(default=None, max_length=32)
+    display_name: Optional[str] = Field(default=None, max_length=120)
+    email: Optional[str] = Field(default=None, max_length=254)
+    role: Optional[str] = Field(default=None, description="viewer (default) | member | admin")
+    active: Optional[bool] = None
+
+
+def _team(fn, *a):
+    from . import profiles
+    try:
+        return fn(*a)
+    except profiles.ProfileError as e:
+        raise HTTPException(e.status, e.message) from None
+
+
+@app.get("/team")
+def team_list(include_removed: bool = False, who: Who = Depends(owner)) -> dict:
+    """Everyone with a profile. Julio and admins can read it; only Julio changes it."""
+    from . import profiles
+    items = profiles.listing(include_removed)
+    return {"root": settings.dashboard_user, "roles": list(profiles.ROLES), "count": len(items), "items": items}
+
+
+@app.post("/team", status_code=201)
+def team_create(body: ProfileIn, who: Who = Depends(root)) -> dict:
+    """Make a profile. It starts as a viewer unless Julio picks a role, and it can't
+    sign in until he sets its password on the laptop: python -m scanner team set-password NAME"""
+    from . import profiles
+    return _team(profiles.create, body.model_dump(exclude_unset=True), who.name)
+
+
+@app.patch("/team/{username}")
+def team_change(username: str, body: ProfileIn, who: Who = Depends(root)) -> dict:
+    """Change a profile's name, email, role, or turn it off (active: false) and on again."""
+    from . import profiles
+    data = body.model_dump(exclude_unset=True)
+    data.pop("username", None)
+    return _team(profiles.change, username, data, who.name)
+
+
+@app.post("/team/{username}/remove")
+def team_remove(username: str, who: Who = Depends(root)) -> dict:
+    """Remove a profile for good. It can't sign in again; its log lines stay."""
+    from . import profiles
+    return _team(profiles.remove, username, who.name)
+
 
 # ---- Blockers and drafts per contract (scanner/contract_items.py, scanner/mailbox_drafts.py) ----
 from .mailbox_drafts import make_router as _mailbox_router  # noqa: E402

@@ -59,6 +59,13 @@ def people() -> dict[str, str]:
             out[name.strip().lower()] = addr.strip().lower()
     if not out and mailbox():
         out[settings.drafts_default_person] = mailbox()
+    # Team profiles with a Pardo address (scanner/profiles.py) can have drafts too.
+    try:
+        from .profiles import mailboxes
+        for name, addr in mailboxes().items():
+            out.setdefault(name, addr)
+    except Exception:              # an older database without the table: just the list above
+        pass
     return out
 
 

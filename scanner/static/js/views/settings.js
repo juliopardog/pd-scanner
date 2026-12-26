@@ -1,5 +1,5 @@
-import { get } from "../api.js";
-import { ago, empty, errorBox, html, mount, skeleton, untilText } from "../ui.js";
+import { get, patch, post } from "../api.js";
+import { ago, empty, errorBox, fmtWhen, html, mount, skeleton, toast, untilText } from "../ui.js";
 
 const SA_NAME = { SDVOSBC: "SDVOSB set-aside", SDVOSBS: "SDVOSB sole source", VSA: "VA veteran-owned set-aside",
   VSS: "VA veteran-owned sole source", SBA: "Total small business", SBP: "Partial small business" };
@@ -120,6 +120,8 @@ export async function render(el, { ctx, isCurrent }) {
         <section class="card"><h2>Deadlines calendar</h2>
           <div class="small" style="margin-top:8px" data-calendar>Loading…</div></section>
 
+        <section class="card" id="team-card" hidden><h2>Team</h2><div data-team>Loading…</div></section>
+
         <section class="card"><h2>Install on your phone</h2>
           <p class="small" style="margin:8px 0 0"><strong>iPhone:</strong> open this page in Safari → Share → <em>Add to Home Screen</em>. <strong>Android:</strong> Chrome menu → <em>Install app</em>. <strong>Desktop:</strong> the install icon in Chrome/Edge's address bar.</p>
         </section>
@@ -127,6 +129,7 @@ export async function render(el, { ctx, isCurrent }) {
       </div>
     </div>`);
 
+  teamCard(el.querySelector("#team-card"), isCurrent);
   const box = el.querySelector("[data-calendar]");
   try {
     const cal = await get("/calendar/link");
@@ -139,4 +142,86 @@ export async function render(el, { ctx, isCurrent }) {
       : html`Off. On the laptop run <code>python -m scanner calendar-token</code>, add the line to <code>.env</code>, restart the api, and the address shows here.`);
     box.querySelector("[data-cal-url]")?.addEventListener("focus", (e) => e.target.select());
   } catch { if (box) mount(box, html`<span class="muted">Not available on this server yet.</span>`); }
+}
+
+
+// ---- Team profiles (Dec 26): Julio's own IAM. Only Julio (root) changes them. ----
+const ROLE_HELP = { viewer: "reads only", member: "works like the bots: changes go to you as proposals",
+  admin: "everything you can do on contracts, but not this list" };
+
+function teamRow(p, canEdit) {
+  const state = p.removed ? "removed" : p.active ? "on" : "off";
+  return html`<li class="needs-item" data-user="${p.username}">
+    <div class="row" style="gap:8px;flex-wrap:wrap;justify-content:space-between">
+      <strong>${p.display_name}</strong>
+      <span class="small muted">${p.username}${p.email ? ` · ${p.email}` : ""}</span></div>
+    <div class="small">${p.role}: ${ROLE_HELP[p.role] || ""} · ${state}
+      · ${p.password_set ? (p.last_login_at ? `last signed in ${fmtWhen(p.last_login_at)}` : "never signed in") : "no password yet"}</div>
+    ${canEdit && !p.removed ? html`<div class="needs-actions">
+      <select class="input" data-role aria-label="Role for ${p.username}" style="max-width:140px">
+        ${["viewer", "member", "admin"].map((r) => html`<option value="${r}" ${r === p.role ? "selected" : ""}>${r}</option>`)}</select>
+      <button class="btn sm" data-toggle>${p.active ? "Turn off" : "Turn on"}</button>
+      <button class="btn ghost sm" data-remove>Remove</button></div>` : ""}
+  </li>`;
+}
+
+async function teamCard(card, isCurrent) {
+  if (!card) return;
+  let me, team;
+  try { me = await get("/auth/me"); team = await get("/team"); } catch { return; }   // bots and members: no card
+  if (!isCurrent()) return;
+  card.hidden = false;
+  const box = card.querySelector("[data-team]");
+  const canEdit = !!me.manages_team;
+  const draw = (t) => mount(box, html`
+    <p class="small muted" style="margin:6px 0 10px">You (${t.root}) are the root account: no profile can change or remove you.
+      Every change anyone makes is logged under their own name. New profiles start as viewers.</p>
+    ${t.items.length ? html`<ul class="stack" style="list-style:none;padding:0;margin:0">${t.items.map((p) => teamRow(p, canEdit))}</ul>`
+      : html`<p class="small muted">No profiles yet.</p>`}
+    ${canEdit ? html`<form class="stack" data-new style="margin-top:14px;gap:8px">
+      <div class="label">Add a person</div>
+      <input class="input" name="username" placeholder="username (e.g. first name)" required maxlength="32">
+      <input class="input" name="display_name" placeholder="Full name" required maxlength="120">
+      <input class="input" name="email" type="email" placeholder="their @pardodigital.com address" maxlength="254">
+      <select class="input" name="role">${["viewer", "member", "admin"].map((r) => html`<option value="${r}">${r}: ${ROLE_HELP[r]}</option>`)}</select>
+      <button class="btn primary" type="submit">Add profile</button>
+      <p class="small muted" style="margin:0">They can sign in once you set their password on the laptop:
+        <code>python -m scanner team set-password USERNAME</code></p></form>` : ""}`);
+  draw(team);
+  if (!canEdit) return;
+  const reload = async () => { team = await get("/team"); if (isCurrent()) draw(team); };
+  box.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await post("/team", { username: f.username.value.trim(), display_name: f.display_name.value.trim(),
+        email: f.email.value.trim() || null, role: f.role.value });
+      toast("Profile added. Set its password on the laptop next.");
+      await reload();
+    } catch (err) { toast(err.message, { error: true }); }
+  });
+  box.addEventListener("change", async (e) => {
+    const sel = e.target.closest("[data-role]");
+    if (!sel) return;
+    const user = sel.closest("[data-user]").dataset.user;
+    try { await patch(`/team/${encodeURIComponent(user)}`, { role: sel.value }); toast(`${user} is now ${sel.value}.`); await reload(); }
+    catch (err) { toast(err.message, { error: true }); await reload(); }
+  });
+  box.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-toggle], [data-remove]");
+    if (!b) return;
+    const row = b.closest("[data-user]"), user = row.dataset.user;
+    const p = team.items.find((x) => x.username === user);
+    try {
+      if (b.hasAttribute("data-remove")) {
+        if (!confirm(`Remove ${user}? They can't sign in again. Their log lines stay.`)) return;
+        await post(`/team/${encodeURIComponent(user)}/remove`, {});
+        toast(`Removed ${user}.`);
+      } else {
+        await patch(`/team/${encodeURIComponent(user)}`, { active: !p.active });
+        toast(`${user} is ${p.active ? "off" : "on"}.`);
+      }
+      await reload();
+    } catch (err) { toast(err.message, { error: true }); }
+  });
 }

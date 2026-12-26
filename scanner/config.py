@@ -158,6 +158,8 @@ class Settings:
     # Empty means one person, SCANNER_DRAFTS_DEFAULT_PERSON, with SCANNER_DRAFTS_MAILBOX.
     draft_mailboxes: str = os.getenv("SCANNER_DRAFT_MAILBOXES", "").strip()
     drafts_default_person: str = (os.getenv("SCANNER_DRAFTS_DEFAULT_PERSON", "julio").strip().lower() or "julio")
+    # Team profiles (scanner/profiles.py) must use an address on this domain.
+    team_email_domain: str = os.getenv("SCANNER_TEAM_EMAIL_DOMAIN", "pardodigital.com").strip().lower()
     # Dec 26: bot reads across contracts are logged; "block" refuses ones not on the list.
     bot_cross_reads: str = (os.getenv("SCANNER_BOT_CROSS_READS", "log").strip().lower() or "log")
     bot_cross_read_paths: tuple = tuple(p.strip() for p in (os.getenv("SCANNER_BOT_CROSS_READ_PATHS") or
