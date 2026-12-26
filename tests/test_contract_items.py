@@ -29,7 +29,8 @@ def fresh_db(monkeypatch):
     metadata.create_all(engine)
     api_mod.limiter.reset("testclient")
     for k, v in (("drafts_mailbox", ""), ("gmail_client_id", ""), ("gmail_client_secret", ""),
-                 ("gmail_refresh_token", ""), ("mailbox_bot", ""), ("drafts_hour", 4)):
+                 ("gmail_refresh_token", ""), ("mailbox_bot", ""), ("drafts_hour", 4), ("draft_mailboxes", ""),
+                 ("drafts_default_person", "julio")):
         monkeypatch.setattr(settings, k, v)
     yield
 
@@ -275,3 +276,43 @@ def test_approvals_card_gets_the_leads_own_facts(client):
                                                    "action_type": "buyer_qa"})
     a = r.json()
     assert a["notice_solicitation_number"] == "SOL-N1" and a["notice_agency"] == "VETERANS HEALTH ADMINISTRATION"
+
+
+
+# ---- who each draft is for (Dec 26) ----
+
+def test_draft_is_for_julio_unless_it_names_someone_on_the_list(client, monkeypatch):
+    mailbox_on(monkeypatch)
+    add_notice()
+    d = client.post("/opportunities/N1/drafts", headers=BOT, json=GOOD).json()
+    assert d["for_person"] == "julio"
+    r = client.post("/opportunities/N1/drafts", headers=BOT, json={**GOOD, "for_person": "paola"})
+    assert r.status_code == 422 and "julio" in r.json()["detail"]
+    lst = client.get("/drafts/ready", headers=BOT).json()
+    assert lst["count"] == 0
+    client.patch(f"/drafts/{d['id']}", headers=BOT, json={"ready": True})
+    item = client.get("/drafts/ready", headers=BOT).json()["items"][0]
+    assert item["for_person"] == "julio" and item["goes_to"] == BOX
+
+
+def test_drop_never_puts_someone_elses_draft_in_julios_mailbox(client, monkeypatch):
+    mailbox_on(monkeypatch)
+    monkeypatch.setattr(settings, "draft_mailboxes", f"julio={BOX},paola=paola@pardodigital.com")
+    add_notice()
+    client.post("/opportunities/N1/drafts", headers=BOT, json={**GOOD, "ready": True})
+    client.post("/opportunities/N1/drafts", headers=BOT, json={**GOOD, "ready": True, "for_person": "paola"})
+    out = mailbox_drafts.drop(gmail=mailbox_drafts.Gmail(FakeGoogle().client))
+    assert out["put"] == 1 and out["waiting_other_mailbox"] == 1
+    with engine.connect() as c:
+        left = c.execute(select(contract_drafts.c.for_person, contract_drafts.c.state)
+                         .order_by(contract_drafts.c.id)).all()
+    assert [tuple(r) for r in left] == [(None, "in_mailbox"), ("paola", "ready")]
+
+
+def test_for_person_column_added_to_an_older_drafts_table():
+    from sqlalchemy import inspect, text
+    from scanner.db import ensure_schema
+    with engine.begin() as c:
+        c.execute(text("ALTER TABLE contract_drafts DROP COLUMN for_person"))
+    ensure_schema()
+    assert "for_person" in {c["name"] for c in inspect(engine).get_columns("contract_drafts")}

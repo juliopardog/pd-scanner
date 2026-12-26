@@ -175,6 +175,8 @@ POST  /drafts/{draft_id}/skip
 ```
 
 - `kind` is `email`, `question` or `follow_up`. All four bots can read and write drafts.
+- `for_person` says whose mailbox a draft goes to. Leave it out and it's Julio's
+  (julio@pardodigital.com), which is the only one for now.
 - Mark a draft `ready` only when it has everything it needs: real To address, subject,
   and a body with no gaps. A draft with a `[bracketed gap]` like `[price]` can't be
   marked ready. Never guess a price.

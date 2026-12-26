@@ -1539,6 +1539,7 @@ contract_drafts = Table(
     Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), nullable=False, index=True),
     Column("external_key", String(200), nullable=True, unique=True),   # bot's idempotency key
     Column("kind", String(16), nullable=False),                         # email | question | follow_up
+    Column("for_person", String(64), nullable=True),                    # whose mailbox it goes to; empty = Julio
     Column("to_addrs", JSON),                                           # ["co@agency.gov"]
     Column("cc_addrs", JSON),
     Column("subject", String(300), nullable=True),
@@ -1814,6 +1815,9 @@ def ensure_schema() -> None:
         # Blockers and drafts per contract (Dec 26): new tables only.
         contract_blockers.create(conn, checkfirst=True)
         contract_drafts.create(conn, checkfirst=True)
+        # Dec 26: who each draft is for (its mailbox comes from SCANNER_DRAFT_MAILBOXES).
+        if "for_person" not in {c["name"] for c in inspect(conn).get_columns("contract_drafts")}:
+            conn.execute(text("ALTER TABLE contract_drafts ADD COLUMN for_person VARCHAR(64)"))
         contract_item_history.create(conn, checkfirst=True)
 
 

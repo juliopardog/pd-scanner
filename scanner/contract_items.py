@@ -29,7 +29,7 @@ from .db import as_utc, contract_blockers, contract_drafts, contract_item_histor
 KINDS = ("email", "question", "follow_up")
 STATES = ("draft", "ready", "in_mailbox", "skipped")
 EDITABLE_STATES = ("draft", "ready")
-DRAFT_FIELDS = ("kind", "to_addrs", "cc_addrs", "subject", "body", "not_before")
+DRAFT_FIELDS = ("kind", "for_person", "to_addrs", "cc_addrs", "subject", "body", "not_before")
 EMAIL = re.compile(r"^[^@\s<>,;\"']+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 # "[price]", "[contact name]": a gap the bot meant to fill in. A draft with one isn't ready.
 PLACEHOLDER = re.compile(r"\[[^\]\n]{1,40}\]")
@@ -167,6 +167,8 @@ def _draft_out(r) -> dict:
     for k in ("not_before", "put_in_mailbox_at", "created_at", "updated_at"):
         d[k] = _iso(d[k])
     d["to_addrs"], d["cc_addrs"] = d["to_addrs"] or [], d["cc_addrs"] or []
+    from .config import settings
+    d["for_person"] = d.get("for_person") or settings.drafts_default_person
     return d
 
 
@@ -193,6 +195,8 @@ def _clean_draft(data: dict, creating: bool) -> dict:
         if kind not in KINDS:
             raise ItemError(422, f"kind must be one of {', '.join(KINDS)}")
         out["kind"] = kind
+    if "for_person" in data:
+        out["for_person"] = _person(data["for_person"])
     if "to_addrs" in data:
         out["to_addrs"] = _addrs(data["to_addrs"], "to_addrs")
     if "cc_addrs" in data:
@@ -204,6 +208,23 @@ def _clean_draft(data: dict, creating: bool) -> dict:
     if "not_before" in data:
         out["not_before"] = _when(data["not_before"])
     return out
+
+
+def _person(v: Any) -> Optional[str]:
+    """Who a draft is for. Empty means the default (Julio). Only someone with a Pardo
+    mailbox on the list (SCANNER_DRAFT_MAILBOXES) can be named, so no draft is ever
+    for a mailbox nobody set up."""
+    v = _text(v, "for_person", 64)
+    if v is None:
+        return None
+    from .mailbox_drafts import people
+    from .config import settings
+    known = set(people()) | {settings.drafts_default_person}
+    v = v.lower()
+    if v not in known:
+        raise ItemError(422, f"for_person must be one of: {', '.join(sorted(known))} (or leave it out for "
+                             f"{settings.drafts_default_person})")
+    return v
 
 
 def _not_ready_because(d: dict) -> Optional[str]:
@@ -240,7 +261,7 @@ def add_draft(notice_id: str, data: dict, who: str) -> dict:
             did = conn.execute(insert(contract_drafts).values(
                 notice_id=notice_id, external_key=key, state="ready" if ready else "draft",
                 to_addrs=vals.get("to_addrs", []), cc_addrs=vals.get("cc_addrs", []),
-                kind=vals["kind"], subject=vals.get("subject"), body=vals.get("body"),
+                kind=vals["kind"], for_person=vals.get("for_person"), subject=vals.get("subject"), body=vals.get("body"),
                 not_before=vals.get("not_before"), created_by=who, created_at=now, updated_by=who,
                 updated_at=now)).inserted_primary_key[0]
             _log(conn, "draft", did, notice_id, "state", None, "ready" if ready else "draft", who, now)
@@ -334,6 +355,8 @@ class ClearIn(BaseModel):
 class DraftIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Optional[str] = Field(default=None, description="email | question | follow_up")
+    for_person: Optional[str] = Field(default=None, max_length=64,
+                                      description="whose mailbox it goes to; leave it out for Julio")
     to_addrs: Optional[list[str]] = None
     cc_addrs: Optional[list[str]] = None
     subject: Optional[str] = Field(default=None, max_length=300)
