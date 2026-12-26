@@ -46,7 +46,28 @@ class MailboxError(Exception):
 
 
 def mailbox() -> str:
+    """The mailbox the scanner's Google sign-in belongs to."""
     return (settings.drafts_mailbox or "").strip().lower()
+
+
+def people() -> dict[str, str]:
+    """{person: mailbox}. Dec 26: only Julio for now; another person is one more entry."""
+    out: dict[str, str] = {}
+    for part in (settings.draft_mailboxes or "").split(","):
+        name, _, addr = part.partition("=")
+        if name.strip() and addr.strip():
+            out[name.strip().lower()] = addr.strip().lower()
+    if not out and mailbox():
+        out[settings.drafts_default_person] = mailbox()
+    return out
+
+
+def person_of(row) -> str:
+    return (getattr(row, "for_person", None) or settings.drafts_default_person).lower()
+
+
+def mailbox_for(row) -> Optional[str]:
+    return people().get(person_of(row))
 
 
 def check_mailbox(addr: str) -> None:
@@ -131,9 +152,15 @@ def drop(dry_run: bool = False, gmail: Optional[Gmail] = None) -> dict:
     check_mailbox(box)
     with engine.connect() as conn:
         rows = due_drafts(conn)[:MAX_PER_DROP]
-    out = {"mailbox": box, "due": len(rows), "put": 0, "failed": 0, "dry_run": dry_run}
+    # A draft for someone whose mailbox this sign-in isn't waits (ready) until that
+    # person has a sign-in of their own; nothing is ever put in the wrong mailbox.
+    others = [r for r in rows if mailbox_for(r) != box]
+    rows = [r for r in rows if mailbox_for(r) == box]
+    out = {"mailbox": box, "due": len(rows), "put": 0, "failed": 0, "dry_run": dry_run,
+           "waiting_other_mailbox": len(others)}
     if dry_run or not rows:
-        out["drafts"] = [{"id": r.id, "notice_id": r.notice_id, "subject": r.subject} for r in rows]
+        out["drafts"] = [{"id": r.id, "notice_id": r.notice_id, "subject": r.subject, "for": person_of(r)}
+                         for r in rows]
         return out
     if not scanner_configured():
         raise MailboxError("the scanner has no Google sign-in for the mailbox (SCANNER_GMAIL_* not set)")
@@ -204,8 +231,8 @@ def make_router(auth: Callable, auth_readonly: Callable) -> APIRouter:
         """Drafts marked ready whose not_before has passed, with the mailbox they go to."""
         with engine.connect() as conn:
             rows = due_drafts(conn)
-        items = [{**_draft_out(x), "lead_title": x.title, "solicitation_number": x.solicitation_number}
-                 for x in rows]
+        items = [{**_draft_out(x), "lead_title": x.title, "solicitation_number": x.solicitation_number,
+                  "for_person": person_of(x), "goes_to": mailbox_for(x)} for x in rows]
         return {"mailbox": mailbox() or None, "scanner_does_the_drop": scanner_configured(),
                 "count": len(items), "items": items}
 
@@ -215,7 +242,11 @@ def make_router(auth: Callable, auth_readonly: Callable) -> APIRouter:
         allowed = (settings.mailbox_bot or "").strip().lower()
         if not (who.is_owner or (allowed and who.name.lower() == allowed)):
             raise HTTPException(403, "only the bot named in SCANNER_MAILBOX_BOT (or Julio) puts drafts in the mailbox")
-        box = mailbox()
+        with engine.connect() as conn:
+            row = conn.execute(select(contract_drafts).where(contract_drafts.c.id == draft_id)).first()
+        if row is None:
+            raise HTTPException(404, "draft not found")
+        box = mailbox_for(row) or ""
         try:
             check_mailbox(box)
             return mark_in_mailbox(draft_id, body.mailbox_draft_id, who.name, box)
