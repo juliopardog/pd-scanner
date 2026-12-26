@@ -455,8 +455,18 @@ def _system(now: Optional[datetime] = None) -> dict:
                             "worker is running on pardo-cloud-lab.")
         else:
             hours = (now - last_ok_at).total_seconds() / 3600
-            problems.append(f"No successful scan for {hours:.0f} hours. Is the laptop on? "
-                            "Check pardo-cloud-lab in Tailscale.")
+            message = f"No successful scan for {hours:.0f} hours. "
+            # A bulk check is evidence of activity, not proof that the worker
+            # is still running. Keep the outage visible until a cycle succeeds.
+            bulk_end = as_utc(last_bulk.finished_at) if last_bulk is not None and last_bulk.finished_at else None
+            if (bulk_end and last_bulk.status in ("ok", "skipped") and bulk_end > last_cycle_end
+                    and timedelta(0) <= now - bulk_end < timedelta(hours=1)):
+                minutes = int((now - bulk_end).total_seconds() / 60)
+                message += (f"The latest SAM.gov file check finished {minutes} min ago. "
+                            "No full scan has finished since that check.")
+            else:
+                message += "Is the laptop on? Check pardo-cloud-lab in Tailscale."
+            problems.append(message)
     else:
         status = "ok"
     if last_cycle is not None and last_cycle.status == "failed":

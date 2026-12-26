@@ -3,11 +3,14 @@ only SCANNER_DATABASE_URL changes."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import time
 
 from sqlalchemy import (
     JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, Numeric, String,
     Table, Text, UniqueConstraint, create_engine, event, select,
 )
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
 
 from .config import settings
 
@@ -1513,7 +1516,11 @@ contract_work_record_history = Table(
     Column("changed_at", DateTime(timezone=True), default=utcnow, index=True),
 )
 
-engine = create_engine(settings.database_url, future=True)
+_url = make_url(settings.database_url)
+_postgres = _url.get_backend_name() == "postgresql"
+if _postgres and _url.get_driver_name() in ("psycopg", "psycopg2") and "connect_timeout" not in _url.query:
+    _url = _url.update_query_dict({"connect_timeout": "5"})
+engine = create_engine(_url, future=True, pool_pre_ping=_postgres)
 
 if engine.dialect.name == "sqlite":
     @event.listens_for(engine, "connect")
@@ -1754,10 +1761,40 @@ def ensure_schema() -> None:
         contract_work_record_history.create(conn, checkfirst=True)
 
 
+def _wait_for_postgres(db, timeout: float = 180) -> None:
+    """Docker may start us before Postgres finishes crash recovery on a host reboot."""
+    if db.dialect.name != "postgresql":
+        return
+    deadline = time.monotonic() + timeout
+    first = True
+    while True:
+        try:
+            with db.connect() as conn:
+                conn.exec_driver_sql("SELECT 1")
+            return
+        except OperationalError as exc:
+            # libpq can omit the SQLSTATE for a failure during the handshake.
+            state = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+            retry = state in ("57P03", "08001", "08006") if state else any(
+                s in str(exc.orig).lower() for s in (
+                    "database system is starting up", "not yet accepting connections",
+                    "database system is in recovery mode", "connection refused",
+                    "temporary failure in name resolution", "timeout expired",
+                )
+            )
+            remaining = deadline - time.monotonic()
+            if not retry or remaining <= 0:
+                raise
+            if first:
+                print("Waiting for PostgreSQL to accept connections.", flush=True)
+                first = False
+            time.sleep(min(5, remaining))
+
+
 def init_db() -> None:
+    _wait_for_postgres(engine)
     # The api and worker containers start together; if both try to create the
     # tables at the same moment one of them can lose the race. Just retry.
-    import time
     for attempt in range(5):
         try:
             metadata.create_all(engine)

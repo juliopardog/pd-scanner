@@ -11,7 +11,7 @@ from ..db import engine, opportunities as opp, sled_sync_runs, utcnow
 from ..identity import agency_key, solicitation_number_key
 from ..untrusted import label
 from . import PORTALS
-from .listings import SCRAPERS
+from .listings import SCRAPERS, ListingUnavailable
 
 COUNTS = ("fetched", "matched", "inserted", "updated", "skipped", "unchanged")
 
@@ -127,6 +127,8 @@ def _run(scraper, trigger, now):
                     stats.update(status="partial", error="Line card refresh failed")
     except httpx.HTTPStatusError as exc:
         stats.update(status="failed", error=f"HTTP {exc.response.status_code}")
+    except ListingUnavailable as exc:
+        stats.update(status="failed", error=str(exc))
     except Exception as exc:
         stats.update(status="failed", error=f"Public listing unavailable ({type(exc).__name__})")
     try:
