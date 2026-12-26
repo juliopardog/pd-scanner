@@ -144,6 +144,18 @@ date), `submission_method`, `set_aside`, `qa_deadline` (`qa_deadline_at` / `_et`
   included. Name the portal and the account it uses ("PIEE, Julio's account"); the
   sign-in itself stays with Julio.
 
+### Every write names its contract
+
+Every write you make says which contract it's about, so nothing lands on the wrong one.
+Blockers, drafts, facts and quotes already live under `/opportunities/{id}/...`. An
+Approvals item (`POST /actions`) must send `notice_id` too; only company paperwork
+(`action_type: vendor_admin`, like a W-9) can go without one.
+
+Reads that look across contracts (`/work-records`, `/needs-julio`, `/actions` and the
+like, with no contract in the path) are logged with your name, like every write. A
+short list is allowed (SCANNER_BOT_CROSS_READ_PATHS); Julio can switch the rest off.
+Read one contract at a time when that's all you need.
+
 ### Blockers and drafts: one row each
 
 What's blocking a contract and what you drafted for it each get their own row on the

@@ -116,6 +116,10 @@ def test_unknown_lead_and_bad_values_are_refused(client):
     stage(client, expect=422, title="x", summary="y", action_type="wire_money")
     stage(client, expect=422, title="x", summary="y", qa_status="great")
     stage(client, expect=422, title="x")
+    # Dec 26: a bot names the contract; only company paperwork goes without one
+    r = client.post("/actions", headers=BOT, json={"title": "t", "summary": "s", "action_type": "supplier_rfq"})
+    assert r.status_code == 422 and "Name the contract" in r.json()["detail"]
+    stage(client, title="W-9 for a new vendor", summary="Send it?", action_type="vendor_admin")
     r = client.post("/actions", headers=BOT, json={"title": "x", "summary": "y", "status": "approved"})
     assert r.status_code == 422     # status can't be set on create
 
@@ -138,7 +142,7 @@ def test_julio_decides_by_token_or_dashboard(client, status):
     a = stage(client)
     d = patch(client, a["id"], status=status, note="ok")
     assert d["status"] == status and d["decided_by"] == "julio" and d["decision_note"] == "ok"
-    b = stage(client, external_key="k2", title="t", summary="s")
+    b = stage(client, external_key="k2", notice_id="n1", title="t", summary="s")
     assert client.post("/auth/login", json={"username": "julio", "password": TEST_PASSWORD}).status_code == 200
     r = client.patch(f"/actions/{b['id']}", json={"status": status}, headers={"Origin": ORIGIN})
     assert r.status_code == 200 and r.json()["status"] == status

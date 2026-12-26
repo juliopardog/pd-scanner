@@ -29,7 +29,7 @@ def api():
 
 def _stage(api):
     r = api.post("/actions", headers=BOT, json={"title": "Send 2 RFQs", "summary": "Two RFQs. Send?",
-                                                "action_type": "supplier_rfq"})
+                                                "action_type": "vendor_admin"})
     assert r.status_code == 201, r.text
     return r.json()["id"]
 

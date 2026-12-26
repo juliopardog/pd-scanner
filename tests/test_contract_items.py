@@ -251,3 +251,19 @@ def test_orphans_report_reads_only():
     assert rep["contract_blockers"]["checked_by_database"] is True
     with engine.connect() as c:
         assert c.execute(select(func.count()).select_from(watch_events)).scalar() == 2
+
+
+# ---- bot reads across contracts (Dec 26) ----
+
+def test_cross_contract_reads_are_logged_and_can_be_blocked(client, monkeypatch):
+    from scanner.db import audit_log
+    add_notice()
+    assert client.get("/work-records", headers=BOT).status_code == 200            # on the list
+    assert client.get("/opportunities/N1/blockers", headers=BOT).status_code == 200  # one contract: not logged
+    with engine.connect() as c:
+        rows = c.execute(select(audit_log.c.event, audit_log.c.error).where(audit_log.c.event.like("READ %"))).all()
+    assert [(r.event, r.error) for r in rows] == [("READ /work-records", None)]
+    monkeypatch.setattr(settings, "bot_cross_reads", "block")
+    monkeypatch.setattr(settings, "bot_cross_read_paths", ("/needs-julio",))
+    assert client.get("/work-records", headers=BOT).status_code == 403
+    assert client.get("/work-records", headers=OWNER).status_code == 200            # Julio isn't limited

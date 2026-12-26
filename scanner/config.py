@@ -154,6 +154,11 @@ class Settings:
     gmail_client_secret: str = os.getenv("SCANNER_GMAIL_CLIENT_SECRET", "").strip()
     gmail_refresh_token: str = os.getenv("SCANNER_GMAIL_REFRESH_TOKEN", "").strip()
     mailbox_bot: str = os.getenv("SCANNER_MAILBOX_BOT", "").strip()     # the head bot, if it does the drop
+    # Dec 26: bot reads across contracts are logged; "block" refuses ones not on the list.
+    bot_cross_reads: str = (os.getenv("SCANNER_BOT_CROSS_READS", "log").strip().lower() or "log")
+    bot_cross_read_paths: tuple = tuple(p.strip() for p in (os.getenv("SCANNER_BOT_CROSS_READ_PATHS") or
+        "/command-center,/needs-julio,/actions,/work-records,/drafts/ready,/proposals,/submitted-bids,"
+        "/api/distributor-quotes,/api/distributors,/whoami,/system").split(",") if p.strip())
     # Alert emails per kind (scanner/alerting.py): "instant", "digest" (held for
     # the daily digest email) or "off"; deadlines also "split" (their default,
     # see below). Others default to instant. Webhooks are not affected.
