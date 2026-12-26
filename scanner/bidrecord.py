@@ -41,7 +41,7 @@ FACT_KINDS = (
 )
 SUMMARY_MAX = 600
 # Dec 24: a bot may also propose "interested" (a lead worth watching before a bid
-# decision). bid, research and interested proposals also land in Approvals.
+# decision). Every proposal waits on Julio in Needs the team (Dec 25: not in Approvals).
 STATUSES = ("bid", "no_bid", "research", "cancelled", "interested")
 # Julio's labels. "research" = keep looking before deciding. "cancelled" = the
 # agency cancelled the solicitation: not a no-bid, never held, not a rejection.
@@ -357,10 +357,12 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
             notice_id=notice_id, author=author, status=status, reason=reason, state="pending",
             created_at=now, notice_version=version)).inserted_primary_key[0]
         row = _proposal(c.execute(select(status_proposals).where(status_proposals.c.id == pid_)).one())
+        # Julio, Dec 25: bid decisions happen in Needs the team only, so a new proposal
+        # is no longer copied onto Approvals. An older copy made before that is still
+        # closed when its proposal is replaced or decided.
         from . import proposal_approvals
         for old_id in older:
             proposal_approvals.close(c, old_id, "superseded", "scanner")
-        row["action_id"] = proposal_approvals.stage(c, row)
         from . import decisions
         decisions.proposed(c, notice_id=notice_id, author=author, status=status, reason=reason,
                            proposal_id=pid_)
@@ -397,8 +399,7 @@ def _says_lean_bid(body: Optional[str], data) -> bool:
 def propose_lean_from_note(notice_id: str, author: str, kind: Optional[str], body: Optional[str],
                            data: Optional[dict] = None) -> Optional[dict]:
     """A bot's fit assessment that calls LEAN BID becomes a pending "bid" proposal
-    marked LEAN BID (Dec 24 rule), so it waits on Julio in Needs the team and
-    Approvals. Never sets a status and never changes a stored proposal: skipped
+    marked LEAN BID (Dec 24 rule), so it waits on Julio in Needs the team. Never sets a status and never changes a stored proposal: skipped
     when the lead has any pending proposal (any status, any bot), when it is already
     bid, won, cancelled or rejected, or when this bot already filed this same note.
     Only a note that actually says "lean bid" counts (not "review" or "conditional").

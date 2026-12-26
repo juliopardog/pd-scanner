@@ -85,10 +85,10 @@ def test_lean_fit_assessment_files_one_lean_bid_proposal(client):
     assert p["status"] == "bid" and p["state"] == "pending" and p["author"] == "grok-test"
     assert p["reason"].startswith("LEAN BID") and "distributor quote" in p["reason"]
     assert labels("n1") == []                                       # the lead's status is untouched
-    # it waits on Julio like any bid proposal: Needs the team and Approvals
+    # it waits on Julio like any bid proposal, in Needs the team only (Dec 25)
     assert shown_ids(client.get("/needs-julio", headers=OWNER).json()) == {p["id"]}
     with engine.connect() as conn:
-        assert conn.execute(select(action_items.c.external_key)).scalars().all() == [f"status-proposal:{p['id']}"]
+        assert conn.execute(select(action_items.c.external_key)).scalars().all() == []
 
     again = note(client, "n1", LEAN_NOTE)                          # same note again: no duplicate
     assert "lean_bid_proposal_id" not in again
