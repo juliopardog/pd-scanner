@@ -401,9 +401,20 @@ def _build(conn, notice_ids: list[str], labels: dict, pid: str, now: datetime) -
         .where(scores.c.profile_id == pid, scores.c.notice_id.in_(notice_ids)))}
     hw_ids = [n for n in notice_ids if (tracks.get(n) or (None,))[0] in HARDWARE_TRACKS]
     quick = _quick(conn, hw_ids, tracks)
-    return [_item(opps[n], labels.get(n), states.get(n), quotes.get(n, []), n in subm, n in ever, now,
+    from .db import contract_blockers as cb
+    blockers: dict[str, list[str]] = {}
+    for r in conn.execute(select(cb.c.notice_id, cb.c.text).where(cb.c.notice_id.in_(notice_ids),
+                                                                 cb.c.cleared_at.is_(None)).order_by(cb.c.id)):
+        blockers.setdefault(r.notice_id, []).append(r.text)
+    out = []
+    for n in notice_ids:
+        if n not in opps:
+            continue
+        i = _item(opps[n], labels.get(n), states.get(n), quotes.get(n, []), n in subm, n in ever, now,
                   due=dues.get(n), hardware=n in quick, quick=quick.get(n))
-            for n in notice_ids if n in opps]
+        i["open_blockers"] = blockers.get(n, [])     # Dec 26: blocked bids show red and sort first
+        out.append(i)
+    return out
 
 
 def _quick(conn, ids: list[str], tracks: dict) -> dict[str, dict]:
@@ -480,7 +491,8 @@ def board(profile_id: Optional[str] = None, now: Optional[datetime] = None, urge
             interesting |= set(conn.execute(select(submitted_bids.c.notice_id)
                                             .where(submitted_bids.c.notice_id.in_(closed_ids))).scalars())
             closed_ids = [n for n in closed_ids if n in interesting]
-        active = sorted(_build(conn, active_ids, labels, pid, now), key=sort_key)
+        active = sorted(_build(conn, active_ids, labels, pid, now),
+                        key=lambda i: (not i["open_blockers"], *sort_key(i)))
         stale = sorted((i for i in _build(conn, closed_ids, labels, pid, now) if i["hygiene_badges"]), key=sort_key)
         archived = _build(conn, sorted(archived_ids), labels, pid, now)
         archived.sort(key=lambda i: (i["archived_at"] or "", i["notice_id"]), reverse=True)

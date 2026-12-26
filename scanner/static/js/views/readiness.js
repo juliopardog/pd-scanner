@@ -98,8 +98,10 @@ function quickQuote(i) {
 }
 
 function activeCard(i) {
-  return html`<article class="card rd-card ${i.is_expired ? "is-expired" : ""}">
+  const blocked = (i.open_blockers || []).length;
+  return html`<article class="card rd-card ${i.is_expired ? "is-expired" : ""} ${blocked ? "row-blocked" : ""}">
     ${head(i)}
+    ${blocked ? html`<div class="small"><span class="badge fail">Blocked</span> ${i.open_blockers.join(" · ")}</div>` : ""}
     ${quickQuote(i)}
     ${checklist(i)}
     <div class="rd-actions">
@@ -168,7 +170,7 @@ export async function render(el, { params, isCurrent }) {
   mount(el, html`<div class="page-head"><div>
       <div class="label primary">Deadlines</div><h1>Readiness</h1>
     </div>
-    <p class="small muted" style="margin:0;max-width:480px">Every live bid, soonest deadline first, in Eastern time. Tick off the folder, compliance matrix, pricing workbook and distributor quote. Archive only clears a bid from this page; it never deletes a lead, changes its status, or hides it from Opportunities.</p>
+    <p class="small muted" style="margin:0;max-width:480px">Every live bid, blocked ones first in red, then soonest deadline, in Eastern time. Tick off the folder, compliance matrix, pricing workbook and distributor quote. Archive only clears a bid from this page; it never deletes a lead, changes its status, or hides it from Opportunities.</p>
   </div><div id="rd-body">${skeleton(3)}</div>`);
   const body = el.querySelector("#rd-body");
   let data = null;

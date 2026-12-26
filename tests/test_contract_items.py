@@ -267,3 +267,11 @@ def test_cross_contract_reads_are_logged_and_can_be_blocked(client, monkeypatch)
     monkeypatch.setattr(settings, "bot_cross_read_paths", ("/needs-julio",))
     assert client.get("/work-records", headers=BOT).status_code == 403
     assert client.get("/work-records", headers=OWNER).status_code == 200            # Julio isn't limited
+
+
+def test_approvals_card_gets_the_leads_own_facts(client):
+    add_notice(subtier="VETERANS HEALTH ADMINISTRATION")
+    r = client.post("/actions", headers=BOT, json={"notice_id": "N1", "title": "Draft a reply?", "summary": "s",
+                                                   "action_type": "buyer_qa"})
+    a = r.json()
+    assert a["notice_solicitation_number"] == "SOL-N1" and a["notice_agency"] == "VETERANS HEALTH ADMINISTRATION"

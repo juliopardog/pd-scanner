@@ -575,3 +575,19 @@ def test_dashboard_has_a_readiness_view_in_plain_english():
     assert not any(ord(ch) > 0x2FFF for ch in view), "no emoji in the UI"
     sw = (js.parent / "sw.js").read_text(encoding="utf-8")
     assert "./js/views/readiness.js" in sw
+
+
+def test_blocked_bids_sort_first_and_show_their_blockers(client):
+    """Dec 26: a bid with an open blocker goes to the top of Readiness, ahead of
+    sooner deadlines, and lists what blocks it."""
+    from scanner.db import contract_blockers
+    add_lead("b1", label="bid", hours=30)
+    add_lead("b2", label="bid", hours=300)
+    with engine.begin() as conn:
+        conn.execute(insert(contract_blockers).values(notice_id="b2", text="No USAC SPIN", owner="Julio",
+                                                      raised_by="t", raised_at=utcnow()))
+    items = client.get("/api/opportunities/readiness", headers=OWNER).json()["items"]
+    ids = [i["notice_id"] for i in items]
+    assert ids.index("b2") < ids.index("b1")
+    assert next(i for i in items if i["notice_id"] == "b2")["open_blockers"] == ["No USAC SPIN"]
+    assert next(i for i in items if i["notice_id"] == "b1")["open_blockers"] == []

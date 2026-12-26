@@ -714,3 +714,19 @@ pre.code { background: var(--background); border: 1px solid var(--border); borde
 .portal-view dialog::backdrop { background: #000a; }
 .portal-view label { display: grid; gap: 4px; }
 .portal-view :is(input, select, textarea) { width: 100%; min-width: 0; }
+
+/* Dec 26 layout: contract summary box, folded details, plain Approvals cards */
+.contract-summary.is-blocked { border-color: var(--destructive); box-shadow: inset 3px 0 0 var(--destructive); }
+.summary-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.summary-lines > li { display: grid; grid-template-columns: 92px 1fr; gap: 10px; align-items: start; }
+.blocker-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.fold { padding: 0; }
+.fold > summary { cursor: pointer; list-style: none; display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary h2 { margin: 0; font-size: 15px; }
+.fold[open] > summary .muted { display: none; }
+.fold-body { padding: 0 18px 18px; }
+.fold-body > .card { border-color: var(--border); }
+.facts { display: grid; gap: 2px; }
+.facts .fact { display: grid; grid-template-columns: 92px 1fr; gap: 8px; }
+.row-blocked { box-shadow: inset 3px 0 0 var(--destructive); }

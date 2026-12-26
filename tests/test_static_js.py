@@ -202,3 +202,20 @@ def test_brief_lists_lean_bids_waiting_on_julio():
     assert 'href="#/opp/${encodeURIComponent(p.notice_id)}"' in brief
     needs = (JS / "views" / "needs.js").read_text(encoding="utf-8")
     assert '["no_bid", "Accept all no-bids"]' in needs
+
+
+def test_dec26_contract_layout():
+    """Dec 26: the lead page opens on the five-line summary and the contract's drafts,
+    with the older cards folded; Approvals cards ask one plain question with the lead's
+    own facts; blocked bids are red and first on Readiness."""
+    detail = (JS / "views/detail.js").read_text(encoding="utf-8")
+    assert 'id="contract-summary"' in detail and 'id="contract-drafts"' in detail
+    for line in ("What", "Due", "Blockers", "Next step", "Drafts"):
+        assert f'<span class="label">{line}</span>' in detail
+    assert detail.count("${fold(") == 8 and "/work-record`" in detail and "/drafts`" in detail
+    assert "personal Gmail" in detail
+    appr = (JS / "views/approvals.js").read_text(encoding="utf-8")
+    assert "asks</span>" in appr and "notice_agency" in appr and "notice_solicitation_number" in appr
+    assert "FAR_DAYS" in appr and ">Ask me later<" in appr and ">Skip it<" in appr
+    rd = (JS / "views/readiness.js").read_text(encoding="utf-8")
+    assert "row-blocked" in rd and "open_blockers" in rd
