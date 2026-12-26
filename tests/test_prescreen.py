@@ -185,3 +185,68 @@ def test_backtest_does_not_pass_when_the_calls_failed():
     r = prescreen.backtest(profiles("shadow"), client=FakeGemini(fail=True), echo=None)
     assert not r["missed"] and not r["passed"]
     assert [u["notice_id"] for u in r["unscreened"]] == ["keep"]
+
+
+# ---- Dec 26 fixes after Julio's backtest ----
+
+class AnswerGemini(FakeGemini):
+    """Always gives one fixed answer (and records the request body)."""
+    def __init__(self, answer, finish=None):
+        super().__init__()
+        self.answer, self.finish, self.bodies = answer, finish, []
+
+    def post(self, url, json=None, headers=None):
+        self.calls.append(url)
+        self.bodies.append(json)
+        cand = {"content": {"parts": [{"text": __import__("json").dumps(self.answer)}]}}
+        if self.finish:
+            cand["finishReason"] = self.finish
+        return Resp(200, {"candidates": [cand], "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 9}})
+
+
+SKIP = {"reasoning": "Janitorial work.", "blockers": [], "blocker_kind": "outside_lines",
+        "reason": "Not Pardo's work.", "verdict": "skip"}
+
+
+def test_verdict_comes_last_with_room_to_finish():
+    lead("a", "Janitorial services Building 4")
+    fake = AnswerGemini(SKIP)
+    prescreen.run(profiles("shadow"), client=fake)
+    cfg = fake.bodies[0]["generationConfig"]
+    assert cfg["responseSchema"]["propertyOrdering"][-1] == "verdict"
+    assert cfg["responseSchema"]["propertyOrdering"][0] == "reasoning"
+    assert cfg["maxOutputTokens"] >= 8192
+
+
+def test_an_answer_cut_off_mid_thought_counts_as_an_error_not_a_skip():
+    lead("a", "Carpet replacement Clearwater FL")
+    stats = prescreen.run(profiles("shadow"), client=AnswerGemini(SKIP, finish="MAX_TOKENS"))
+    assert stats["errors"] == 1 and stats["skip"] == 0
+
+
+def test_a_lead_scored_80_or_more_is_never_skipped():
+    lead("hi", "Janitorial services, big one", score=91)
+    stats = prescreen.run(profiles("shadow"), client=AnswerGemini(SKIP))
+    assert stats["review"] == 1 and stats["skip"] == 0
+    with engine.connect() as conn:
+        reason = conn.execute(select(prescreen_results.c.reason)).scalar()
+    assert "scored 91" in reason and "Gemini said skip" in reason
+
+
+def test_a_set_aside_limit_is_flagged_for_review():
+    lead("isbee", "Network switches, ISBEE set-aside")
+    answer = {**SKIP, "blockers": ["ISBEE set-aside; Pardo is not an Indian Small Business Economic Enterprise"],
+              "blocker_kind": "set_aside_or_eligibility", "reason": "Pardo can't bid an ISBEE set-aside."}
+    stats = prescreen.run(profiles("shadow"), client=AnswerGemini(answer))
+    assert stats["review"] == 1
+    with engine.connect() as conn:
+        assert "flagged for review" in conn.execute(select(prescreen_results.c.reason)).scalar()
+
+
+def test_verdicts_from_the_old_prompt_are_asked_again():
+    lead("a", "Janitorial services Building 4")
+    prescreen.run(profiles("shadow"), client=AnswerGemini(SKIP))
+    with engine.begin() as conn:
+        conn.execute(update(prescreen_results).values(prompt_version=1))
+    fake = AnswerGemini(SKIP)
+    assert prescreen.run(profiles("shadow"), client=fake)["candidates"] == 1 and len(fake.calls) == 1
