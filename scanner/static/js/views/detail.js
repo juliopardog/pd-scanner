@@ -643,8 +643,17 @@ function firstLine(text, n = 220) {
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
 }
 
-/** The five lines, same on every contract: what, due, blockers, next step, drafts. */
-function summaryBox(wr) {
+/** Dec 26: how big the contract is, from the scanner's value ladder. Never a guess:
+ *  no estimate says "not listed", and past awards are labeled as past awards. */
+function valueLine(v) {
+  const known = v && v.rung !== "unknown" && v.est_value_low != null;
+  if (known) return html`<span><strong>${v.display}</strong> <span class="small muted">· ${v.est_value_confidence} confidence${v.est_value_basis ? ` · ${v.est_value_basis}` : ""}</span></span>`;
+  const h = v && v.history;
+  return html`<span><span class="muted">Not listed in the notice</span>${h ? html`<br><span class="small">Past awards: ${h.range} (${h.n} award${h.n === 1 ? "" : "s"})</span>` : ""}</span>`;
+}
+
+/** The six lines, same on every contract: what, value, due, blockers, next step, drafts. */
+function summaryBox(wr, value) {
   const blockers = wr.open_blockers || [];
   const c = wr.draft_counts || {};
   const how = { portal: "Submit on the portal", email: "Submit by email", hard_copy: "Mail a hard copy" }[wr.submission_method];
@@ -655,6 +664,7 @@ function summaryBox(wr) {
     <ol class="summary-lines">
       <li><span class="label">What</span>
         <span>${what || html`<span class="muted">Not written yet. BidSculper's requirements list goes here.</span>`}</span></li>
+      <li><span class="label">Value</span>${valueLine(value)}</li>
       <li><span class="label">Due</span>
         <span>${wr.due_et_display ? html`${wr.due_et_display} · ${daysLeft(wr.due_at)}` : html`<span class="muted">No due date found</span>`}
           ${how ? html`<br><span class="small">${how}${wr.submission_detail ? `: ${wr.submission_detail}` : ""}.</span>` : ""}</span></li>
@@ -684,7 +694,7 @@ function draftsList(items) {
       Eastern the ready ones go into the drafts folder of julio@pardodigital.com, never your personal Gmail. Nothing is sent for you.</p>`;
 }
 
-async function contractSummary(el, noticeId) {
+async function contractSummary(el, noticeId, value) {
   const box = el.querySelector("#contract-summary"), dbox = el.querySelector("#contract-drafts");
   const id = encodeURIComponent(noticeId);
   const [wr, dr] = await Promise.all([
@@ -692,7 +702,7 @@ async function contractSummary(el, noticeId) {
     get(`/opportunities/${id}/drafts`).catch(() => null),
   ]);
   if (box) {
-    if (wr) { mount(box, summaryBox(wr)); box.classList.toggle("is-blocked", (wr.open_blockers || []).length > 0); }
+    if (wr) { mount(box, summaryBox(wr, value)); box.classList.toggle("is-blocked", (wr.open_blockers || []).length > 0); }
     else mount(box, html`<div class="section-head"><h2 id="cs-h">Summary</h2></div><p class="small muted" style="margin:0">Couldn't load the summary.</p>`);
   }
   if (dbox) mount(dbox, dr ? draftsList(dr.items || []) : html`<p class="small muted" style="margin:0">Couldn't load drafts.</p>`);
@@ -950,7 +960,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
   }
 
   distributorQuotesCard(el.querySelector("#dist-quotes"), o.notice_id);
-  contractSummary(el, o.notice_id);
+  contractSummary(el, o.notice_id, d.value);
 
   const lcb = el.querySelector("[data-linecard]");
   if (lcb) lcb.addEventListener("click", async () => {

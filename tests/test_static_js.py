@@ -210,10 +210,11 @@ def test_dec26_contract_layout():
     own facts; blocked bids are red and first on Readiness."""
     detail = (JS / "views/detail.js").read_text(encoding="utf-8")
     assert 'id="contract-summary"' in detail and 'id="contract-drafts"' in detail
-    for line in ("What", "Due", "Blockers", "Next step", "Drafts"):
+    for line in ("What", "Value", "Due", "Blockers", "Next step", "Drafts"):
         assert f'<span class="label">{line}</span>' in detail
     assert detail.count("${fold(") == 8 and "/work-record`" in detail and "/drafts`" in detail
     assert "personal Gmail" in detail
+    assert "Not listed in the notice" in detail and "contractSummary(el, o.notice_id, d.value)" in detail
     appr = (JS / "views/approvals.js").read_text(encoding="utf-8")
     assert "asks</span>" in appr and "notice_agency" in appr and "notice_solicitation_number" in appr
     assert "FAR_DAYS" in appr and ">Ask me later<" in appr and ">Skip it<" in appr
