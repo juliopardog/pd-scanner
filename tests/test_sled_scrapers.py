@@ -67,6 +67,74 @@ def test_parse(state):
         assert not event["link"]
 
 
+def test_pa_layout_tables_are_not_failed_listings(offline):
+    layout = "<table><tr><td>Search</td></tr><tr><td>Help</td></tr></table>"
+    offline["PA"] = layout + PAGES["PA"] + layout
+    result = sync("pa", now=NOW)
+    assert result["status"] == "ok"
+    assert result["fetched"] == result["inserted"] == 1
+    offline["PA"] = layout
+    assert sync("pa", now=NOW)["status"] == "failed"
+
+
+NC_SHELL = '<script src="/xrm-adx/js/radcaptcha.js" type="text/javascript"></script>'
+NC_RESULTS = """<table><tr>
+    <th>Solicitation Number<span>. sort descending</span></th>
+    <th>Project Title. sort descending</th><th>Description. sort descending</th>
+    <th>Opening Date. sort descending</th><th>Posted Date . sort descending</th>
+    <th>Status. sort descending</th><th>Department. sort descending</th></tr>
+    <tr><td>NC-123</td><td>Dell laptops</td><td>New computers</td>
+    <td>1/21/2027 2:00 PM</td><td>12/23/2026</td><td>Open</td><td>Test City</td></tr></table>"""
+
+
+def test_nc_rendered_headers_and_no_browser(offline, monkeypatch):
+    from types import SimpleNamespace
+    from scanner.sled import listings
+
+    offline["NC"] = NC_SHELL
+    monkeypatch.setattr(listings.shutil, "which", lambda name: None)
+    run, = sync("nc", now=NOW)["states"]
+    assert run["status"] == "failed" and "no browser" in run["error"]
+    monkeypatch.setattr(listings.shutil, "which", lambda name: "/browser")
+    monkeypatch.setattr(listings.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=NC_SHELL + NC_RESULTS))
+    event, = SCRAPERS["NC"].fetch_listings()
+    assert event["solicitation_number"] == "NC-123" and event["title"] == "Dell laptops"
+    assert event["department"] == "Test City"
+    assert event["response_deadline"] == datetime(2027, 1, 21, 19, tzinfo=timezone.utc)
+    assert event["posted_at"].date().isoformat() == "2026-12-23"
+
+
+@pytest.mark.parametrize("block", ["<div>Access denied</div>", '<input name="captcha">', "Not a robot"])
+def test_nc_library_does_not_hide_challenge(offline, monkeypatch, block):
+    from scanner.sled import listings
+
+    offline["NC"] = NC_SHELL + block
+    monkeypatch.setattr(listings.shutil, "which", lambda name: "/browser")
+    monkeypatch.setattr(listings.subprocess, "run", lambda *a, **kw: pytest.fail("Blocked page"))
+    assert sync("nc", now=NOW)["status"] == "failed"
+
+
+def test_nc_block_after_render_does_not_import_rows(offline, monkeypatch):
+    from types import SimpleNamespace
+    from scanner.sled import listings
+
+    offline["NC"] = NC_SHELL
+    monkeypatch.setattr(listings.shutil, "which", lambda name: "/browser")
+    blocked = SimpleNamespace(stdout=NC_SHELL + "<div>Access denied</div>" + NC_RESULTS)
+    monkeypatch.setattr(listings.subprocess, "run", lambda *a, **kw: blocked)
+    assert sync("nc", now=NOW)["status"] == "failed"
+    assert not rows(db.opportunities)
+
+
+def test_fl_service_redirect_is_not_a_listing(offline, monkeypatch):
+    url = "https://www.dms.myflorida.com/notice/mfmp_service_updates_agency_customers?private=1"
+    response = httpx.Response(200, text=PAGES["FL"], request=httpx.Request("GET", url))
+    monkeypatch.setattr(httpx, "get", lambda *a, **kw: response)
+    run, = sync("fl", now=NOW)["states"]
+    assert run["status"] == "failed" and "service updates" in run["error"]
+    assert "private" not in run["error"] and not rows(db.opportunities)
+
+
 def test_board(offline):
     result = sync(now=NOW)
     assert result["status"] == "ok", result["states"]

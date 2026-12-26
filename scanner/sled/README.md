@@ -18,6 +18,12 @@ browser sandbox. A blocked page, missing results, or unsupported layout counts
 as a failure. Check the per-state status even when the combined command
 succeeds. The command exits with code 1 if all selected states fail.
 
+For scheduled checks, the browser must be available where the worker runs.
+The standard Docker image has no browser. Chrome installed only on the host
+is available to the host CLI, not to the container. Keep the sandbox enabled.
+If Florida redirects to its service updates page, check the state's maintenance
+notice. The scanner records a failed check and leaves existing bids alone.
+
 The worker scans all four states once each weekday at `SCANNER_SLED_HOUR`
 (default 8, in `SCANNER_TZ`). Set `SCANNER_SLED_ENABLED=0` to stop it. It reads
 `sled_sync_runs` to see if today's run already happened, so a restart does not

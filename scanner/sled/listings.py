@@ -15,6 +15,22 @@ from ..portal_email import _deadline, _url
 AGENT = "PardoDigital/1.0 (public procurement listing reader)"
 
 
+class ListingUnavailable(ValueError):
+    """Only fixed, operator-facing messages. Never include external text or URLs."""
+
+
+def _blocked(body, nc=False):
+    # NC includes this Power Pages library even on public pages without a challenge.
+    # Ignore just the empty script import, keeping every other signal intact.
+    if nc and "/xrm-adx/js/radcaptcha.js" in body:
+        soup = BeautifulSoup(body, "html.parser")
+        for script in soup.find_all("script", src="/xrm-adx/js/radcaptcha.js"):
+            if not script.get_text(strip=True) and set(script.attrs) <= {"src", "type"}:
+                script.decompose()
+        body = str(soup)
+    return bool(re.search("captcha|not a robot|access denied", body, re.I))
+
+
 def key(value):
     return re.sub("[^a-z0-9]", "", value.lower().replace("#", "number"))
 
@@ -33,7 +49,9 @@ def table_rows(body):
             if not headers or tr.select_one("th[scope=col], [role=columnheader]"):
                 headers = [re.sub(r"(?i)\s+(?:sort|sorted) .*$", "", v) for v in values]
                 continue
-            if len(values) == len(headers) and values != headers:
+            # PA also uses one-column tables for help text and search controls.
+            # A listing always needs two distinct fields (number and title).
+            if len(headers) >= 2 and len(values) == len(headers) and values != headers:
                 row = dict(zip(headers, values))
                 anchor = tr.select_one("a[href]")
                 if anchor:
@@ -75,6 +93,10 @@ class BaseSledScraper:
                   "solicitationCode", "opportunityNumber", "advertisementNo", "bidNo")
         title = get(self.title, "title", "solicitationTitle", "bidTitle", "opportunityTitle", "subject",
                     "solicitationTitleDescription", "advertisementName")
+        closing = get(self.closing, "dueDate", "closingDate", "deadline", "responseDeadline", "bidOpeningDate")
+        if self.source == "nc_evp":
+            title = title or get("Project Title")
+            closing = closing or get("Opening Date")
         if not sol or not title or len(sol) > 128:
             return None
         href = get("url", "link", "detailUrl")
@@ -90,8 +112,7 @@ class BaseSledScraper:
                     nigp=codes if isinstance(codes, list) else re.split("[,;]", str(codes)),
                     status=get("status", "solicitationStatus"),
                     posted_at=_deadline(get("postedDate", "postedAt", "solicitationStartDate"), self.state),
-                    response_deadline=_deadline(get(self.closing, "dueDate", "closingDate", "deadline",
-                                                    "responseDeadline", "bidOpeningDate"), self.state))
+                    response_deadline=_deadline(closing, self.state))
 
     def parse_listing(self, body):
         rows = json_rows(json.loads(body)) if body.lstrip().startswith(("[", "{")) else table_rows(body)
@@ -104,19 +125,29 @@ class BaseSledScraper:
         response = httpx.get(self.url, timeout=25, follow_redirects=True, headers={
             "User-Agent": AGENT, "Accept": "text/html, application/json"})
         response.raise_for_status()
+        if (self.source == "fl_vip" and response.url.host == "www.dms.myflorida.com"
+                and response.url.path.rstrip("/").endswith("/mfmp_service_updates_agency_customers")):
+            raise ListingUnavailable("Florida redirected bid search to its service updates page")
+        nc = self.source == "nc_evp" and response.url.host == "evp.nc.gov"
+        scripted = "<script" in response.text.lower()
+        if scripted and _blocked(response.text, nc):
+            raise ListingUnavailable("Public listing blocked")
         try:
             return self.parse_listing(response.text)
         except ValueError:
             # Power Pages and other client-rendered searches may serve only a shell.
-            browser = shutil.which("chromium") or shutil.which("google-chrome")
-            if (not browser or "<script" not in response.text.lower()
-                    or re.search("captcha|not a robot|access denied", response.text, re.I)):
+            if not scripted:
                 raise
+            browser = shutil.which("chromium") or shutil.which("google-chrome")
+            if not browser:
+                raise ListingUnavailable("No listings found and no browser available to load the page") from None
             with tempfile.TemporaryDirectory() as profile:
                 dom = subprocess.run([browser, "--headless", "--disable-background-networking",
                                       f"--user-data-dir={profile}", f"--user-agent={AGENT}",
                                       "--virtual-time-budget=15000", "--dump-dom", self.url],
                                      capture_output=True, text=True, timeout=40, check=True)
+            if _blocked(dom.stdout, nc):
+                raise ListingUnavailable("Public listing blocked")
             return self.parse_listing(dom.stdout)
 
 
