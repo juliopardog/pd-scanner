@@ -433,9 +433,11 @@ def test_existing_subscriptions_table_gets_the_new_columns_and_old_rows_still_si
 # --------------------------------------------------------- command center ---
 
 def all_rows():
+    # The audit log is left out: since Dec 26 a bot's read across contracts is logged
+    # there (like CloudTrail), by design. Nothing else may change on a read.
     with engine.connect() as conn:
         return {t.name: conn.execute(select(func.count()).select_from(t)).scalar()
-                for t in metadata.sorted_tables}
+                for t in metadata.sorted_tables if t.name != "audit_log"}
 
 
 def test_command_center_is_one_read_only_call(client):
