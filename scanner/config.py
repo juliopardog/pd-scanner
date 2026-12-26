@@ -206,15 +206,40 @@ class Settings:
 settings = Settings()
 
 
+# Dec 26: pages were slow partly because every request re-parsed the scoring
+# profiles (pardo-digital.yaml is about 54 KB, ~50 ms a parse in pure Python)
+# several times. They are parsed once and reused until a file changes; each
+# caller still gets its own copy, so nothing a caller changes leaks to the next.
+_PROFILE_CACHE: dict = {"key": None, "profiles": None}
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+def _profile_files_key(paths: list[Path]) -> tuple:
+    key = [str(PROFILE_DIR)]
+    for path in paths:
+        st = path.stat()
+        key.append((str(path), st.st_mtime_ns, st.st_size))
+    return tuple(key)
+
+
+def clear_profile_cache() -> None:
+    _PROFILE_CACHE.update(key=None, profiles=None)
+
+
 def load_profiles() -> dict[str, dict]:
-    profiles = {}
-    for path in sorted(PROFILE_DIR.glob("*.yaml")):
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        data["_path"] = str(path)
-        profiles[data["id"]] = data
-    if not profiles:
-        raise SystemExit(f"No profiles found in {PROFILE_DIR}")
-    return profiles
+    import copy
+    paths = sorted(PROFILE_DIR.glob("*.yaml"))
+    key = _profile_files_key(paths)
+    if _PROFILE_CACHE["key"] != key or _PROFILE_CACHE["profiles"] is None:
+        profiles = {}
+        for path in paths:
+            data = yaml.load(path.read_text(encoding="utf-8"), Loader=_YAML_LOADER)
+            data["_path"] = str(path)
+            profiles[data["id"]] = data
+        if not profiles:
+            raise SystemExit(f"No profiles found in {PROFILE_DIR}")
+        _PROFILE_CACHE.update(key=key, profiles=profiles)
+    return copy.deepcopy(_PROFILE_CACHE["profiles"])
 
 
 def ingest_notice_types(profiles: dict[str, dict]) -> set[str]:
