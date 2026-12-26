@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import auth as authlib
-from . import audit, buildinfo
+from . import audit, buildinfo, timing
 from .bidcall import apply_annotation, apply_opportunity
 from . import samcalls
 from .config import load_profiles, settings
@@ -77,6 +77,20 @@ CSP = ("default-src 'self'; script-src 'self'; "
 
 
 app.add_middleware(audit.AuditMiddleware)
+
+
+@app.middleware("http")
+async def _timing(request: Request, call_next):
+    """Dec 26: time every API request (see scanner/timing.py)."""
+    path = request.url.path
+    if timing.skip(path):
+        return await call_next(request)
+    started = timing.now()
+    resp = await call_next(request)
+    ms = (timing.now() - started) * 1000
+    timing.record(timing.route_name(request.method, request.scope, path), ms, resp.status_code)
+    resp.headers["Server-Timing"] = f"app;dur={ms:.0f}"
+    return resp
 
 
 @app.middleware("http")
@@ -2613,6 +2627,20 @@ def _team(fn, *a):
         return fn(*a)
     except profiles.ProfileError as e:
         raise HTTPException(e.status, e.message) from None
+
+
+@app.get("/timings")
+def timings(who: Who = Depends(owner)) -> dict:
+    """Dec 26: how long each route has taken since the server started (or the
+    last reset): median, 90th percentile and slowest, in milliseconds."""
+    return timing.snapshot()
+
+
+@app.post("/timings/reset")
+def timings_reset(who: Who = Depends(owner)) -> dict:
+    """Start the timings over, e.g. right before checking a page after a change."""
+    timing.clear()
+    return timing.snapshot()
 
 
 @app.get("/team")
