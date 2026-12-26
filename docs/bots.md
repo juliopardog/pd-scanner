@@ -314,9 +314,8 @@ A bid, research or interested proposal also shows in Approvals (type
 `status_proposal`; the response's `action_id` is that item). Approving it there
 accepts your proposal, skipping it rejects it, and deciding the proposal anywhere
 closes the item. You can't stage or edit that item yourself through `/actions`:
-propose again instead. No-bid and cancelled proposals don't show in Approvals or in
-Needs the team (`GET /needs-julio`) since Julio's Dec 24 rule; they stay pending and
-are still listed by `GET /status-proposals` and in the lead's brief.
+propose again instead. No-bid and cancelled proposals don't show in Approvals; they
+wait on Julio in Needs the team (`GET /needs-julio`), where he can clear them as a group.
 
 Bots cannot do these. Each attempt gets a 403:
 - decide a proposal;
@@ -701,7 +700,7 @@ is the item's `action_type`; `notice_id` is null for standalone items.
 
 - `GET /research` is the research library (section 2b). Check it before you research.
 - `GET /command-center` is one read-only call with Needs the team (Needs Julio before Dec 23), open bids (soonest first) and recent award research.
-- `GET /needs-julio` lists everything waiting on Julio (pending bid, lean bid, research and interested proposals, and open questions; no-bid and cancelled proposals are left off since Dec 24), soonest deadline first. `?rundown=true` (the dashboard's view) adds counts grouped by kind, status, bot and reason and puts questions and bid proposals first. Julio can accept or reject a whole group with `POST /status-proposals/decide-many` (owner only): each proposal is decided, evented (`status.decided`) and audited exactly as a single `PATCH /status-proposals/{id}`.
+- `GET /needs-julio` lists everything waiting on Julio (every pending proposal, lean bids and no-bids included, and open questions), soonest deadline first. `?rundown=true` (the dashboard's view) adds counts grouped by kind, status, bot and reason and puts questions and bid proposals first. Julio can accept or reject a whole group with `POST /status-proposals/decide-many` (owner only): each proposal is decided, evented (`status.decided`) and audited exactly as a single `PATCH /status-proposals/{id}`.
 - `GET /opportunities?...` is the search (see `/docs` locally).
 - `GET /opportunities/{id}/documents` returns the attachment text. It is large: read it only when the brief is not enough.
 - `GET /opportunities/{id}/awards` returns the USAspending award history and `comps` (pricing comps, top 5). Every `GET /opportunities` item also carries `comps` (top 3).

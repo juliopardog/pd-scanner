@@ -4,7 +4,7 @@
 // Under the title is a rundown of what is waiting: how many of each kind, and the
 // proposals grouped by status, by bot and by reason, each with its soonest deadline.
 // Tapping a group shows just its cards and offers Accept all / Reject all for it.
-// Accept all research / bids / everything sit at the top. A group decision
+// Accept all research / bids / no-bids / everything sit at the top. A group decision
 // asks first, then decides each proposal exactly as a single Accept would (each one
 // gets its own status row and audit row). Nothing is sent outside the scanner.
 // The bids that need a real decision (questions, bid proposals) come first.
@@ -14,10 +14,10 @@ import { due, empty, errorBox, fmtWhen, html, LABELS, mount, plural, samCancelle
 const STATUS = { bid: "BID", no_bid: "NO-BID", research: "RESEARCH", cancelled: "CANCELLED", interested: "INTERESTED" };
 const WORD = { bid: ["bid", "bids"], no_bid: ["no-bid", "no-bids"], research: ["research", "research"],
   cancelled: ["cancelled", "cancelled"] };
-// The buttons Julio asked for (Dec 22), in his order. Since his Dec 24 rule this list
-// holds positive proposals only (bid, lean bid, research, interested), so there is no
-// no-bid button: no-bid proposals stay pending in GET /status-proposals.
-const ACCEPT_ALL = [["research", "Accept all research"], ["bid", "Accept all bids"], [null, "Accept all"]];
+// The four buttons Julio asked for (Dec 22), in his order. Dec 25: every bid decision,
+// no-bids included, is made here, so Accept all no-bids stays.
+const ACCEPT_ALL = [["research", "Accept all research"], ["bid", "Accept all bids"], ["no_bid", "Accept all no-bids"],
+  [null, "Accept all"]];
 
 const statusWord = (s, n) => (WORD[s] ? WORD[s][n === 1 ? 0 : 1] : s);
 const soonest = (iso) => (iso ? html` · ${due(iso)}` : "");

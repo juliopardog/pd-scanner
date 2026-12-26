@@ -43,9 +43,10 @@ def shown_ids(out):
     return {p["id"] for i in out["items"] for p in i["proposals"]}
 
 
-# ------------------------------------------------- 1. positive proposals only ---
+# ------------------------------------- 1. every pending proposal is on the list ---
 
-def test_no_bid_and_cancelled_are_left_off_needs_julio_but_stay_pending(client):
+def test_no_bid_and_cancelled_wait_on_needs_julio_with_the_rest(client):
+    """Dec 25 (Julio): proposed no-bids stay on Needs the team so he can clear them."""
     seed(notice("nb"), notice("cx"), notice("bd"), notice("rs"), notice("iq"))
     nb = propose(client, "nb", "no_bid", "Needs an active USAC SPIN we don't hold.")
     cx = propose(client, "cx", "cancelled", "SAM.gov shows the solicitation cancelled today.")
@@ -58,22 +59,18 @@ def test_no_bid_and_cancelled_are_left_off_needs_julio_but_stay_pending(client):
     rundown = client.get("/needs-julio", headers=OWNER, params={"rundown": "true"}).json()
     center = client.get("/command-center", headers=OWNER).json()["needs_julio"]
     for out in (plain, rundown, center):
-        assert shown_ids(out) == {bd["id"], rs["id"]}
-        assert {i["notice_id"] for i in out["items"]} == {"bd", "rs", "iq"}          # the question stays
-        assert out["counts"] == {"proposals": 2, "questions": 1, "bids": 3}         # counts match what is shown
+        assert shown_ids(out) == {nb["id"], cx["id"], bd["id"], rs["id"]}
+        assert {i["notice_id"] for i in out["items"]} == {"nb", "cx", "bd", "rs", "iq"}
+        assert out["counts"] == {"proposals": 4, "questions": 1, "bids": 5}
     r = rundown["rundown"]
-    assert r["kinds"]["proposals"] == 2 and r["kinds"]["proposal_bids"] == 2
-    assert {g["status"] for g in r["by_status"]} == {"bid", "research"}
-    assert sorted(i for g in r["by_status"] for i in g["ids"]) == sorted([bd["id"], rs["id"]])
+    assert {g["status"] for g in r["by_status"]} == {"bid", "research", "cancelled", "no_bid"}
+    assert [i["notice_id"] for i in rundown["items"]][-1] == "nb"          # plain no-bids last
 
-    # Nothing stored changed: the no-bid and cancelled proposals are still pending.
-    pending = client.get("/status-proposals", headers=OWNER).json()["items"]
-    assert {(p["id"], p["state"]) for p in pending} == {(x["id"], "pending") for x in (nb, cx, bd, rs)}
-    assert [p["state"] for p in client.get("/opportunities/nb/status-proposals", headers=BOT).json()["items"]] \
-        == ["pending"]
-    # and Julio can still decide one directly
-    assert client.patch(f"/status-proposals/{nb['id']}", headers=OWNER,
-                        json={"decision": "reject"}).status_code == 200
+    # Accept all no-bids decides just the no-bid group.
+    nb_ids = next(g["ids"] for g in r["by_status"] if g["status"] == "no_bid")
+    r = client.post("/status-proposals/decide-many", headers=OWNER, json={"decision": "accept", "ids": nb_ids})
+    assert r.status_code == 200 and r.json()["counts"] == {"decided": 1, "skipped": 0}
+    assert shown_ids(client.get("/needs-julio", headers=OWNER).json()) == {cx["id"], bd["id"], rs["id"]}
 
 
 # --------------------------------------------- 2. lean-bid notes become proposals ---

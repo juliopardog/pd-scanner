@@ -375,7 +375,6 @@ def propose_status(notice_id: str, author: str, status: str, reason: str, conn=N
         return run(c)
 
 
-POSITIVE_STATUSES = ("bid", "research", "interested")
 LEAN_EXCERPT = 300
 # A lead already decided this way gets no lean-bid proposal from a note.
 _NO_LEAN_LABELS = ("bid", "won", "cancelled") + tuple(REJECTION_LABELS)
@@ -903,16 +902,14 @@ def recent_research(limit: int = 10) -> dict:
 # ----------------------------------------------------------- needs julio ---
 
 def needs_julio(limit: int = 200, rundown: bool = False) -> dict:
-    """Pending positive status proposals (bid, lean bid, research, interested) and open
-    questions, grouped by bid, soonest first. Julio's Dec 24 rule: no-bid and cancelled
-    proposals are left off this list (display only; they stay pending and show in
-    GET /status-proposals and the lead's brief). With `rundown`, also a grouped summary
-    (needs_rundown) and the bids in decision order: questions and bid proposals first."""
+    """Every pending status proposal (bid, lean bid, research, interested, no-bid,
+    cancelled) and open questions, grouped by bid, soonest first. Julio, Dec 25: every
+    bid decision happens here, so proposed no-bids stay on this list for him to clear
+    (PR 99 had left them off). With `rundown`, also a grouped summary (needs_rundown)
+    and the bids in decision order: questions and bid proposals first, plain no-bids last."""
     with engine.connect() as conn:
         props = [_proposal(r) for r in conn.execute(
-            select(status_proposals).where(status_proposals.c.state == "pending",
-                                           status_proposals.c.status.in_(POSITIVE_STATUSES))
-            .order_by(status_proposals.c.id))]
+            select(status_proposals).where(status_proposals.c.state == "pending").order_by(status_proposals.c.id))]
         qs = [fact_row(r) for r in conn.execute(
             select(bid_facts).where(bid_facts.c.kind == "question_for_julio", bid_facts.c.resolved_at.is_(None),
                                     bid_facts.c.superseded_by_id.is_(None)).order_by(bid_facts.c.id))]
