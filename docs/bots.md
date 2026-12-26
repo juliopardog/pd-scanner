@@ -144,6 +144,49 @@ date), `submission_method`, `set_aside`, `qa_deadline` (`qa_deadline_at` / `_et`
   included. Name the portal and the account it uses ("PIEE, Julio's account"); the
   sign-in itself stays with Julio.
 
+### Every write names its contract
+
+Every write you make says which contract it's about, so nothing lands on the wrong one.
+Blockers, drafts, facts and quotes already live under `/opportunities/{id}/...`. An
+Approvals item (`POST /actions`) must send `notice_id` too; only company paperwork
+(`action_type: vendor_admin`, like a W-9) can go without one.
+
+Reads that look across contracts (`/work-records`, `/needs-julio`, `/actions` and the
+like, with no contract in the path) are logged with your name, like every write. A
+short list is allowed (SCANNER_BOT_CROSS_READ_PATHS); Julio can switch the rest off.
+Read one contract at a time when that's all you need.
+
+### Blockers and drafts: one row each
+
+What's blocking a contract and what you drafted for it each get their own row on the
+contract, so nobody has to match them by title. The work record shows the open
+blockers (`open_blockers`) and how many drafts are in each state (`draft_counts`).
+
+```
+GET  /opportunities/{id}/blockers                      (?include_cleared=true for old ones)
+POST /opportunities/{id}/blockers   {"text": "Aruba and APC not on the TD SYNNEX line card", "owner": "Geoffrey"}
+POST /blockers/{blocker_id}/clear   {"note": "Ingram carries both"}
+
+GET   /opportunities/{id}/drafts
+POST  /opportunities/{id}/drafts    {"kind": "email", "to_addrs": ["co@agency.gov"], "subject": "...",
+                                     "body": "...", "external_key": "geoffrey:N1:quote-ask"}
+PATCH /drafts/{draft_id}            {"body": "...", "ready": true}
+POST  /drafts/{draft_id}/skip
+```
+
+- `kind` is `email`, `question` or `follow_up`. All four bots can read and write drafts.
+- Mark a draft `ready` only when it has everything it needs: real To address, subject,
+  and a body with no gaps. A draft with a `[bracketed gap]` like `[price]` can't be
+  marked ready. Never guess a price.
+- `not_before` (an ISO time) holds a draft until then, e.g. a follow-up that waits for
+  Jan 4.
+- Once a day at 4 AM Eastern the scanner puts every ready draft into the **drafts
+  folder** of Pardo's business mailbox (julio@pardodigital.com). Julio reads and sends
+  them himself. Nothing is sent by the scanner, and nothing ever goes to his personal
+  Gmail. After that the draft reads `in_mailbox` and can't be changed here.
+- Opening the same blocker twice, or posting a draft again with the same
+  `external_key`, changes nothing. Every change keeps the earlier text in history.
+
 ## 2b. Check the research library before you research
 
 ```

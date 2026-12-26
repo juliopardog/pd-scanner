@@ -155,6 +155,8 @@ def _authenticate(request: Request, authorization: Optional[str], touch: bool) -
             audit.set_who(request, name, "owner" if role == "owner" else "bot")
             if role != "owner" and request.method == "DELETE":
                 raise HTTPException(403, "bot credentials cannot delete anything")
+            if role != "owner":
+                _cross_contract_read(request, name)
             return Who(name, "owner" if role == "owner" else "bot")
     user = _session_user(request)
     if user:
@@ -169,6 +171,29 @@ def _authenticate(request: Request, authorization: Optional[str], touch: bool) -
         # Fail closed: a missing password line must never open the dashboard.
         raise HTTPException(401, "Dashboard login is not set up. Run: python -m scanner dashboard-password")
     raise HTTPException(401, "invalid or missing bearer token")
+
+
+def _cross_contract_read(request: Request, bot: str) -> None:
+    """Dec 26, Julio: a bot reads one contract at a time, except a short, named list
+    of read-only jobs that look across contracts (the brief, Penny's money summary).
+    A bot GET that names no record is a cross-contract read: it gets an audit_log row
+    (event "READ <route>", allowed or not on the list). With
+    SCANNER_BOT_CROSS_READS=block, one that isn't on the list is refused."""
+    if request.method not in ("GET", "HEAD") or request.path_params:
+        return
+    route = getattr(request.scope.get("route"), "path", None) or request.url.path
+    allowed = route in settings.bot_cross_read_paths
+    blocked = settings.bot_cross_reads == "block" and not allowed
+    audit.write(dict(
+        at=utcnow(), actor=bot[:64], actor_kind="bot", event=f"READ {route}"[:255], method=request.method,
+        path=request.url.path[:1024], status=403 if blocked else 200,
+        error=None if allowed else "cross-contract read not on SCANNER_BOT_CROSS_READ_PATHS",
+        source_ip=request.client.host if request.client else None,
+        user_agent=(request.headers.get("user-agent") or "")[:255] or None,
+        request={"query": dict(request.query_params)} if request.query_params else None))
+    if blocked:
+        raise HTTPException(403, f"{route} reads across contracts and isn't on this bot's read list. "
+                                 "Read one contract at /opportunities/{notice_id}/..., or ask Julio to add it.")
 
 
 def caller(who: Who = Depends(auth)) -> str:
@@ -2513,6 +2538,12 @@ app.include_router(_actions_router(auth, lambda nid: _require_notice(nid)))
 # ---- Contract work record: the 12 fields per contract being worked (scanner/work_record.py) ----
 from .work_record import make_router as _work_record_router  # noqa: E402
 app.include_router(_work_record_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
+
+# ---- Blockers and drafts per contract (scanner/contract_items.py, scanner/mailbox_drafts.py) ----
+from .mailbox_drafts import make_router as _mailbox_router  # noqa: E402
+app.include_router(_mailbox_router(auth, auth_readonly))      # /drafts/ready before /drafts/{id}
+from .contract_items import make_router as _items_router  # noqa: E402
+app.include_router(_items_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
 
 # The dashboard (installable web app). Mounted last so API routes win.
 if STATIC_DIR.is_dir():

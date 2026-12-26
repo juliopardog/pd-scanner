@@ -116,6 +116,10 @@ def test_unknown_lead_and_bad_values_are_refused(client):
     stage(client, expect=422, title="x", summary="y", action_type="wire_money")
     stage(client, expect=422, title="x", summary="y", qa_status="great")
     stage(client, expect=422, title="x")
+    # Dec 26: a bot names the contract; only company paperwork goes without one
+    r = client.post("/actions", headers=BOT, json={"title": "t", "summary": "s", "action_type": "supplier_rfq"})
+    assert r.status_code == 422 and "Name the contract" in r.json()["detail"]
+    stage(client, title="W-9 for a new vendor", summary="Send it?", action_type="vendor_admin")
     r = client.post("/actions", headers=BOT, json={"title": "x", "summary": "y", "status": "approved"})
     assert r.status_code == 422     # status can't be set on create
 
@@ -138,7 +142,7 @@ def test_julio_decides_by_token_or_dashboard(client, status):
     a = stage(client)
     d = patch(client, a["id"], status=status, note="ok")
     assert d["status"] == status and d["decided_by"] == "julio" and d["decision_note"] == "ok"
-    b = stage(client, external_key="k2", title="t", summary="s")
+    b = stage(client, external_key="k2", notice_id="n1", title="t", summary="s")
     assert client.post("/auth/login", json={"username": "julio", "password": TEST_PASSWORD}).status_code == 200
     r = client.patch(f"/actions/{b['id']}", json={"status": status}, headers={"Origin": ORIGIN})
     assert r.status_code == 200 and r.json()["status"] == status
@@ -235,7 +239,7 @@ def test_bot_withdraws_only_what_still_waits(client):
     a = stage(client)
     r = client.post(f"/actions/{a['id']}/withdraw", headers=BOT, json={"note": "obsolete"})
     assert r.status_code == 200 and r.json()["archived"]
-    b = stage(client, external_key="k2", title="t", summary="s")
+    b = stage(client, external_key="k2", notice_id="n1", title="t", summary="s")
     patch(client, b["id"], status="approved")
     assert client.post(f"/actions/{b['id']}/withdraw", headers=BOT, json={}).status_code == 403
 
@@ -263,10 +267,10 @@ def test_every_change_is_logged_with_who_and_status(client):
 
 def test_sorted_soonest_deadline_first_then_newest(client):
     seed("n1")
-    late = stage(client, external_key="late", title="late", summary="s",
+    late = stage(client, external_key="late", notice_id="n1", title="late", summary="s",
                  deadline_at=(NOW + timedelta(days=9)).isoformat())
-    none = stage(client, external_key="none", title="none", summary="s")
-    soon = stage(client, external_key="soon", title="soon", summary="s",
+    none = stage(client, external_key="none", notice_id="n1", title="none", summary="s")
+    soon = stage(client, external_key="soon", notice_id="n1", title="soon", summary="s",
                  deadline_at=(NOW + timedelta(days=1)).isoformat())
     ids = [i["id"] for i in client.get("/actions", headers=BOT).json()["items"]]
     assert ids == [soon["id"], late["id"], none["id"]]
@@ -301,7 +305,7 @@ def test_leads_show_what_waits_on_julio(client):
 
 
 def test_events_reach_subscribed_bots_without_a_lead(client):
-    a = stage(client, external_key="w9", title="W-9", summary="s")
+    a = stage(client, external_key="w9", title="W-9", summary="s", action_type="vendor_admin")
     patch(client, a["id"], status="approved")
     with engine.connect() as c:
         ev = c.execute(select(bot_events.c.event, bot_events.c.notice_id).order_by(bot_events.c.id)).all()

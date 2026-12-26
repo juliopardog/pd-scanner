@@ -210,6 +210,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("path", type=Path)
     p.add_argument("--apply", action="store_true", help="write the changes (default: report only)")
     sub.add_parser("deliver-events", help="send queued bot webhook deliveries now")
+    sub.add_parser("orphans", help="list rows pointing at a lead that no longer exists (read-only)")
+    p = sub.add_parser("mailbox-drafts", help="put ready contract drafts into the business mailbox's drafts now "
+                                              "(never sends)")
+    p.add_argument("--dry-run", action="store_true", help="list what would go in; touch nothing")
     p = sub.add_parser("close-expired", help="archive past-deadline, unsubmitted active bids from Readiness "
                                              "(never changes a status; Restore brings a bid back)")
     p.add_argument("--dry-run", action="store_true", help="list what would be closed; write nothing")
@@ -410,6 +414,12 @@ def main(argv: list[str] | None = None) -> None:
                   "to .env and restart the worker.")
         else:
             print("NOT PASSED: leave the screen in shadow mode.")
+    elif a.cmd == "orphans":
+        from .orphans import print_report
+        print_report()
+    elif a.cmd == "mailbox-drafts":
+        from .mailbox_drafts import drop
+        _print(drop(dry_run=a.dry_run))
     elif a.cmd == "deliver-events":
         from . import subscriptions
         _print(subscriptions.deliver_pending())

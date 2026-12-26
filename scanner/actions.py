@@ -43,6 +43,16 @@ WITHDRAWABLE = ("pending", "held")                         # a bot may still tak
 CONTENT = ("notice_id", "title", "action_type", "owner_bot", "summary", "recipients", "artifact_paths",
            "qa_status", "qa_note", "deadline_at")
 MAX_LIST = 50          # recipients and artifact paths per item
+# Dec 26, Julio: every bot write names the contract it's about, so nothing lands on the
+# wrong one. Company paperwork that isn't about a contract (a W-9, a vendor form) is the
+# one kind a bot may stage with no lead.
+NO_LEAD_OK = ("vendor_admin",)
+
+
+def _needs_lead(actor_kind: str, notice_id: Optional[str], action_type: Optional[str]) -> None:
+    if actor_kind == "bot" and not notice_id and action_type not in NO_LEAD_OK:
+        raise ActionError(422, "Name the contract: send notice_id (or its solicitation number). "
+                               "Only company paperwork (action_type vendor_admin) can go without one.")
 MAX_ITEM = 500         # characters per recipient or path
 
 
@@ -289,6 +299,7 @@ def _stage(data: dict, actor: str, actor_kind: str, resolve: Callable[[str], str
             out["created"], out["changed"] = False, changed
             return 200, out
         new = _clean(data, resolve, creating=True)
+        _needs_lead(actor_kind, new.get("notice_id"), new.get("action_type"))
         new.setdefault("owner_bot", display(actor) if actor_kind == "bot" else None)
         now = utcnow()
         aid = conn.execute(insert(action_items).values(
@@ -321,6 +332,8 @@ def change(action_id: int, data: dict, actor: str, actor_kind: str, is_owner: bo
             raise ActionError(403, "Only Julio can approve, hold, skip or reopen an item. "
                                    "Bots may mark an approved item completed once they have done it.")
         new = _clean({k: v for k, v in data.items() if k in CONTENT}, resolve, creating=False)
+        if new:
+            _needs_lead(actor_kind, new.get("notice_id", row.notice_id), new.get("action_type", row.action_type))
         if new and row.action_type in STAGED_ONLY_BY_SCANNER:
             raise ActionError(409, "This item mirrors a status proposal. Propose again to change it.")
         if status == "completed" and row.action_type in STAGED_ONLY_BY_SCANNER:

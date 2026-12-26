@@ -133,6 +133,13 @@ def _build(conn, opp: dict) -> dict:
         out[f] = rec.get(f)
     filled = {**out, "due": out["due_at"], "qa_deadline": out["qa_deadline_at"]}
     out["missing"] = [f for f in FIELDS if filled.get(f) in (None, "")]
+    # One row each (scanner/contract_items.py): open blockers with their owner, and drafts by state.
+    from .contract_items import _blocker_out, draft_counts
+    from .db import contract_blockers
+    out["open_blockers"] = [_blocker_out(b) for b in conn.execute(
+        select(contract_blockers).where(contract_blockers.c.notice_id == nid,
+                                        contract_blockers.c.cleared_at.is_(None)).order_by(contract_blockers.c.id))]
+    out["draft_counts"] = draft_counts(conn, nid)
     out["updated_by"] = rec.get("updated_by")
     out["updated_at"] = _iso(rec.get("updated_at"))
     return out

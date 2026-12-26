@@ -163,6 +163,46 @@ def _repoint(conn, dup_id: str, canonical_id: str) -> None:
     _move_pk(conn, award_watch, dup_id, canonical_id)
     from .work_record import move_on_merge
     move_on_merge(conn, dup_id, canonical_id)
+    from .contract_items import move_on_merge as move_items
+    move_items(conn, dup_id, canonical_id)
+    _move_rest(conn, dup_id, canonical_id)
+
+
+def _move_rest(conn, dup_id: str, canonical_id: str) -> None:
+    """Tables the merge used to leave behind on the deleted lead (Dec 26): Approvals
+    items, attachments, watch and bot history, and the per-lead caches. History
+    rows just move. One-row-per-lead tables keep the canonical lead's row and take
+    the duplicate's only when the canonical lead has none."""
+    from .db import (
+        action_items, bid_briefs, bot_events, document_gates, lead_attachments, notice_linecard_tags,
+        notice_summaries, notice_watch, opportunity_hygiene_audit, opportunity_readiness, prescreen_results,
+        value_estimates, watch_events,
+    )
+    for table in (action_items, watch_events, bot_events, prescreen_results, opportunity_hygiene_audit):
+        conn.execute(update(table).where(table.c.notice_id == dup_id).values(notice_id=canonical_id))
+    _move_unique(conn, lead_attachments, dup_id, canonical_id, (lead_attachments.c.source_url,))
+    for table in (opportunity_readiness, notice_watch, notice_summaries, value_estimates, notice_linecard_tags,
+                  document_gates, bid_briefs):
+        _move_pk(conn, table, dup_id, canonical_id)
+    _move_deadlines(conn, dup_id, canonical_id)
+
+
+def _move_deadlines(conn, dup_id: str, canonical_id: str) -> None:
+    """Deadlines other than the debrief (that one moves with its reminder). A date
+    Julio entered by hand on the duplicate moves when the canonical lead has no
+    active hand-entered date of that kind; everything else on the duplicate is
+    retired, since the next scan syncs the canonical lead's dates from its source."""
+    from .db import notice_deadlines as nd
+    rows = conn.execute(select(nd).where(nd.c.notice_id == dup_id, nd.c.slot != "debrief",
+                                         nd.c.active.is_(True))).all()
+    for r in rows:
+        if r.source == "manual" and conn.execute(select(nd.c.id).where(
+                nd.c.notice_id == canonical_id, nd.c.kind == r.kind, nd.c.slot == r.slot,
+                nd.c.source == "manual", nd.c.active.is_(True))).first() is None:
+            conn.execute(update(nd).where(nd.c.id == r.id).values(notice_id=canonical_id))
+        else:
+            conn.execute(update(nd).where(nd.c.id == r.id).values(
+                active=False, status="removed", superseded_at=utcnow()))
 
 
 def _adopt(conn, canonical_id: str, latest: dict, now) -> None:

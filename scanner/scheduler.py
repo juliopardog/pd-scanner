@@ -183,6 +183,18 @@ def webhook_tick() -> None:
         traceback.print_exc()
 
 
+def drafts_tick() -> None:
+    """Ready contract drafts into the business mailbox's drafts folder, once a day
+    after SCANNER_DRAFTS_HOUR (scanner/mailbox_drafts.py). Never sends."""
+    try:
+        from .mailbox_drafts import tick
+        res = tick()
+        if res:
+            print("  mailbox drafts:", {k: res.get(k) for k in ("due", "put", "failed", "error")}, flush=True)
+    except Exception:
+        traceback.print_exc()
+
+
 def main() -> None:
     init_db()
     last_scan = 0.0
@@ -205,6 +217,7 @@ def main() -> None:
             sled_tick()
             webhook_tick()
             erate_tick()
+            drafts_tick()
         except Exception:
             traceback.print_exc()
         time.sleep(TICK)
