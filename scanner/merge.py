@@ -161,6 +161,8 @@ def _repoint(conn, dup_id: str, canonical_id: str) -> None:
     _move_pk(conn, submitted_bids, dup_id, canonical_id)
     _move_debrief(conn, dup_id, canonical_id)
     _move_pk(conn, award_watch, dup_id, canonical_id)
+    from .work_record import move_on_merge
+    move_on_merge(conn, dup_id, canonical_id)
 
 
 def _adopt(conn, canonical_id: str, latest: dict, now) -> None:
