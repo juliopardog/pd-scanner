@@ -15,14 +15,14 @@ const LISTS = {
   picks: { mine: true, unanswered: true, hide_decided: true, bucket: "interested", pursuit: "bid", limit: 50 },
   maybes: { mine: true, unanswered: true, hide_decided: true, bucket: "maybe", pursuit: "bid", limit: 50 },
   // Everything chosen to bid on, open or closed, until it is Won or rejected.
-  pursuing: { mine: true, bucket: ALL_BUCKETS, labels: ["bid", "won"], pursuit: "bid",
+  pursuing: { mine: true, brief_pursuit: true, bucket: ALL_BUCKETS, labels: ["bid", "won"], pursuit: "bid",
               open_only: false, sort: "deadline", limit: 200 },
   interested: { mine: true, bucket: ALL_BUCKETS, labels: ["interested", "research"], pursuit: "bid",
                 sort: "deadline", limit: 100, keep_pinned: true },
   // Market research side: not answered yet, then the ones being tracked or answered.
   research: { mine: true, unanswered: true, hide_decided: true, bucket: ["interested", "maybe"], limit: 50,
               pursuit: "capture", sort: "deadline" },
-  tracking: { mine: true, bucket: ALL_BUCKETS, labels: ["research", "interested", "bid", "won"],
+  tracking: { mine: true, brief_pursuit: true, bucket: ALL_BUCKETS, labels: ["research", "interested", "bid", "won"],
               pursuit: "capture", sort: "deadline", limit: 100, keep_pinned: true },
   rejected: { mine: true, rejected: true, sort: "updated", limit: 30 },
 };
@@ -231,6 +231,8 @@ function submittedTab(items) {
 }
 
 function pursuingTab(items) {
+  // Show the revenue badge on Pursuing without changing the shared score.
+  items = items.map((o) => ({ ...o, pursuit: "bid" }));
   // SAM.gov cancelled it: out of Open bids, listed first (badged) until it is marked Cancelled.
   const cancelled = items.filter((o) => o.label === "bid" && o.sam_cancelled_at);
   const live = items.filter((o) => !(o.label === "bid" && o.sam_cancelled_at));
