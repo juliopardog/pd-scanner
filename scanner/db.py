@@ -1501,6 +1501,14 @@ contract_work_records = Table(
     Column("blocking", Text, nullable=True),
     Column("next_step", Text, nullable=True),
     Column("requirements", Text, nullable=True),                # BidSculper's full requirements list
+    # The status box on Pursuing and Interested (Dec 27): last action, what we're
+    # waiting on, and the next step's due day (next_step above is its text).
+    # status_box_by / _at are stamped on every status-box write, changed or not.
+    Column("last_action", Text, nullable=True),
+    Column("waiting_on", Text, nullable=True),
+    Column("next_step_due", String(10), nullable=True),         # YYYY-MM-DD, Eastern calendar day
+    Column("status_box_by", String(64), nullable=True),
+    Column("status_box_at", DateTime(timezone=True), nullable=True),
     Column("updated_by", String(64), nullable=True),
     Column("created_at", DateTime(timezone=True), default=utcnow),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
@@ -1832,6 +1840,12 @@ def ensure_schema() -> None:
         # Contract work record: new tables only; leads, facts and statuses are not altered.
         contract_work_records.create(conn, checkfirst=True)
         contract_work_record_history.create(conn, checkfirst=True)
+        # Dec 27: the status box (nullable columns; nothing is rewritten).
+        wr_cols = {c["name"] for c in inspect(conn).get_columns("contract_work_records")}
+        for name, ddl in (("last_action", "TEXT"), ("waiting_on", "TEXT"), ("next_step_due", "VARCHAR(10)"),
+                          ("status_box_by", "VARCHAR(64)"), ("status_box_at", ts)):
+            if name not in wr_cols:
+                conn.execute(text(f"ALTER TABLE contract_work_records ADD COLUMN {name} {ddl}"))
         # Blockers and drafts per contract (Dec 26): new tables only.
         contract_blockers.create(conn, checkfirst=True)
         contract_drafts.create(conn, checkfirst=True)

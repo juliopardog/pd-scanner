@@ -142,6 +142,9 @@ def _build(conn, opp: dict) -> dict:
     out["draft_counts"] = draft_counts(conn, nid)
     out["updated_by"] = rec.get("updated_by")
     out["updated_at"] = _iso(rec.get("updated_at"))
+    # Dec 27: the status box shown on Pursuing and Interested (scanner/status_box.py).
+    from .status_box import _bot_touches, build
+    out["status_box"] = build(rec, _bot_touches(conn, [nid]).get(nid) if rec.get("status_box_at") else None)
     return out
 
 
@@ -234,7 +237,7 @@ def move_on_merge(conn, dup_id: str, canonical_id: str) -> None:
                      .values(notice_id=canonical_id))
         return
     now, fill = utcnow(), {}
-    for f in WORK_FIELDS:
+    for f in WORK_FIELDS + ("last_action", "waiting_on", "next_step_due"):
         if dup.get(f) in (None, "") or dup.get(f) == kept.get(f):
             continue
         if kept.get(f) in (None, ""):
@@ -272,6 +275,11 @@ class WorkRecordPatch(BaseModel):
     def _only_work_fields(cls, data):
         if isinstance(data, dict):
             extra = sorted(set(data) - set(WORK_FIELDS))
+            box = [f for f in extra if f in ("last_action", "waiting_on", "next_step_due")]
+            if box:
+                raise ValueError(
+                    f"{', '.join(box)} belong to the status box: send them with PUT "
+                    "/opportunities/{notice_id}/status-box (last_action, waiting_on, next_step, next_step_due)")
             if extra:
                 raise ValueError(
                     f"not editable here: {', '.join(extra)}. Solicitation number, agency, set-aside, due date, "

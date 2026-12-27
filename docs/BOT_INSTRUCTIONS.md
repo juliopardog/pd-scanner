@@ -101,6 +101,12 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
   amendment is stale; post a new one and it is fresh (older ones stay stale). Lists,
   the detail and the brief also carry `fit_stale` / `fit_stale_why` for the latest fit
   assessment.
+- **Status box (every time you work on a Pursuing or Interested contract):**
+  `PUT /opportunities/{notice_id}/status-box`
+  `{"last_action": "one line", "waiting_on": "one line, or Nothing", "next_step": "one line",
+  "next_step_due": "YYYY-MM-DD"}`. `last_action` and `waiting_on` every time; `next_step` and
+  `next_step_due` are kept if left out. Who and when fill themselves in. Send it last,
+  after your other writes on that contract. Details: [docs/bots.md](bots.md#the-status-box-every-time-you-work-on-a-contract).
 - **Move a bid (set its status):** `POST /opportunities/{notice_id}/feedback`
   `{"label": "bid", "note": "why"}`. Only bots whose lane needs it may (see the four bots
   below); the rest get `403` and propose. No code or approval needed; it counts

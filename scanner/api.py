@@ -1197,15 +1197,16 @@ def list_opportunities(
     for it in items:
         w = waiting.get(it["notice_id"]) or {"count": 0, "items": []}
         it["pending_actions_count"], it["pending_actions"] = w["count"], w["items"]
-    from . import nmr, traps
+    from . import nmr, status_box, traps
     nmr.attach(items)
     traps.attach(items)
+    status_box.attach(items)          # Dec 27: last action / waiting on / next step for Pursuing and Interested
     from .untrusted import label
     return label({"profile": pid, "total": total, "limit": limit, "offset": offset,
                   "items": _fit_stale(items)},
                  ("items[].erate_bom", "items[].title", "items[].description", "items[].solicitation_number", "items[].department",
                   "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
-                  "items[].jev_line", "items[].comps", "items[].traps[].evidence"))
+                  "items[].jev_line", "items[].comps", "items[].traps[].evidence", "items[].status_box"))
 
 
 def _safe_comps(build):
@@ -2603,6 +2604,10 @@ app.include_router(_actions_router(auth, lambda nid: _require_notice(nid)))
 # ---- Contract work record: the 12 fields per contract being worked (scanner/work_record.py) ----
 from .work_record import make_router as _work_record_router  # noqa: E402
 app.include_router(_work_record_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
+
+# ---- Status box on Pursuing and Interested (scanner/status_box.py, Dec 27) ----
+from .status_box import make_router as _status_box_router  # noqa: E402
+app.include_router(_status_box_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
 
 # ---- Team profiles: Julio's own IAM (scanner/profiles.py) ----
 def root(who: Who = Depends(auth)) -> Who:
