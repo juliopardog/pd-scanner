@@ -322,6 +322,16 @@ textarea.input { min-height: 72px; resize: vertical; }
 .fit { margin-top: 10px; padding: 10px 12px; border-left: 2px solid var(--accent); background: var(--muted); border-radius: 0 var(--radius) var(--radius) 0; font-size: 13px; }
 .fit .label { margin-bottom: 3px; }
 .fit.is-stale { border-left-color: var(--amber); opacity: .85; }
+/* Dec 27: status box on Pursuing and Interested (last action, waiting on, next step). */
+.status-box { margin-top: 10px; padding: 10px 12px; border-left: 2px solid var(--accent); background: var(--muted); border-radius: 0 var(--radius) var(--radius) 0; font-size: 13px; }
+.status-box .label { margin-bottom: 3px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.status-box .status-edit { margin-left: auto; }
+.status-box.is-stale { border-left-color: var(--amber); background: var(--amber-soft); }
+.status-box.is-empty { border-left-style: dashed; }
+.status-box .sb-line { margin-top: 2px; }
+.status-box .sb-k { color: var(--muted-foreground); margin-right: 4px; }
+.status-form { display: grid; gap: 4px; margin-top: 8px; }
+.status-form .btn { justify-self: start; margin-top: 4px; }
 .card.pick.is-sam-cancelled { border-color: oklch(62% .24 25 / .55); }
 .sam-cancel-banner { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 12px 14px; border-radius: var(--radius);
   border: 1px solid oklch(62% .24 25 / .6); background: var(--destructive-soft); font-size: 14px; }

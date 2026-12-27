@@ -3,7 +3,7 @@ import {
   agency, ago, captureBadge, due, empty, errorBox, fmtWhen, greeting, html, labelBadge, mount, noteBody, noteLabel,
   num, plural, scoreRing, skeleton, staleNoteBadge, todayLong, toast, untilText,
 } from "../ui.js";
-import { bindQuickActions, pickCard, timeline, timelineEvents } from "./common.js";
+import { bindQuickActions, bindStatusBox, pickCard, timeline, timelineEvents } from "./common.js";
 
 const ALL_BUCKETS = ["interested", "maybe", "not_useful"];
 
@@ -449,7 +449,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
         <div class="section-head"><h2>${INTERESTED_TAB}</h2></div>
         <p class="small muted" style="margin-top:0">Real solicitations marked Interested or Research. Click Bid when you decide to go, or Reject.</p>
         <div class="picks" data-answerable>
-          ${wait(interested, () => interested.items.length ? interested.items.map((o) => pickCard(o))
+          ${wait(interested, () => interested.items.length ? interested.items.map((o) => pickCard(o, { status: true }))
             : empty("Nothing marked Interested.", "Click Interested on a notice in New and it moves here."))}
         </div>
       </div>
@@ -500,7 +500,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
           : html`<div class="card" style="padding:16px">${empty("Nothing on hold.", "When a bot rejects a notice it shows up here first.")}</div>`}
       </div>`);
 
-    el.querySelectorAll("[data-answerable]").forEach((box) => bindQuickActions(box, { onDone: moved }));
+    el.querySelectorAll("[data-answerable]").forEach((box) => { bindQuickActions(box, { onDone: moved }); bindStatusBox(box); });
     el.querySelectorAll("[data-bot-moves]").forEach((box) => box.addEventListener("click", botAction));
     // Bound to elements this draw created, so a redraw never stacks listeners.
     el.querySelectorAll(".tabs, .pursuing-strip").forEach((node) => node.addEventListener("click", (e) => {

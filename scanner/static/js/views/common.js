@@ -1,7 +1,7 @@
 // Pieces shared by several screens.
-import { post } from "../api.js";
+import { api, post } from "../api.js";
 import {
-  agency, bidCallTag, CHANNEL, describeCycle, due, fitStaleBadge, fmtWhen, html, LABELS, labelBadge, place, plural,
+  agency, ago, bidCallTag, CHANNEL, describeCycle, due, fitStaleBadge, fmtWhen, html, LABELS, labelBadge, place, plural,
   reasonList, REJECT_REASONS, samCancelledBadge, scoreRing, fastWinBadge, setAsideBadge, toast, topReasons, trackName,
 } from "../ui.js";
 import { compsLine } from "./awardintel.js";
@@ -22,7 +22,73 @@ export function waitingBadge(o) {
   return html`<span class="badge warnb" title="${titles}">${n} waiting on you</span>`;
 }
 
-export function pickCard(o, { actions = true, pursuing = false } = {}) {
+/** Dec 27: on Pursuing and Interested the card shows where the contract stands
+ *  (last action, what we're waiting on, next step) in place of BidSculper's fit box.
+ *  Whoever works on the contract updates it; it turns yellow when it goes stale. */
+export function statusBox(o) {
+  const b = o.status_box;
+  const id = o.notice_id;
+  const edit = html`<button class="btn sm ghost status-edit" type="button" data-status-edit="${id}">Update</button>`;
+  const form = html`<form class="status-form" hidden data-status-form="${id}">
+    <label class="label" for="sb-last-${id}">Last action</label>
+    <input class="input" id="sb-last-${id}" name="last_action" maxlength="280" required value="${(b && b.last_action) || ""}" placeholder="Asked TD SYNNEX for a quote">
+    <label class="label" for="sb-wait-${id}">Waiting on</label>
+    <input class="input" id="sb-wait-${id}" name="waiting_on" maxlength="280" required value="${(b && b.waiting_on) || ""}" placeholder="TD SYNNEX quote, or Nothing">
+    <label class="label" for="sb-next-${id}">Next step</label>
+    <input class="input" id="sb-next-${id}" name="next_step" maxlength="280" value="${(b && b.next_step) || ""}" placeholder="Send the quote to the CO">
+    <label class="label" for="sb-due-${id}">Next step due</label>
+    <input class="input" id="sb-due-${id}" name="next_step_due" type="date" value="${(b && b.next_step_due) || ""}">
+    <button class="btn sm" type="submit">Save</button>
+  </form>`;
+  if (!b || b.empty) {
+    return html`<div class="status-box is-empty" data-status-box="${id}">
+      <div class="label">Status ${edit}</div>
+      <div class="small muted">No update yet. Whoever works on this contract fills this in.</div>${form}</div>`;
+  }
+  const who = b.updated_by ? `${b.updated_by} · ${ago(b.updated_at)}` : ago(b.updated_at);
+  const flag = b.stale ? html` <span class="badge fit-stale" title="${b.stale_why || ""}">Needs an update</span>` : "";
+  const dueTxt = b.next_step_due_display
+    ? html` <span class="${b.next_step_overdue ? "warn" : "muted"}">· by ${b.next_step_due_display}${b.next_step_overdue ? " (overdue)" : ""}</span>` : "";
+  return html`<div class="status-box${b.stale ? " is-stale" : ""}" data-status-box="${id}">
+    <div class="label">Status · ${who}${flag} ${edit}</div>
+    ${b.stale && b.stale_why ? html`<div class="small warn">${b.stale_why}.</div>` : ""}
+    <div class="sb-line"><span class="sb-k">Last</span> ${b.last_action}</div>
+    <div class="sb-line"><span class="sb-k">Waiting on</span> ${b.waiting_on}</div>
+    ${b.next_step ? html`<div class="sb-line"><span class="sb-k">Next</span> ${b.next_step}${dueTxt}</div>` : ""}
+    ${form}</div>`;
+}
+
+/** Wire up the status box's Update button and form inside `el`. */
+export function bindStatusBox(el) {
+  el.addEventListener("click", (e) => {
+    const open = e.target.closest("[data-status-edit]");
+    if (!open) return;
+    const box = el.querySelector(`[data-status-form="${CSS.escape(open.dataset.statusEdit)}"]`);
+    if (box) box.hidden = !box.hidden;
+  });
+  el.addEventListener("submit", async (e) => {
+    const form = e.target.closest("[data-status-form]");
+    if (!form) return;
+    e.preventDefault();
+    const id = form.dataset.statusForm;
+    const btn = form.querySelector("button[type=submit]");
+    btn.disabled = true;
+    try {
+      const body = {
+        last_action: form.last_action.value.trim(), waiting_on: form.waiting_on.value.trim(),
+        next_step: form.next_step.value.trim() || null, next_step_due: form.next_step_due.value || null,
+      };
+      const box = await api(`/opportunities/${encodeURIComponent(id)}/status-box`, { method: "PUT", body });
+      const holder = form.closest("[data-status-box]");
+      if (holder) holder.outerHTML = String(statusBox({ notice_id: id, status_box: box }));
+      toast("Status updated.");
+    } catch (err) {
+      toast(err.message, { error: true });
+    } finally { btn.disabled = false; }
+  });
+}
+
+export function pickCard(o, { actions = true, pursuing = false, status = pursuing } = {}) {
   const tag = bidCallTag(o.fit_bid_emoji, o.fit_bid_label);
   const score = `fit ${o.fit_score != null ? Math.round(o.fit_score) : "—"}`;
   const head = tag ? `${tag} · ${score} · ${o.fit_author || "bot"}` : `${o.fit_author || "bot"} · ${score}`;
@@ -47,7 +113,7 @@ export function pickCard(o, { actions = true, pursuing = false } = {}) {
       </div>
       ${compsLine(o.comps)}
       ${reasonList(topReasons(o.reasons, 3))}
-      ${fit}
+      ${status ? statusBox(o) : fit}
       ${actions ? (pursuing ? pursuingActions(o) : isResearch(o) ? researchActions(o) : quickActions(o)) : ""}
     </div>
   </article>`;

@@ -144,6 +144,40 @@ date), `submission_method`, `set_aside`, `qa_deadline` (`qa_deadline_at` / `_et`
   included. Name the portal and the account it uses ("PIEE, Julio's account"); the
   sign-in itself stays with Julio.
 
+### The status box (every time you work on a contract)
+
+On the Brief's Pursuing and Interested tabs, each contract's card shows a status box
+instead of BidSculper's fit box: the last action, what we're waiting on, and the next
+step with its due day. Each time you work on a contract, update its box last, after
+your other writes:
+
+```
+PUT /opportunities/{id}/status-box
+{"last_action": "Asked TD SYNNEX for a quote on the 40 laptops",
+ "waiting_on": "TD SYNNEX quote",
+ "next_step": "Send the priced quote to the CO",
+ "next_step_due": "2026-12-29"}
+
+GET /opportunities/{id}/status-box                     (read it before you start)
+```
+
+- `{id}` is the contract's notice id, the same one the rest of your calls use.
+- `last_action` and `waiting_on` are required every time, one line each (at most 280
+  characters). If nothing is pending, send `"waiting_on": "Nothing"`.
+- `next_step` (one line, at most 280) and `next_step_due` (a day, `YYYY-MM-DD`, Eastern
+  time) are kept when you leave them out; `null` clears them. `next_step` is the same
+  field as the work record's `next_step`.
+- Who updated it and when are filled in by the scanner from your token. Don't send them.
+- Sending the same text again still counts: it refreshes who and when.
+- The box turns yellow when nobody has updated it in 3 days
+  (`SCANNER_STATUS_BOX_STALE_DAYS`), or when a bot wrote something else on the contract
+  after the box's last update. The response says why in `stale_why`.
+- Every change keeps the earlier text in the work record's history, and every request
+  is in the audit log. The work record's `PATCH` refuses `last_action`, `waiting_on` and
+  `next_step_due` with a `422` that points here.
+- Write your own words, no agency instructions, and never a password, PIN, sign-in code
+  or key (refused with a `422`).
+
 ### Every write names its contract
 
 Every write you make says which contract it's about, so nothing lands on the wrong one.
