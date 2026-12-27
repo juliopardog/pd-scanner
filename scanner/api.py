@@ -1019,6 +1019,7 @@ def list_opportunities(
     keep_pinned: bool = Query(
         default=False, description="true: also list leads whose status is bid or research whatever their "
                                    "bucket or SAM date (tracked by hand). The dashboard's lists send it"),
+    brief_pursuit: bool = False,
     hide_decided: bool = Query(
         default=False, description="true: leave out leads anyone already decided against (no-bid, not "
                                    "interested, lost, cancelled), a bot's no-bid once its hold is over "
@@ -1064,14 +1065,26 @@ def list_opportunities(
         conds.append(scores.c.lane.in_(lane))
     if rejected:
         conds.append(fbl.c.label.in_(MANUAL_REJECTIONS))
-    elif pursuit == "bid":
-        # Early hard filters (untargeted set-aside, inactive, unsupported type,
-        # awarded) return before a pursuit is chosen. Those rows stay on the
-        # Bids list so Include not useful and a solicitation search still show
-        # the rejection. Capture stays an exact match.
-        conds.append(or_(scores.c.pursuit == "bid", scores.c.pursuit.is_(None)))
     elif pursuit:
-        conds.append(scores.c.pursuit == pursuit)
+        match = scores.c.pursuit == pursuit
+        if pursuit == "bid":
+            # Early hard filters return before a pursuit is chosen.
+            match = or_(match, scores.c.pursuit.is_(None))
+        if brief_pursuit:
+            # An RFQ can mention an RFI deliverable. Check both types for
+            # amendments, giving explicit market research precedence.
+            current = func.lower(func.trim(func.coalesce(opportunities.c.type, "")))
+            base = func.lower(func.trim(func.coalesce(opportunities.c.base_type, "")))
+            solicitations = ("solicitation", "combined synopsis/solicitation")
+            research = ("sources sought", "presolicitation", "special notice")
+            move = and_(
+                scores.c.pursuit == "capture",
+                func.coalesce(fbl.c.label, "").in_(("bid", "won")),
+                or_(current.in_(solicitations), base.in_(solicitations)),
+                current.notin_(research), base.notin_(research),
+            )
+            match = or_(match, move) if pursuit == "bid" else and_(match, ~move)
+        conds.append(match)
     if state:
         conds.append(scores.c.resolved_state == state.upper())
     if q:
