@@ -74,10 +74,11 @@ def history_count():
 
 
 def test_columns_added_to_an_existing_table():
+    ts = "TIMESTAMP WITH TIME ZONE" if engine.dialect.name == "postgresql" else "DATETIME"
     with engine.begin() as c:
         contract_work_records.drop(c)
         c.execute(text("CREATE TABLE contract_work_records (notice_id VARCHAR(64) PRIMARY KEY, "
-                       "next_step TEXT, updated_by VARCHAR(64), created_at DATETIME, updated_at DATETIME)"))
+                       f"next_step TEXT, updated_by VARCHAR(64), created_at {ts}, updated_at {ts})"))
     ensure_schema()
     cols = {c["name"] for c in inspect(engine).get_columns("contract_work_records")}
     assert {"last_action", "waiting_on", "next_step_due", "status_box_by", "status_box_at"} <= cols
