@@ -156,7 +156,11 @@ tracks:
       infrastructure as code: 8
       terraform: 8
       devops: 8
-      kubernetes: 6
+      kubernetes: 12
+      red hat: 12
+      openshift: 12
+      rhel: 12
+      red hat enterprise linux: 12
       website: 8
       web development: 10
       web application: 10
