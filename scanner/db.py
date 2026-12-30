@@ -1564,6 +1564,84 @@ contract_drafts = Table(
     Column("created_at", DateTime(timezone=True), default=utcnow),
     Column("updated_by", String(64)),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
+    # Dec 30, one-approval sending (scanner/send_rules.py, scanner/send_approve.py).
+    # All nullable; ensure_schema adds them. state also takes approved | sending |
+    # sent | send_failed for a draft Julio (or Geoffrey) approved to send.
+    Column("content_by", String(64), nullable=True),        # who last changed what the email says
+    Column("ready_by", String(64), nullable=True),          # who marked it ready
+    Column("ready_at", DateTime(timezone=True), nullable=True),
+    Column("needs_work", String(500), nullable=True),       # why the ready check refused it, plain English
+    Column("reply_to_message_id", String(998), nullable=True),   # RFC 822 Message-ID it answers
+    Column("gmail_thread_id", String(64), nullable=True),        # the Gmail thread it goes in
+    Column("attachment_ids", JSON, nullable=True),               # action_files ids on this contract
+)
+# One row per approval to send a contract draft (Dec 30). The approval is locked to
+# content_hash: any edit clears it, and the sender refuses a draft whose text,
+# recipients or files no longer match. Rows are never deleted.
+draft_sends = Table(
+    "draft_sends", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("draft_id", Integer, ForeignKey("contract_drafts.id"), nullable=False, index=True),
+    Column("notice_id", String(64), index=True),
+    Column("send_key", String(128), nullable=False, unique=True),   # one Gmail send per key, ever
+    # queued | sending | sent | failed | undone | cleared | returned | dry_run
+    Column("state", String(16), nullable=False, index=True),
+    Column("dry_run", Boolean, nullable=False, default=False),
+    Column("content_hash", String(64), nullable=False),
+    Column("recipients", JSON),                                     # {"to": [...], "cc": [...]}
+    Column("subject", String(300), nullable=True),
+    Column("notice_version", Integer, nullable=True),
+    Column("rule_version", String(64), nullable=True),
+    Column("approved_by", String(64), nullable=False),
+    Column("approved_kind", String(16), nullable=False),            # human | bot
+    Column("approved_at", DateTime(timezone=True), nullable=False),
+    Column("send_after", DateTime(timezone=True), nullable=False, index=True),   # end of Undo hold, business hours
+    Column("attempts", Integer, nullable=False, default=0),
+    Column("started_at", DateTime(timezone=True), nullable=True),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
+    Column("gmail_message_id", String(128), nullable=True),
+    Column("gmail_thread_id", String(64), nullable=True),
+    Column("result", String(500), nullable=True),                   # why it failed or came back, plain English
+    Column("ended_by", String(64), nullable=True),                  # who pressed Undo, or "edit", "scanner"
+)
+# Everything that happens on the way to a send, like CloudTrail: who wrote, marked
+# ready, approved, undid, what the scanner sent or sent back, and under which rules.
+# Append-only.
+draft_send_events = Table(
+    "draft_send_events", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("draft_id", Integer, index=True),
+    Column("send_id", Integer, nullable=True, index=True),
+    Column("notice_id", String(64), index=True),
+    Column("event", String(32), index=True),
+    Column("actor", String(64)),
+    Column("actor_kind", String(16)),
+    Column("notice_version", Integer, nullable=True),
+    Column("rule_version", String(64), nullable=True),
+    Column("content_hash", String(64), nullable=True),
+    Column("recipients", JSON, nullable=True),
+    Column("detail", JSON, nullable=True),
+)
+# Addresses and domains the scanner never sends to (Dec 30). Removing one stays with Julio.
+send_stop_list = Table(
+    "send_stop_list", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("entry", String(320), nullable=False, unique=True),     # an address, or @domain.com
+    Column("reason", String(300), nullable=True),
+    Column("added_by", String(64)),
+    Column("added_at", DateTime(timezone=True), default=utcnow),
+    Column("removed_by", String(64), nullable=True),
+    Column("removed_at", DateTime(timezone=True), nullable=True),
+)
+# Julio's sending switch, one row per change; the newest row counts. Off until he turns it on.
+send_switch = Table(
+    "send_switch", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("is_on", Boolean, nullable=False),
+    Column("note", String(300), nullable=True),
+    Column("set_by", String(64)),
+    Column("set_at", DateTime(timezone=True), default=utcnow),
 )
 # People on the team who sign in to the dashboard (Dec 26), like IAM users. Julio is the
 # root account (SCANNER_DASHBOARD_USER) and is not a row here, so no profile can change him.
@@ -1855,6 +1933,15 @@ def ensure_schema() -> None:
         # Dec 26: who each draft is for (its mailbox comes from SCANNER_DRAFT_MAILBOXES).
         if "for_person" not in {c["name"] for c in inspect(conn).get_columns("contract_drafts")}:
             conn.execute(text("ALTER TABLE contract_drafts ADD COLUMN for_person VARCHAR(64)"))
+        # Dec 30: one-approval sending (nullable columns, new tables; nothing is rewritten).
+        cd_cols = {c["name"] for c in inspect(conn).get_columns("contract_drafts")}
+        for name, ddl in (("content_by", "VARCHAR(64)"), ("ready_by", "VARCHAR(64)"), ("ready_at", ts),
+                          ("needs_work", "VARCHAR(500)"), ("reply_to_message_id", "VARCHAR(998)"),
+                          ("gmail_thread_id", "VARCHAR(64)"), ("attachment_ids", "JSON")):
+            if name not in cd_cols:
+                conn.execute(text(f"ALTER TABLE contract_drafts ADD COLUMN {name} {ddl}"))
+        for t in (draft_sends, draft_send_events, send_stop_list, send_switch):
+            t.create(conn, checkfirst=True)
         contract_item_history.create(conn, checkfirst=True)
         team_profiles.create(conn, checkfirst=True)
         # Dec 26: prescreen verdicts remember which prompt made them, so a better prompt re-asks.

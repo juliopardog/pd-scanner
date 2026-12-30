@@ -162,13 +162,37 @@ class Settings:
     # Empty means one person, SCANNER_DRAFTS_DEFAULT_PERSON, with SCANNER_DRAFTS_MAILBOX.
     draft_mailboxes: str = os.getenv("SCANNER_DRAFT_MAILBOXES", "").strip()
     drafts_default_person: str = (os.getenv("SCANNER_DRAFTS_DEFAULT_PERSON", "julio").strip().lower() or "julio")
+    # One-approval sending (Dec 30, scanner/send_approve.py, scanner/send_worker.py).
+    # off: nothing is approved or sent (the default). dry_run: approvals and the whole
+    # send pipeline run and log what would have gone out; Gmail is never asked to
+    # send, and drafts still go to the 4 AM drop. live: an approved draft is sent from
+    # SCANNER_DRAFTS_MAILBOX, but only while Julio's switch (Settings) is on too.
+    send_mode: str = (os.getenv("SCANNER_SEND_MODE", "off").strip().lower() or "off")
+    # Who may approve a send besides Julio's own dashboard login (Julio, Dec 30:
+    # "only me and Geoffrey"). Bot account names. Owner tokens and team profiles never approve.
+    send_approver_bots: tuple = tuple(n.strip().lower() for n in os.getenv(
+        "SCANNER_SEND_APPROVER_BOTS", "geoffrey").split(",") if n.strip())
+    # 1 = Geoffrey can't approve a draft he wrote or last changed, so every send gets
+    # a second look. 0 turns that off.
+    send_second_eyes: bool = os.getenv("SCANNER_SEND_SECOND_EYES", "1").strip() != "0"
+    send_hold_minutes: int = int(os.getenv("SCANNER_SEND_HOLD_MINUTES", "10") or 10)   # the Undo window
+    send_hours: str = os.getenv("SCANNER_SEND_HOURS", "8-17").strip() or "8-17"      # Eastern, business days
+    send_daily_cap: int = int(os.getenv("SCANNER_SEND_DAILY_CAP", "25") or 25)
+    send_expire_hours: float = float(os.getenv("SCANNER_SEND_EXPIRE_HOURS", "72") or 72)   # after it was marked ready
+    # Julio's branded footer, added to every sent email (HTML). No file = nothing is sent live.
+    send_footer_file: str = os.getenv("SCANNER_SEND_FOOTER_FILE", str(ROOT / "config" / "email_footer.html")).strip()
+    # The style rules a draft must pass to be marked ready (banned phrases, length).
+    email_style_file: str = os.getenv("SCANNER_EMAIL_STYLE_FILE", str(ROOT / "config" / "email_style.yaml")).strip()
+    # full: the style and contract checks apply when a draft is marked ready, for the 4 AM
+    # drop too. basic: only the old gaps (To, subject, body, [blanks]); sending still needs full.
+    ready_check: str = (os.getenv("SCANNER_READY_CHECK", "full").strip().lower() or "full")
     # Team profiles (scanner/profiles.py) must use an address on this domain.
     team_email_domain: str = os.getenv("SCANNER_TEAM_EMAIL_DOMAIN", "pardodigital.com").strip().lower()
     # Dec 26: bot reads across contracts are logged; "block" refuses ones not on the list.
     bot_cross_reads: str = (os.getenv("SCANNER_BOT_CROSS_READS", "log").strip().lower() or "log")
     bot_cross_read_paths: tuple = tuple(p.strip() for p in (os.getenv("SCANNER_BOT_CROSS_READ_PATHS") or
         "/command-center,/needs-julio,/actions,/work-records,/drafts/ready,/proposals,/submitted-bids,"
-        "/api/distributor-quotes,/api/distributors,/whoami,/system").split(",") if p.strip())
+        "/api/distributor-quotes,/api/distributors,/whoami,/system,/drafts/send-queue,/drafts/sends").split(",") if p.strip())
     # Alert emails per kind (scanner/alerting.py): "instant", "digest" (held for
     # the daily digest email) or "off"; deadlines also "split" (their default,
     # see below). Others default to instant. Webhooks are not affected.

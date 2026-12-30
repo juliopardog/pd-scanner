@@ -27,9 +27,15 @@ from sqlalchemy.exc import IntegrityError
 from .db import as_utc, contract_blockers, contract_drafts, contract_item_history, engine, opportunities, utcnow
 
 KINDS = ("email", "question", "follow_up")
-STATES = ("draft", "ready", "in_mailbox", "skipped")
-EDITABLE_STATES = ("draft", "ready")
-DRAFT_FIELDS = ("kind", "for_person", "to_addrs", "cc_addrs", "subject", "body", "not_before")
+# Dec 30: approved | sending | sent | send_failed belong to one-approval sending
+# (scanner/send_approve.py). The 4 AM drop still takes only `ready`.
+STATES = ("draft", "ready", "in_mailbox", "skipped", "approved", "sending", "sent", "send_failed")
+EDITABLE_STATES = ("draft", "ready", "approved", "send_failed")
+DRAFT_FIELDS = ("kind", "for_person", "to_addrs", "cc_addrs", "subject", "body", "not_before",
+                "reply_to_message_id", "gmail_thread_id", "attachment_ids")
+# What the email says or who gets it: changing one clears an approval to send.
+CONTENT_FIELDS = ("for_person", "to_addrs", "cc_addrs", "subject", "body", "reply_to_message_id",
+                  "gmail_thread_id", "attachment_ids")
 EMAIL = re.compile(r"^[^@\s<>,;\"']+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$")
 # "[price]", "[contact name]": a gap the bot meant to fill in. A draft with one isn't ready.
 PLACEHOLDER = re.compile(r"\[[^\]\n]{1,40}\]")
@@ -164,9 +170,10 @@ def clear_blocker(blocker_id: int, note: Any, who: str) -> dict:
 
 def _draft_out(r) -> dict:
     d = dict(r._mapping)
-    for k in ("not_before", "put_in_mailbox_at", "created_at", "updated_at"):
+    for k in ("not_before", "put_in_mailbox_at", "created_at", "updated_at", "ready_at"):
         d[k] = _iso(d[k])
     d["to_addrs"], d["cc_addrs"] = d["to_addrs"] or [], d["cc_addrs"] or []
+    d["attachment_ids"] = d.get("attachment_ids") or []
     from .config import settings
     d["for_person"] = d.get("for_person") or settings.drafts_default_person
     return d
@@ -207,6 +214,23 @@ def _clean_draft(data: dict, creating: bool) -> dict:
         out["body"] = _text(data["body"], "body", 20000)
     if "not_before" in data:
         out["not_before"] = _when(data["not_before"])
+    if "reply_to_message_id" in data:
+        v = _text(data["reply_to_message_id"], "reply_to_message_id", 998)
+        if v and not re.fullmatch(r"<[^<>\s]+@[^<>\s]+>", v):
+            raise ItemError(422, "reply_to_message_id: the Message-ID header of the email it answers, "
+                                 "like <abc123@mail.gmail.com>")
+        out["reply_to_message_id"] = v
+    if "gmail_thread_id" in data:
+        v = _text(data["gmail_thread_id"], "gmail_thread_id", 64)
+        if v and not re.fullmatch(r"[0-9a-fA-F]{6,64}", v):
+            raise ItemError(422, "gmail_thread_id: the Gmail thread id (hex), as Gmail gives it")
+        out["gmail_thread_id"] = v
+    if "attachment_ids" in data:
+        v = data["attachment_ids"] or []
+        if not isinstance(v, list) or len(v) > 10 or not all(isinstance(i, int) and not isinstance(i, bool)
+                                                              for i in v):
+            raise ItemError(422, "attachment_ids: up to 10 action file ids on this contract")
+        out["attachment_ids"] = list(dict.fromkeys(v))
     return out
 
 
@@ -225,6 +249,19 @@ def _person(v: Any) -> Optional[str]:
         raise ItemError(422, f"for_person must be one of: {', '.join(sorted(known))} (or leave it out for "
                              f"{settings.drafts_default_person})")
     return v
+
+
+def _ready_check(conn, notice_id: str, d: dict) -> Optional[str]:
+    """The old gaps, then the full check (scanner/send_rules.py)."""
+    from .send_rules import ready_problem
+    return ready_problem(conn, notice_id, d, _not_ready_because(d))
+
+
+def _remember_refusal(draft_id: int, why: str) -> None:
+    """A refused `ready` leaves the draft as it was, with the reason shown on it."""
+    with engine.begin() as conn:
+        conn.execute(update(contract_drafts).where(contract_drafts.c.id == draft_id)
+                     .values(needs_work=why[:500]))
 
 
 def _not_ready_because(d: dict) -> Optional[str]:
@@ -255,14 +292,17 @@ def add_draft(notice_id: str, data: dict, who: str) -> dict:
                         raise ItemError(409, "external_key is already used by a draft on another contract")
                     return _draft_out(old)
             if ready:
-                why = _not_ready_because(vals)
+                why = _ready_check(conn, notice_id, {**vals, "notice_id": notice_id})
                 if why:
                     raise ItemError(422, f"can't mark it ready: {why}")
             did = conn.execute(insert(contract_drafts).values(
                 notice_id=notice_id, external_key=key, state="ready" if ready else "draft",
                 to_addrs=vals.get("to_addrs", []), cc_addrs=vals.get("cc_addrs", []),
                 kind=vals["kind"], for_person=vals.get("for_person"), subject=vals.get("subject"), body=vals.get("body"),
-                not_before=vals.get("not_before"), created_by=who, created_at=now, updated_by=who,
+                not_before=vals.get("not_before"), reply_to_message_id=vals.get("reply_to_message_id"),
+                gmail_thread_id=vals.get("gmail_thread_id"), attachment_ids=vals.get("attachment_ids") or None,
+                content_by=who, ready_by=who if ready else None, ready_at=now if ready else None,
+                created_by=who, created_at=now, updated_by=who,
                 updated_at=now)).inserted_primary_key[0]
             _log(conn, "draft", did, notice_id, "state", None, "ready" if ready else "draft", who, now)
             return _draft_out(conn.execute(select(contract_drafts).where(contract_drafts.c.id == did)).one())
@@ -287,23 +327,41 @@ def edit_draft(draft_id: int, data: dict, who: str) -> dict:
         cur = dict(row._mapping)
         if cur["state"] not in EDITABLE_STATES:
             raise ItemError(409, f"this draft is {cur['state'].replace('_', ' ')}; change it there, not here"
-                            if cur["state"] == "in_mailbox" else f"this draft is {cur['state']}")
-        diff = {k: v for k, v in vals.items() if cur.get(k) != v and not (k == "not_before" and as_utc(cur.get(k)) == v)}
+                            if cur["state"] == "in_mailbox" else f"this draft is {cur['state'].replace('_', ' ')}")
+        diff = {k: v for k, v in vals.items() if cur.get(k) != v and not (k == "not_before" and as_utc(cur.get(k)) == v)
+                and not (k == "attachment_ids" and (cur.get(k) or []) == v)}
+        content = any(k in CONTENT_FIELDS for k in diff)
+        # Any change to what the email says or who gets it clears an approval to send;
+        # so does taking it back to draft. It goes back to ready if it still passes.
         state = cur["state"]
         if "ready" in data:
-            state = "ready" if data["ready"] else "draft"
-        if state == "ready":
-            why = _not_ready_because({**cur, **diff})
-            if why:
-                raise ItemError(422, f"can't mark it ready: {why}")
-        if state != cur["state"]:
-            diff["state"] = state
-        if diff:
-            conn.execute(update(contract_drafts).where(contract_drafts.c.id == draft_id)
-                         .values(updated_by=who, updated_at=now, mailbox_error=None, **diff))
-            for k, v in diff.items():
-                _log(conn, "draft", draft_id, cur["notice_id"], k, cur.get(k), v, who, now)
-        out = _draft_out(conn.execute(select(contract_drafts).where(contract_drafts.c.id == draft_id)).one())
+            state = ("draft" if not data["ready"] else
+                     "approved" if state == "approved" and not content else "ready")
+        elif content and state in ("approved", "send_failed"):
+            state = "ready"
+        refused = None
+        if state == "ready" and (content or cur["state"] != "ready"):
+            refused = _ready_check(conn, cur["notice_id"], {**cur, **diff})
+        if not refused:
+            if cur["state"] == "approved" and state != "approved":
+                from .send_approve import clear_approval
+                clear_approval(conn, draft_id, who, "edit" if content else "back to draft", now)
+            if state != cur["state"]:
+                diff["state"] = state
+            extra: dict = {}
+            if content:
+                extra["content_by"] = who
+            if state == "ready" and (content or cur["state"] != "ready"):
+                extra.update(ready_by=who, ready_at=now, needs_work=None)
+            if diff:
+                conn.execute(update(contract_drafts).where(contract_drafts.c.id == draft_id)
+                             .values(updated_by=who, updated_at=now, mailbox_error=None, **extra, **diff))
+                for k, v in diff.items():
+                    _log(conn, "draft", draft_id, cur["notice_id"], k, cur.get(k), v, who, now)
+            out = _draft_out(conn.execute(select(contract_drafts).where(contract_drafts.c.id == draft_id)).one())
+    if refused:
+        _remember_refusal(draft_id, refused)
+        raise ItemError(422, f"can't mark it ready: {refused}")
     out["changed"] = sorted(diff)
     return out
 
@@ -311,11 +369,16 @@ def edit_draft(draft_id: int, data: dict, who: str) -> dict:
 def skip_draft(draft_id: int, who: str) -> dict:
     now = utcnow()
     with engine.begin() as conn:
-        row = conn.execute(select(contract_drafts).where(contract_drafts.c.id == draft_id)).first()
+        row = conn.execute(select(contract_drafts).where(contract_drafts.c.id == draft_id).with_for_update()).first()
         if row is None:
             raise ItemError(404, "draft not found")
         if row.state == "in_mailbox":
             raise ItemError(409, "this draft is already in the mailbox; delete it there")
+        if row.state in ("sending", "sent"):
+            raise ItemError(409, f"this draft is {row.state}; it can't be skipped")
+        if row.state == "approved":
+            from .send_approve import clear_approval
+            clear_approval(conn, draft_id, who, "skipped", now)
         if row.state != "skipped":
             conn.execute(update(contract_drafts).where(contract_drafts.c.id == draft_id)
                          .values(state="skipped", updated_by=who, updated_at=now))
@@ -363,6 +426,10 @@ class DraftIn(BaseModel):
     body: Optional[str] = Field(default=None, max_length=20000)
     not_before: Optional[str] = Field(default=None, description="ISO date-time; the scanner holds it until then")
     ready: Optional[bool] = Field(default=None, description="true only when it has everything it needs")
+    reply_to_message_id: Optional[str] = Field(default=None, max_length=998,
+                                               description="Message-ID header of the email this answers")
+    gmail_thread_id: Optional[str] = Field(default=None, max_length=64, description="the Gmail thread it goes in")
+    attachment_ids: Optional[list[int]] = Field(default=None, description="action file ids on this contract")
     external_key: Optional[str] = Field(default=None, max_length=200, description="your idempotency key (create)")
 
 

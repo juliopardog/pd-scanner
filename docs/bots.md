@@ -229,6 +229,53 @@ POST  /drafts/{draft_id}/skip
 - Opening the same blocker twice, or posting a draft again with the same
   `external_key`, changes nothing. Every change keeps the earlier text in history.
 
+### The ready check (Dec 30)
+
+A draft is marked `ready` only when it passes the scanner's check. A refusal is a 422
+that says why, and on an edit the reason is also kept on the draft as `needs_work`.
+Besides the gaps above, it refuses a draft when:
+
+- it doesn't name its contract: the solicitation number goes in the subject (in a reply
+  in a thread, the subject or the body); a notice with no solicitation number needs its title;
+- a To or Cc address isn't on file for this contract (the notice's contact, an outreach
+  contact on it, or a pardodigital.com address). Add a new person as an outreach contact first;
+- it names a dollar amount that isn't a written quote on file for this contract
+  (a distributor quote, or an outreach contact's `quote_cents`);
+- it has an em dash, or a phrase from the style guide's banned list (`config/email_style.yaml`,
+  from "How Julio writes");
+- it's a first email (`kind: email`, not a reply) over 120 words, not counting a typed signature;
+- it attaches a file that isn't a current action file on this contract.
+
+New optional draft fields: `reply_to_message_id` (the Message-ID header of the email it
+answers), `gmail_thread_id` (the Gmail thread it goes in) and `attachment_ids` (action
+file ids on this contract). Leave them out for a new email.
+
+### One-approval sending (Dec 30)
+
+Julio's rule: only Julio and Geoffrey approve an email to send. No other bot can approve,
+Undo, or turn sending on. Bots keep writing drafts and marking them ready as above.
+
+```
+GET  /drafts/send-queue                     ready drafts with the hash to approve each by, and why one can't go
+POST /drafts/{draft_id}/approve-send        {"hash": "<from the queue>"}        Julio or Geoffrey
+POST /drafts/send-queue/approve             {"items": [{"id": 1, "hash": "..."}]}   batch, each one stands alone
+POST /drafts/{draft_id}/undo-send           before it goes out; the draft goes back to ready
+GET  /drafts/{draft_id}/send-events         who wrote, marked ready, approved, undid, sent
+GET  /drafts/sends?day=YYYY-MM-DD           every send that day (Eastern), for the daily digest
+GET  /send/stop-list   POST /send/stop-list {"entry": "@agency.gov", "reason": "..."}   Julio or Geoffrey add
+GET  /send/switch                           Julio's sending switch (only he changes it, from his login)
+```
+
+- Geoffrey can't approve a draft he wrote or last changed; Julio approves those.
+- An approval is locked to the hash it was given: the exact recipients, subject, body,
+  files and thread. Any change to the draft clears it, and the draft goes back to ready.
+- The scanner holds every send 10 minutes for Undo and sends only in business hours,
+  Eastern. It checks everything again right before sending (notice amended or cancelled,
+  deadline passed, no-bid or submitted, a reply came in, more than 72 hours since ready,
+  the stop list, one email per person per contract per day, the daily limit) and sends
+  the draft back with the reason if anything changed.
+- Only drafts from julio@pardodigital.com, tied to a contract, can be sent for now.
+
 ## 2b. Check the research library before you research
 
 ```
