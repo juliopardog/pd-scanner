@@ -853,7 +853,7 @@ api_credentials = Table(
 
 # Short distilled facts about one bid. A newer fact supersedes an older one
 # (both kept); nothing is edited in place. question_for_julio facts are
-# resolved by Julio with an answer.
+# resolved by Julio with an answer, or by Geoffrey with resolved_on_behalf_of = Julio.
 bid_facts = Table(
     "bid_facts", metadata,
     Column("id", Integer, primary_key=True, autoincrement=True),
@@ -868,6 +868,7 @@ bid_facts = Table(
     Column("superseded_at", DateTime(timezone=True), nullable=True),
     Column("resolved_at", DateTime(timezone=True), nullable=True),
     Column("resolved_by", String(64), nullable=True),
+    Column("resolved_on_behalf_of", String(64), nullable=True),   # set when a bot logged Julio's answer
     Column("resolution", Text, nullable=True),
     # Research library (scanner/research.py): which notice version a fact was
     # based on, what it is about beyond this notice (a company, office or
@@ -1704,6 +1705,8 @@ def ensure_schema() -> None:
                 conn.execute(text("ALTER TABLE bid_facts ADD COLUMN subject VARCHAR(160)"))
             if "agency_excerpt" not in bf_cols:
                 conn.execute(text("ALTER TABLE bid_facts ADD COLUMN agency_excerpt TEXT"))
+            if "resolved_on_behalf_of" not in bf_cols:
+                conn.execute(text("ALTER TABLE bid_facts ADD COLUMN resolved_on_behalf_of VARCHAR(64)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_bid_facts_subject ON bid_facts (subject)"))
         # Subscriptions: a bot's own signing secret and opt-in Bearer header (additive).
         if "bot_subscriptions" in inspect(conn).get_table_names():

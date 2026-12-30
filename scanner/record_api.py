@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from . import audit
 from . import bidrecord as rec
 from . import subscriptions as subs
+from .config import settings
 
 
 def _deliver() -> None:
@@ -81,7 +82,8 @@ class SubscriptionPatch(BaseModel):
     active: bool
 
 
-def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]) -> APIRouter:
+def make_router(auth: Callable, owner: Callable, answerer: Callable,
+                canonical: Callable[[str], str]) -> APIRouter:
     r = APIRouter(tags=["shared bid record"])
 
     def fail(e: Exception):
@@ -153,10 +155,12 @@ def make_router(auth: Callable, owner: Callable, canonical: Callable[[str], str]
         return label(res, lib.UNTRUSTED_FIELDS)
 
     @r.post("/facts/{fact_id}/answer")
-    def answer(fact_id: int, body: AnswerIn, tasks: BackgroundTasks, who=Depends(owner)) -> dict:
-        """Julio answers a question_for_julio fact."""
+    def answer(fact_id: int, body: AnswerIn, tasks: BackgroundTasks, who=Depends(answerer)) -> dict:
+        """Julio answers a question_for_julio fact, or Geoffrey (SCANNER_BOT_ANSWERERS)
+        logs Julio's answer for him: resolved_by is the bot, resolved_on_behalf_of is Julio."""
         try:
-            row = rec.answer_question(fact_id, who.name, body.answer)
+            row = rec.answer_question(fact_id, who.name, body.answer,
+                                      on_behalf_of=None if who.is_owner else settings.dashboard_user or "julio")
         except Exception as e:
             fail(e)
         tasks.add_task(_deliver)

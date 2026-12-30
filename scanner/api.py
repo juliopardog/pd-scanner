@@ -253,6 +253,14 @@ def owner(who: Who = Depends(auth)) -> Who:
     return who
 
 
+def owner_or_answerer(who: Who = Depends(auth)) -> Who:
+    """Julio, or a bot in SCANNER_BOT_ANSWERERS (Geoffrey) answering a question on his
+    say-so. Only for POST /facts/{fact_id}/answer; every other decision stays owner/human."""
+    if not (who.is_owner or (who.kind == "bot" and who.name.lower() in settings.bot_answerers)):
+        raise HTTPException(403, "only Julio can do this; bots may propose (see docs/bots.md)")
+    return who
+
+
 def human(who: Who = Depends(auth)) -> Who:
     """A signed-in person who decides: Julio, or a team profile he made an admin."""
     if not (who.kind == "human" or (who.kind == "member" and who.role == "admin")):
@@ -2583,7 +2591,7 @@ app.include_router(_gpr_board_router(caller))
 
 # ---- Shared bid record: facts, brief, status proposals, subscriptions (docs/bots.md) ----
 from .record_api import make_router as _record_router  # noqa: E402
-app.include_router(_record_router(auth, owner, lambda nid: _require_notice(nid)))
+app.include_router(_record_router(auth, owner, owner_or_answerer, lambda nid: _require_notice(nid)))
 
 # ---- Outreach & Quotes: contacts, email trail, kill gate (scanner/outreach.py) ----
 from .outreach_api import make_router as _outreach_router  # noqa: E402

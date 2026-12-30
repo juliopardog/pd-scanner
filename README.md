@@ -558,6 +558,13 @@ again (`feedback.undone_at`/`undone_by`, added on start). Two nullable
 `bot_subscriptions` columns, `signing_secret` and `send_bearer`, are created on start.
 Any other bot (`bid-writer`, `partner-finder`, an unknown name) gets `403` and proposes
 with `status-proposals` instead, so Julio decides.
+**Geoffrey can answer Needs the team questions for Julio.** Only a bot in
+`SCANNER_BOT_ANSWERERS` (default `geoffrey`, its own credential: `credentials create geoffrey`,
+not `partner-finder`) can call `POST /facts/{id}/answer`, after Julio reads the question and
+says what to send. The answer is stored with `resolved_by = geoffrey` and
+`resolved_on_behalf_of = julio` (a nullable `bid_facts` column added on start), and the audit
+log shows "Answered by Geoffrey for Julio". Every other bot gets `403`; Geoffrey still can't
+decide proposals, set statuses or edit deadlines.
 **Research library.** `GET /research` lists what any bot already found for a notice and for the
 same company, office, agency, contract or NAICS on other notices, so bots don't repeat work.
 Facts carry the notice version, an optional `subject` and an optional fenced `agency_excerpt`.

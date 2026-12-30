@@ -100,6 +100,12 @@ POST /opportunities/{id}/facts
 - **To ask Julio something**, use kind `question_for_julio`. It shows on the dashboard's Needs the team
   page. His answer comes back as the `question.answered` event, and it also appears in
   the brief's `answered_questions`.
+- **Only Julio answers it, or Geoffrey for him.** `POST /facts/{fact_id}/answer {"answer": "..."}`
+  is open to Julio and to the bots in `SCANNER_BOT_ANSWERERS` (default: the `geoffrey`
+  credential, not `partner-finder`); any other bot gets `403`. Geoffrey sends only what Julio
+  said to send. The fact keeps `resolved_by: "geoffrey"` and `resolved_on_behalf_of: "julio"`, the
+  event payload carries `logged_by` and `on_behalf_of` (null when Julio answered himself), and
+  the brief shows `answered_by: "Geoffrey for Julio"`. It counts as Julio's answer.
 
 - **subject** (optional, recommended for research): what the fact is about, as
   `type:value`, where type is `company`, `office`, `agency`, `contract` or `naics`
