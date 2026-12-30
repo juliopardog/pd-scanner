@@ -2,6 +2,7 @@
 approval locks, Undo, the switch and the stop list. Nothing here talks to Gmail."""
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,7 +13,7 @@ from scanner import api as api_mod
 from scanner import credentials, mailbox_drafts, send_approve, send_rules
 from scanner.config import settings
 from scanner.db import (
-    contract_drafts, draft_send_events, draft_sends, engine, feedback,
+    action_files, action_items, as_utc, contract_drafts, draft_send_events, draft_sends, engine, feedback,
     metadata, opportunities, outreach_contacts, outreach_messages, utcnow,
 )
 
@@ -30,7 +31,7 @@ def fresh_db(monkeypatch):
     metadata.create_all(engine)
     api_mod.limiter.reset("testclient")
     for k, v in (("drafts_mailbox", BOX), ("draft_mailboxes", ""), ("drafts_default_person", "julio"),
-                 ("send_mode", "dry_run"), ("send_approver_bots", ("geoffrey",)), ("send_second_eyes", True),
+                 ("send_mode", "dry_run"), ("send_classifier", ""),
                  ("send_hold_minutes", 10), ("send_hours", "8-17"), ("send_daily_cap", 25),
                  ("send_expire_hours", 72.0), ("ready_check", "full")):
         monkeypatch.setattr(settings, k, v)
@@ -146,39 +147,103 @@ def test_refused_ready_on_an_edit_shows_why_and_basic_mode_skips_the_new_checks(
 
 # --------------------------------------------------------------- approval ---
 
-def test_only_julio_and_geoffrey_approve(client, julio):
+def said(quote="Send it to Ms. Lee now.", ago=timedelta(minutes=5)):
+    return {"quote": quote, "at": (utcnow() - ago).isoformat()}
+
+
+def test_only_julio_approves_by_himself(client, julio):
     d = ready_draft(client)
     item = shown(client, d["id"], julio)
-    for who in (BOT, OWNER, bot("bid-writer"), bot("partner-finder")):
-        r = client.post(f"/drafts/{d['id']}/approve-send", headers=who, json={"hash": item["hash"]})
-        assert r.status_code == 403, who
-    r = client.post(f"/drafts/{d['id']}/approve-send", headers=bot("geoffrey"), json={"hash": item["hash"]})
-    assert r.status_code == 200 and r.json()["dry_run"] is True
+    # No other bot, owner token or lookalike, with or without Julio's instruction.
+    for who in (BOT, OWNER, bot("bid-writer"), bot("partner-finder"), bot("geoffrey-2")):
+        for extra in ({}, {"julio_instruction": said()}):
+            r = client.post(f"/drafts/{d['id']}/approve-send", headers=who, json={"hash": item["hash"], **extra})
+            assert r.status_code == 403, (who, r.text)
+    r = approve(client, d["id"], julio)
+    assert r.status_code == 200 and r.json()["dry_run"] is True and r.json()["approved_by"] == "Julio"
     with engine.connect() as c:
         s = c.execute(select(draft_sends)).one()
         ev = c.execute(select(draft_send_events)).one()
-    assert (s.approved_by, s.approved_kind, s.state, s.dry_run) == ("geoffrey", "bot", "queued", True)
+    assert (s.approved_by, s.approved_kind, s.on_behalf_of, s.state, s.dry_run) == ("julio", "human", None, "queued", True)
+    assert not s.lane and not s.send_now and s.instruction_quote is None
     assert ev.event == "approved_dry_run" and ev.detail["wrote"] == "grok-test" and ev.rule_version.startswith("rules")
     # Dry run: the draft stays ready, so the 4 AM drop still takes it.
     with engine.connect() as c:
         assert [r.id for r in mailbox_drafts.due_drafts(c)] == [d["id"]]
-    # Julio's own login works too; a second dry-run approval of the same text is refused.
+    # A second dry-run approval of the same text is refused.
     assert approve(client, d["id"], julio).status_code == 409
 
 
-def test_geoffrey_cannot_approve_his_own_draft_unless_julio_turns_that_off(client, julio, monkeypatch):
+def test_geoffrey_approves_only_with_julios_instruction(client, julio):
     geo = bot("geoffrey")
-    d = ready_draft(client, headers=geo)
-    r = approve(client, d["id"], geo)
-    assert r.status_code == 403 and "second look" in r.json()["detail"]
-    # Someone else wrote it but Geoffrey last changed what it says: still his.
-    other = ready_draft(client, subject="Second question on SOL-N1")
-    assert client.patch(f"/drafts/{other['id']}", headers=geo, json={"body": GOOD["body"].replace("Aruba", "HPE Aruba")}).status_code == 200
-    assert approve(client, other["id"], geo).status_code == 403
-    assert approve(client, d["id"], julio).status_code == 200
-    monkeypatch.setattr(settings, "send_second_eyes", False)
-    third = ready_draft(client, headers=geo, subject="Third on SOL-N1", to_addrs=["paola@pardodigital.com"])
-    assert approve(client, third["id"], geo).status_code == 200
+    d = ready_draft(client, headers=geo)            # his own draft is fine: it's Julio's word that counts
+    h = shown(client, d["id"], geo)["hash"]
+    url = f"/drafts/{d['id']}/approve-send"
+    tomorrow = (utcnow() + timedelta(days=1)).isoformat()
+    for bad, want in ((None, "only on Julio's word"), ({"quote": "  ", "at": said()["at"]}, "quote is empty"),
+                      ({"quote": "Send it", "at": "this morning"}, "ISO date-time"),
+                      ({"quote": "Send it", "at": tomorrow}, "in the future"),
+                      ({"quote": "Send it", "at": "2026-12-01T09:00:00"}, "offset")):
+        r = client.post(url, headers=geo, json={"hash": h, **({"julio_instruction": bad} if bad else {})})
+        assert r.status_code == 422 and want in r.json()["detail"], (bad, r.text)
+    assert client.post(url, headers=geo, json={"hash": h, "julio_instruction": {"quote": "Send it"}}).status_code == 422
+    # Same lock as Julio's: the wrong hash is refused.
+    assert client.post(url, headers=geo, json={"hash": "0" * 64, "julio_instruction": said()}).status_code == 409
+    r = client.post(url, headers=geo, json={"hash": h, "julio_instruction": said()})
+    assert r.status_code == 200 and r.json()["approved_by"] == "Geoffrey for Julio"
+    with engine.connect() as c:
+        s = c.execute(select(draft_sends)).one()
+    assert (s.approved_by, s.approved_kind, s.on_behalf_of) == ("geoffrey", "bot", "julio")
+    assert s.instruction_quote == "Send it to Ms. Lee now." and as_utc(s.instruction_at) < utcnow()
+    ev = client.get(f"/drafts/{d['id']}/send-events", headers=julio).json()["items"][0]
+    assert (ev["actor"], ev["actor_name"]) == ("geoffrey", "Geoffrey for Julio")
+    assert ev["detail"]["julio_instruction"]["quote"] == "Send it to Ms. Lee now."
+    log = next(a for a in client.get("/audit-log", headers=julio).json()["items"]
+               if a["event"] == "POST /drafts/{draft_id}/approve-send" and a["status"] == 200)
+    assert log["actor"] == "geoffrey" and log["response"]["approved_by"] == "Geoffrey for Julio"
+    assert log["request"]["julio_instruction"]["quote"] == "Send it to Ms. Lee now."
+    q = client.get("/drafts/send-queue", headers=julio).json()
+    assert q["waiting"][0]["approved_by_name"] == "Geoffrey for Julio"
+
+
+def test_an_edit_clears_geoffreys_approval_too(client, julio, monkeypatch):
+    monkeypatch.setattr(settings, "send_mode", "live")
+    client.put("/send/switch", headers=julio, json={"on": True})
+    geo, d = bot("geoffrey"), ready_draft(client)
+    h = shown(client, d["id"], geo)["hash"]
+    assert client.post(f"/drafts/{d['id']}/approve-send", headers=geo,
+                       json={"hash": h, "julio_instruction": said()}).status_code == 200
+    e = client.patch(f"/drafts/{d['id']}", headers=geo, json={"body": GOOD["body"].replace("Aruba", "Cisco")})
+    assert e.json()["state"] == "ready"
+    with engine.connect() as c:
+        assert c.execute(select(draft_sends.c.state)).scalar() == "cleared"
+    # Julio's earlier word doesn't carry over: the old hash no longer matches.
+    assert client.post(f"/drafts/{d['id']}/approve-send", headers=geo,
+                       json={"hash": h, "julio_instruction": said()}).status_code == 409
+
+
+def test_send_now_skips_the_hold_and_the_hours_and_batch_never_does(client, julio, monkeypatch):
+    monkeypatch.setattr(settings, "send_hours", "0-1")
+    late = (utcnow() + timedelta(days=(5 - utcnow().weekday()) % 7 + 7)).replace(hour=23, minute=0)  # a Saturday evening
+    a, b = ready_draft(client), ready_draft(client, subject="Second on SOL-N1")
+    with engine.begin() as c:       # keep the drafts and the notice fresh at that time
+        c.execute(update(contract_drafts).values(ready_at=late - timedelta(hours=1)))
+        c.execute(update(opportunities).values(response_deadline=late + timedelta(days=5)))
+    who = SimpleNamespace(kind="human", name="julio")
+    with engine.connect() as c:
+        rows = {r.id: send_approve.hash_of(c, r) for r in c.execute(select(contract_drafts))}
+    r = send_approve.approve(a["id"], rows[a["id"]], who, now=late, send_now=True)
+    assert r["send_after"] == late.isoformat() and r["undo_until"] is None and r["send_now"] is True
+    r = send_approve.approve_many([{"id": b["id"], "hash": rows[b["id"]]}], who, now=late)["items"][0]
+    assert r["ok"] and datetime.fromisoformat(r["send_after"]) >= late + timedelta(minutes=10) and r["undo_until"]
+    # A batch can't ask for it, and Geoffrey can with Julio's word.
+    assert client.post("/drafts/send-queue/approve", headers=julio, json={"items": [
+        {"id": b["id"], "hash": rows[b["id"]], "send_now": True}]}).status_code == 422
+    c3 = ready_draft(client, subject="Third on SOL-N1")
+    geo = bot("geoffrey")
+    r = client.post(f"/drafts/{c3['id']}/approve-send", headers=geo, json={
+        "hash": shown(client, c3["id"], geo)["hash"], "send_now": True, "julio_instruction": said()})
+    assert r.status_code == 200 and datetime.fromisoformat(r.json()["send_after"]) <= utcnow()
 
 
 def test_approval_is_locked_to_what_was_shown(client, julio):
@@ -278,12 +343,14 @@ def test_stop_list(client, julio):
     assert approve(client, d["id"], julio).status_code == 200
 
 
-def test_one_a_day_per_contact_and_daily_cap(client, julio, monkeypatch):
-    a = ready_draft(client)
-    b = ready_draft(client, subject="Another on SOL-N1")
+def test_one_a_day_never_blocks_what_julio_approved_but_the_daily_cap_does(client, julio, monkeypatch):
+    a, b = ready_draft(client), ready_draft(client, subject="Another on SOL-N1")
+    c1 = ready_draft(client, subject="A third on SOL-N1")
     assert approve(client, a["id"], julio).status_code == 200
-    r = approve(client, b["id"], julio)
-    assert r.status_code == 422 and "one a day" in r.json()["detail"]
+    assert approve(client, b["id"], julio).status_code == 200          # same person, same contract, same day
+    geo = bot("geoffrey")
+    assert client.post(f"/drafts/{c1['id']}/approve-send", headers=geo, json={
+        "hash": shown(client, c1["id"], geo)["hash"], "julio_instruction": said()}).status_code == 200
     monkeypatch.setattr(settings, "send_daily_cap", 1)
     c2 = ready_draft(client, subject="Team note on SOL-N1", to_addrs=["paola@pardodigital.com"])
     assert "send limit" in approve(client, c2["id"], julio).json()["detail"]
@@ -294,14 +361,23 @@ def test_batch_approve_each_stands_alone(client, julio):
     b = ready_draft(client, subject="Team note on SOL-N1", to_addrs=["paola@pardodigital.com"])
     q = client.get("/drafts/send-queue", headers=julio).json()
     hashes = {i["id"]: i["hash"] for i in q["ready"]}
-    assert q["mode"] == "dry_run" and q["approvers"] == ["julio", "geoffrey"]
+    assert q["mode"] == "dry_run" and q["approvers"] == ["julio"]
     r = client.post("/drafts/send-queue/approve", headers=julio, json={"items": [
         {"id": a["id"], "hash": hashes[a["id"]]}, {"id": b["id"], "hash": "0" * 64}]})
     assert r.status_code == 200
     assert (r.json()["approved"], r.json()["refused"]) == (1, 1)
     assert client.post("/drafts/send-queue/approve", headers=BOT, json={"items": []}).status_code == 403
-    day = client.get("/drafts/sends", headers=julio).json()
-    assert day["count"] == 1 and day["items"][0]["state"] == "queued"
+    # From Geoffrey each item needs Julio's word; one without it doesn't stop the other.
+    c1, d1 = ready_draft(client, subject="Two on SOL-N1"), ready_draft(client, subject="Three on SOL-N1")
+    geo = bot("geoffrey")
+    r2 = client.post("/drafts/send-queue/approve", headers=geo, json={"items": [
+        {"id": c1["id"], "hash": shown(client, c1["id"], geo)["hash"]},
+        {"id": d1["id"], "hash": shown(client, d1["id"], geo)["hash"], "julio_instruction": said("Send both")}]}).json()
+    assert [i["ok"] for i in r2["items"]] == [False, True] and "Julio's word" in r2["items"][0]["reason"]
+    assert r2["items"][1]["approved_by"] == "Geoffrey for Julio" and r2["items"][1]["undo_until"]
+    day = client.get("/drafts/sends", headers=julio, params={"day": datetime.fromisoformat(
+        r.json()["items"][0]["send_after"]).astimezone(send_approve.ET).date().isoformat()}).json()
+    assert day["count"] == 2 and day["items"][0]["state"] == "queued"
     assert "send_key" not in day["items"][0]
 
 
@@ -342,3 +418,22 @@ def test_hash_covers_recipients_text_and_files():
     assert send_rules.content_hash(base, [{"id": 1, "sha256": "aa"}]) != \
         send_rules.content_hash(base, [{"id": 1, "sha256": "bb"}])
     assert send_rules.amounts("$1,250.00 and $99") == [Decimal("1250.00"), Decimal("99.00")]
+
+
+def test_files_can_be_added_to_a_draft_on_an_edit(client, julio):
+    """The history row writes the file ids as text; it used to fail on numbers."""
+    add_notice()
+    now = utcnow()
+    with engine.begin() as c:
+        aid = c.execute(insert(action_items).values(
+            notice_id="N1", action_type="other", title="Files", status="pending", created_by="grok-test",
+            created_at=now, updated_at=now)).inserted_primary_key[0]
+        fid = c.execute(insert(action_files).values(
+            action_id=aid, filename="a.pdf", content_type="application/pdf", size_bytes=3, sha256="aa",
+            uploaded_by="grok-test", created_at=now)).inserted_primary_key[0]
+    d = client.post("/opportunities/N1/drafts", headers=BOT, json={**GOOD, "ready": True}).json()
+    before = shown(client, d["id"], julio)["hash"]
+    r = client.patch(f"/drafts/{d['id']}", headers=BOT, json={"attachment_ids": [fid]})
+    assert r.status_code == 200 and r.json()["attachment_ids"] == [fid]
+    item = shown(client, d["id"], julio)
+    assert item["hash"] != before and [f["code"] for f in item["flags"] if f["code"] == "attachment"]

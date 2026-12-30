@@ -194,6 +194,23 @@ function leanBids(needs) {
       </a>`)}</div>`;
 }
 
+/** Dec 30: small replies bots sent without Julio's approval, today and yesterday, word
+ *  for word. The same list goes to julio@ once a day. */
+function smallReplies(r) {
+  if (!r || !r.count) return "";
+  const n = r.items.length, dry = r.items.every((x) => x.dry_run);
+  return html`
+    <div class="section-head section" data-small-replies><h2>${dry ? "Would have gone without your OK" : "Sent without your OK"} <span class="tabular muted">${num(n)}</span></h2></div>
+    <p class="small muted" style="margin-top:0">Small replies from today and yesterday. ${dry ? "Dry run: nothing was sent." : "They also come to your inbox once a day."}</p>
+    <div class="card flush list">${r.items.map((x) => html`
+      <details class="list-item" style="display:block"><summary style="cursor:pointer">
+          <span class="t">${x.subject}</span>
+          <div class="s">${x.dry_run ? "Dry run · " : ""}${x.sent_by_name} to ${x.to.join(", ")}${x.cc.length ? ` · Cc: ${x.cc.join(", ")}` : ""} · ${fmtWhen(x.at)}</div></summary>
+        <pre class="small" style="white-space:pre-wrap;margin:6px 0">${x.body}</pre>
+        <a class="small" href="#/opp/${encodeURIComponent(x.notice_id)}">${x.solicitation_number || x.lead_title || x.notice_id}</a>
+      </details>`)}</div>`;
+}
+
 function isPast(iso) { return !!iso && new Date(iso).getTime() < Date.now(); }
 
 function pursuingStrip(items) {
@@ -277,7 +294,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
   async function load(full) {
     const keys = Object.keys(LISTS);
     const fullSet = new Set(full);
-    const [sys, act, moves, submitted, ruleRejects, needs, lists, cancelled] = await Promise.all([
+    const [sys, act, moves, submitted, ruleRejects, needs, small, lists, cancelled] = await Promise.all([
       ctx.refreshSystem(),
       get("/activity"),
       // Bot recap and the "Bot decided" hold list (owner only; an older server just shows none).
@@ -288,13 +305,15 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       get("/rejects/new-rules", { limit: 10 }).catch(() => null),
       // Proposals waiting on Julio, for the Lean bids list (an older server just shows none).
       get("/needs-julio").catch(() => null),
+      // Emails bots sent without his approval (an older server just shows none).
+      get("/send/small-replies", { days: 2 }).catch(() => null),
       Promise.all(keys.map((k) => getList(k, fullSet.has(k)))),
       // SAM.gov-cancelled counts for lists that are not loaded in full.
       Promise.all(CANCEL_LISTS.map((k) => fullSet.has(k) ? null
         : get("/opportunities", { ...LISTS[k], sam_cancelled: true, limit: 0 }).then((r) => r.total).catch(() => 0))),
     ]);
     keys.forEach((k) => { if (fullSet.has(k)) loaded.add(k); else loaded.delete(k); });
-    return { sys, act, moves, submitted, ruleRejects, needs,
+    return { sys, act, moves, submitted, ruleRejects, needs, small,
              lists: Object.fromEntries(keys.map((k, i) => [k, lists[i]])),
              cancelled: Object.fromEntries(CANCEL_LISTS.map((k, i) => [k, cancelled[i]])) };
   }
@@ -304,7 +323,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
 
   function draw(d) {
     current = d;
-    let { sys, act, moves, submitted, ruleRejects, needs } = d;
+    let { sys, act, moves, submitted, ruleRejects, needs, small } = d;
     let { picks, maybes, pursuing, interested, research, tracking, rejected } = d.lists;
     // A bid he marked submitted leaves Pursuing for the Submitted tab (a Won stays in Pursuing).
     const sent = new Set(((submitted && submitted.items) || []).map((b) => b.notice_id));
@@ -410,6 +429,8 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
           <div class="card">
             ${events.length ? timeline(events) : empty("Quiet since your last visit.", "No scans, alerts or bot actions in this window.")}
           </div>
+
+          ${smallReplies(small)}
 
           ${leanBids(needs)}
 

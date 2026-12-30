@@ -197,7 +197,21 @@ def send_loop() -> None:
                 print("  send:", {k: r.get(k) for k in ("id", "state", "why")}, flush=True)
         except Exception:
             traceback.print_exc()
+        send_digest_tick()
         time.sleep(SEND_TICK)
+
+
+def send_digest_tick() -> None:
+    """Once a day at SCANNER_SEND_DIGEST_TIME (Eastern): email Julio every small reply
+    bots sent without his OK (scanner/send_digest.py). On the send thread, so a long
+    scan doesn't make it late."""
+    try:
+        from .send_digest import tick
+        res = tick()
+        if res:
+            print("  small-reply digest:", {k: res.get(k) for k in ("day", "state", "count", "why")}, flush=True)
+    except Exception:
+        traceback.print_exc()
 
 
 def send_shadow_tick() -> None:

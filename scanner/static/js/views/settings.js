@@ -248,7 +248,7 @@ async function sendCard(card, isCurrent) {
         <span class="badge ${sw.on ? "okb" : ""}">${sw.on ? "Switch on" : "Switch off"}</span>
         <button class="btn sm ${sw.on ? "" : "primary"}" type="button" data-flip="${sw.on ? "off" : "on"}">${sw.on ? "Turn sending off" : "Turn sending on"}</button>
         ${sw.set_by ? html`<span class="small muted">${sw.set_by} · ${fmtWhen(sw.set_at)}</span>` : ""}</div>
-      <p class="small muted" style="margin:8px 0">Only you and Geoffrey approve an email, and only you change this switch.</p>
+      <p class="small muted" style="margin:8px 0">Only you approve an email, or Geoffrey when you tell him to in chat. Bots can send small replies on their own (a thank-you, a receipt, a fact on file, a question to the contracting officer) when every rule allows it; you get the exact text of each in a daily email and on the Brief. Only you change this switch.</p>
       <h3 class="small" style="margin:12px 0 4px">Never email</h3>
       ${stop.items.length ? html`<ul class="small">${stop.items.map((i) => html`<li data-stop="${i.id}">${i.entry}${i.reason ? html` <span class="muted">· ${i.reason}</span>` : ""}
           <span class="muted">· ${i.added_by}</span> <button class="btn ghost sm" type="button" data-unstop>Take off</button></li>`)}</ul>`

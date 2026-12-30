@@ -1,17 +1,21 @@
 """One-approval sending: who approves, what an approval locks, Undo, the switch (Dec 30).
 
-Julio's call (Dec 30): "only me and Geoffrey can action them". So:
+Julio's rules (Dec 30):
 - Julio approves from his own dashboard login (the root account). An owner token
   does not count, because bots can hold scanner tokens, and team profiles don't
   count either.
-- Geoffrey approves with his own bot account (SCANNER_SEND_APPROVER_BOTS). With
-  SCANNER_SEND_SECOND_EYES=1 (the default) he can't approve a draft he wrote or
-  last changed, so every send gets a second look. No other bot can approve.
+- Geoffrey (the bot account named "geoffrey", nothing else) approves only on Julio's
+  word: the request must carry `julio_instruction`, what Julio said in chat and when.
+  Both are kept on the approval, and it is logged as "Geoffrey for Julio". No other
+  bot can approve.
 - An approval is locked to the exact recipients, subject, body, files and thread
   (send_rules.content_hash). The approver sends the hash they were shown; if the
   draft changed since, the approval is refused. Any later edit clears it.
 - The send waits SCANNER_SEND_HOLD_MINUTES (10) for Undo, and only goes out in
-  business hours, Eastern (SCANNER_SEND_HOURS, business days).
+  business hours, Eastern (SCANNER_SEND_HOURS, business days). `send_now` on a single
+  approval skips both; a batch approval always waits.
+- One email per contact per day, across every contract, holds back only small replies
+  nobody approved (scanner/send_lane.py). It never blocks one Julio approved.
 - Nothing is approved unless SCANNER_SEND_MODE is dry_run, or live with Julio's
   switch on. Only Julio flips the switch. In dry_run the draft stays ready for the
   4 AM drop and the scanner only logs what it would have sent.
@@ -27,11 +31,11 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import send_rules
 from .config import settings
-from .contract_items import _not_ready_because, _draft_out
+from .contract_items import QUEUED_STATES, _draft_out, _not_ready_because
 from .db import (
     as_utc, contract_drafts, draft_send_events, draft_sends, engine, opportunities, outreach_contacts,
     outreach_messages, send_stop_list, send_switch, submitted_bids, utcnow,
@@ -41,6 +45,11 @@ MODES = ("off", "dry_run", "live")
 ACTIVE = ("queued", "sending", "sent", "dry_run")      # counts toward caps and one-a-day
 STOPPED_LABELS = ("no_bid", "not_interested", "lost", "cancelled")
 MAX_BATCH = 50
+GEOFFREY = "geoffrey"           # the one bot account that can pass on Julio's approval
+JULIO_MAILBOX = "julio@pardodigital.com"    # the only mailbox anything is sent from for now
+ET = ZoneInfo("America/New_York")
+WHO_CAN = ("only Julio (his own dashboard login), or Geoffrey with what Julio told him (julio_instruction), "
+           "can approve an email to send")
 
 
 class SendError(Exception):
@@ -61,9 +70,44 @@ def is_julio(who) -> bool:
     return getattr(who, "kind", None) == "human"
 
 
+def is_geoffrey(who) -> bool:
+    return getattr(who, "kind", None) == "bot" and (who.name or "").strip().lower() == GEOFFREY
+
+
 def is_approver(who) -> bool:
-    return is_julio(who) or (getattr(who, "kind", None) == "bot"
-                             and (who.name or "").lower() in settings.send_approver_bots)
+    """Julio, or Geoffrey for him. Geoffrey also needs Julio's instruction to approve
+    (julio_said); to Undo or add to the stop list, which only hold mail back, he doesn't."""
+    return is_julio(who) or is_geoffrey(who)
+
+
+def julio_said(who, instruction: Optional[dict], now: datetime) -> Optional[dict]:
+    """{"quote", "at"} behind Geoffrey's approval, checked. None when Julio approves himself."""
+    if is_julio(who):
+        return None
+    how = ('send julio_instruction: {"quote": "<Julio\'s own words>", "at": "<when he said it, ISO date-time with '
+           'offset>"}. Without it, Julio approves this one himself')
+    if not isinstance(instruction, dict):
+        raise SendError(422, f"Geoffrey approves only on Julio's word; {how}")
+    quote = " ".join(str(instruction.get("quote") or "").split())
+    if not quote:
+        raise SendError(422, f"julio_instruction.quote is empty; {how}")
+    try:
+        at = datetime.fromisoformat(str(instruction.get("at") or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise SendError(422, f"julio_instruction.at must be an ISO date-time; {how}") from None
+    if at.tzinfo is None:
+        raise SendError(422, "julio_instruction.at needs its offset, e.g. 2027-01-04T09:00:00-05:00")
+    if at > now:
+        raise SendError(422, "julio_instruction.at is in the future; use the time Julio said it")
+    return {"quote": quote[:2000], "at": at.astimezone(timezone.utc)}
+
+
+def approver_name(name: str, on_behalf_of: Optional[str] = None, lane: bool = False) -> str:
+    """How an approval reads in the logs and on screen."""
+    shown = settings.display_name(name) or ""
+    if lane:
+        return f"{shown}, small reply without approval"
+    return f"{shown} for {on_behalf_of.capitalize()}" if on_behalf_of else (shown[:1].upper() + shown[1:])
 
 
 def switch_state(conn) -> dict:
@@ -113,8 +157,8 @@ def next_send_time(t: datetime) -> datetime:
 
 
 def _day_bounds(t: datetime) -> tuple[datetime, datetime]:
-    tz = ZoneInfo(settings.tz)
-    local = as_utc(t).astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    """The Eastern calendar day `t` falls in, as UTC."""
+    local = as_utc(t).astimezone(ET).replace(hour=0, minute=0, second=0, microsecond=0)
     return local.astimezone(timezone.utc), (local + timedelta(days=1)).astimezone(timezone.utc)
 
 
@@ -190,6 +234,8 @@ def scope_problem(row) -> Optional[str]:
         check_mailbox(box)
     except MailboxError as e:
         return str(e)
+    if box != JULIO_MAILBOX:
+        return f"only {JULIO_MAILBOX} can send for now; the scanner is set up for {box}"
     if mailbox_for(row) != box:
         return f"only drafts from {box} can be sent for now; this one is for {row.for_person}"
     return None
@@ -201,23 +247,46 @@ def limits_problem(conn, row, when: datetime, dry_run: bool, skip_send_id: Optio
                                      draft_sends.c.send_after >= lo, draft_sends.c.send_after < hi)
     if skip_send_id is not None:
         base = base.where(draft_sends.c.id != skip_send_id)
-    same_day = conn.execute(base).all()
-    if len(same_day) >= settings.send_daily_cap:
+    if len(conn.execute(base).all()) >= settings.send_daily_cap:
         return f"today's send limit ({settings.send_daily_cap}) is reached; it can go tomorrow"
-    team = "@" + (settings.team_email_domain or "pardodigital.com").lower()
-    mine = {a for a in recipients(row) if not a.endswith(team)}     # one a day is about people outside Pardo
-    for s in same_day:
-        if s.notice_id == row.notice_id and s.draft_id != row.id:
-            got = {a.lower() for a in (s.recipients or {}).get("to", []) + (s.recipients or {}).get("cc", [])}
-            both = mine & got
-            if both:
-                return f"{sorted(both)[0]} already gets an email on this contract that day; one a day each"
     return None
 
 
+def contact_today_problem(conn, row, when: datetime, dry_run: bool, skip_send_id: Optional[int] = None) -> Optional[str]:
+    """One email per contact per Eastern day, across every contract. Only for a send
+    Julio didn't approve; whatever already went (or is due) to them that day counts,
+    approved or not, sent by the scanner or logged by a bot. People at Pardo don't count.
+
+    At send time (skip_send_id set) a small reply queued after this one is ignored, so of
+    two for the same person the first goes out instead of both stopping."""
+    mine = {a for a in recipients(row) if not send_rules.is_team(a)}
+    if not mine:
+        return None
+    lo, hi = _day_bounds(when)
+    q = select(draft_sends).where(
+        draft_sends.c.state.in_(ACTIVE), draft_sends.c.send_after < hi,
+        or_(draft_sends.c.finished_at.is_(None), and_(draft_sends.c.finished_at >= lo, draft_sends.c.finished_at < hi)))
+    if not dry_run:
+        q = q.where(draft_sends.c.dry_run.is_(False))
+    for s in conn.execute(q):
+        if skip_send_id is not None and (s.id == skip_send_id or
+                                         (s.lane and s.state == "queued" and s.id > skip_send_id)):
+            continue
+        both = mine & {a.strip().lower() for k in ("to", "cc") for a in (s.recipients or {}).get(k, [])}
+        if both:
+            return f"{sorted(both)[0]} already gets an email that day; one a day each, across all contracts"
+    hit = conn.execute(select(outreach_contacts.c.email).join(
+        outreach_messages, outreach_messages.c.contact_id == outreach_contacts.c.id).where(
+        outreach_messages.c.direction == "outbound", outreach_messages.c.sent_at >= lo,
+        outreach_messages.c.sent_at < hi, func.lower(outreach_contacts.c.email).in_(mine)).limit(1)).first()
+    return f"{hit.email} already got an email that day; one a day each, across all contracts" if hit else None
+
+
 def problems(conn, row, now: datetime, dry_run: bool, when: Optional[datetime] = None,
-             approved_version: Optional[int] = None, skip_send_id: Optional[int] = None) -> Optional[str]:
-    """Why this draft can't be sent now, or None. Run at approval and again at send."""
+             approved_version: Optional[int] = None, skip_send_id: Optional[int] = None,
+             lane: bool = False) -> Optional[str]:
+    """Why this draft can't be sent now, or None. Run at approval and again at send.
+    `lane` = nobody approved it, so the one-a-day rule applies too."""
     d = {**dict(row._mapping)}
     why = send_rules.ready_problem(conn, row.notice_id, d, _not_ready_because(d), full=True) \
         or scope_problem(row) or notice_problem(conn, row, now, approved_version)
@@ -230,7 +299,8 @@ def problems(conn, row, now: datetime, dry_run: bool, when: Optional[datetime] =
     hit = stopped(conn, recipients(row))
     if hit:
         return f"{hit} is on the stop list"
-    return reply_since_ready(conn, row) or limits_problem(conn, row, when or now, dry_run, skip_send_id)
+    return (reply_since_ready(conn, row) or limits_problem(conn, row, when or now, dry_run, skip_send_id)
+            or (contact_today_problem(conn, row, when or now, dry_run, skip_send_id) if lane else None))
 
 
 # --------------------------------------------------------------- events ---
@@ -266,11 +336,16 @@ def _row(conn, draft_id: int, lock: bool = True):
     return row
 
 
-def approve(draft_id: int, shown_hash: str, who, now: Optional[datetime] = None) -> dict:
-    """Approve one ready draft to send, locked to the hash the approver was shown."""
+def approve(draft_id: int, shown_hash: str, who, now: Optional[datetime] = None,
+            instruction: Optional[dict] = None, send_now: bool = False) -> dict:
+    """Approve one ready draft to send, locked to the hash the approver was shown.
+    `instruction` is what Julio told Geoffrey (required when Geoffrey approves).
+    `send_now` sends it at once: no Undo hold, any hour."""
     now = now or utcnow()
     if not is_approver(who):
-        raise SendError(403, "only Julio (his own dashboard login) or Geoffrey can approve an email to send")
+        raise SendError(403, WHO_CAN)
+    said = julio_said(who, instruction, now)
+    behalf = "julio" if said else None
     m = mode()
     with engine.begin() as conn:
         if m == "off":
@@ -281,10 +356,6 @@ def approve(draft_id: int, shown_hash: str, who, now: Optional[datetime] = None)
         row = _row(conn, draft_id)
         if row.state != "ready":
             raise SendError(409, f"this draft is {row.state.replace('_', ' ')}, not ready")
-        if not is_julio(who) and settings.send_second_eyes and \
-                who.name.lower() in {(row.created_by or "").lower(), (row.content_by or "").lower()}:
-            raise SendError(403, f"{settings.display_name(who.name)} wrote or last changed this draft, "
-                                 "so Julio approves it (second look)")
         h = hash_of(conn, row)
         if not shown_hash or not secrets.compare_digest(shown_hash, h):
             raise SendError(409, "this draft changed since it was shown to you; reload and look again")
@@ -292,7 +363,7 @@ def approve(draft_id: int, shown_hash: str, who, now: Optional[datetime] = None)
                 draft_sends.c.draft_id == row.id, draft_sends.c.content_hash == h,
                 draft_sends.c.state.in_(("queued", "dry_run")))).first():
             raise SendError(409, "this draft is already approved (dry run)")
-        when = next_send_time(now + timedelta(minutes=settings.send_hold_minutes))
+        when = now if send_now else next_send_time(now + timedelta(minutes=settings.send_hold_minutes))
         why = problems(conn, row, now, dry, when=when)
         if why:
             raise SendError(422, f"can't approve it: {why}")
@@ -305,28 +376,36 @@ def approve(draft_id: int, shown_hash: str, who, now: Optional[datetime] = None)
             recipients={"to": list(row.to_addrs or []), "cc": list(row.cc_addrs or [])},
             subject=row.subject, notice_version=version, rule_version=send_rules.rule_version(),
             approved_by=who.name[:64], approved_kind=kind, approved_at=now, send_after=when,
+            on_behalf_of=behalf, instruction_quote=said["quote"] if said else None,
+            instruction_at=said["at"] if said else None, send_now=bool(send_now), lane=False,
             attempts=0)).inserted_primary_key[0]
         if not dry:
             conn.execute(update(contract_drafts).where(contract_drafts.c.id == row.id).values(
                 state="approved", updated_by=who.name, updated_at=now))
+        name = approver_name(who.name, behalf)
         event(conn, row, "approved_dry_run" if dry else "approved", who.name, kind, now, send_id=sid,
               content_hash=h, notice_version=version,
-              detail={"wrote": row.created_by, "last_changed": row.content_by, "ready_by": row.ready_by,
+              detail={"approved_by": name, "on_behalf_of": behalf, "send_now": bool(send_now),
+                      "julio_instruction": {"quote": said["quote"], "at": _iso(said["at"])} if said else None,
+                      "flags": [f["code"] for f in send_rules.flags(conn, row.notice_id, dict(row._mapping))],
+                      "wrote": row.created_by, "last_changed": row.content_by, "ready_by": row.ready_by,
                       "ready_at": _iso(row.ready_at), "send_after": _iso(when)})
         return {"id": row.id, "ok": True, "send_id": sid, "send_after": _iso(when), "dry_run": dry,
-                "undo_until": _iso(when)}
+                "send_now": bool(send_now), "undo_until": None if send_now else _iso(when), "approved_by": name}
 
 
 def approve_many(items: list[dict], who, now: Optional[datetime] = None) -> dict:
-    """Batch approve. Each one stands alone: a refusal doesn't stop the rest."""
+    """Batch approve. Each one stands alone: a refusal doesn't stop the rest. From
+    Geoffrey, each item carries its own julio_instruction. Always waits for Undo."""
     if not is_approver(who):
-        raise SendError(403, "only Julio (his own dashboard login) or Geoffrey can approve an email to send")
+        raise SendError(403, WHO_CAN)
     if len(items) > MAX_BATCH:
         raise SendError(422, f"at most {MAX_BATCH} at a time")
     out = []
     for it in items:
         try:
-            out.append(approve(int(it["id"]), str(it.get("hash") or ""), who, now))
+            out.append(approve(int(it["id"]), str(it.get("hash") or ""), who, now,
+                               instruction=it.get("julio_instruction")))
         except SendError as e:
             out.append({"id": it.get("id"), "ok": False, "status": e.status, "reason": e.message})
     return {"approved": sum(1 for o in out if o.get("ok")), "refused": sum(1 for o in out if not o.get("ok")),
@@ -352,7 +431,7 @@ def undo(draft_id: int, who, now: Optional[datetime] = None) -> dict:
                                  result="undone before it went out")).rowcount
         if n != 1:
             raise SendError(409, "it's already going out; it's too late to undo")
-        if row.state == "approved":
+        if row.state in QUEUED_STATES:
             conn.execute(update(contract_drafts).where(contract_drafts.c.id == draft_id).values(
                 state="ready", updated_by=who.name, updated_at=now))
         event(conn, row, "undone", who.name, "human" if is_julio(who) else "bot", now, send_id=live.id,
@@ -423,9 +502,10 @@ def send_rules_addr(a: str) -> bool:
 
 def _send_out(s) -> dict:
     d = dict(s._mapping)
-    for k in ("approved_at", "send_after", "started_at", "finished_at"):
+    for k in ("approved_at", "send_after", "started_at", "finished_at", "instruction_at"):
         d[k] = _iso(d[k])
     d.pop("send_key", None)
+    d["approved_by_name"] = approver_name(s.approved_by, s.on_behalf_of, bool(s.lane))
     return d
 
 
@@ -449,11 +529,15 @@ def queue(now: Optional[datetime] = None) -> dict:
             except send_rules.RuleError:
                 files = []
             ready_at = as_utc(r.ready_at or r.updated_at)
-            items.append({**_draft_out(r), "lead_title": r.title, "solicitation_number": r.solicitation_number,
+            # Shown to Julio so he knows what to look at; they never block his approval.
+            flagged = send_rules.flags(conn, r.notice_id, dict(r._mapping))
+            items.append({**_draft_out(r), "flags": flagged, "urgent": any(f["urgent"] for f in flagged),
+                          "lead_title": r.title, "solicitation_number": r.solicitation_number,
                           "hash": hash_of(conn, r), "files": files,
                           "expires_at": _iso(ready_at + timedelta(hours=settings.send_expire_hours)) if ready_at else None,
                           "cannot_send": problems(conn, r, now, dry,
                                                   when=next_send_time(now + timedelta(minutes=settings.send_hold_minutes)))})
+        items.sort(key=lambda i: not i["urgent"])       # stable: oldest first within each
         waiting = [_send_out(s) for s in conn.execute(select(draft_sends).where(
             draft_sends.c.state.in_(("queued", "sending"))).order_by(draft_sends.c.send_after))]
         lo, hi = _day_bounds(now)
@@ -464,13 +548,13 @@ def queue(now: Optional[datetime] = None) -> dict:
     from .send_worker import stuck
     return {"stuck": stuck(now), "mode": m, "switch": sw, "sending_live": m == "live" and sw["on"], "hold_minutes": settings.send_hold_minutes,
             "send_hours": settings.send_hours, "daily_cap": settings.send_daily_cap, "today": today,
-            "approvers": ["julio"] + list(settings.send_approver_bots), "second_eyes": settings.send_second_eyes,
+            "approvers": ["julio"], "approves_on_julios_word": [GEOFFREY],
             "ready": items, "waiting": waiting}
 
 
 def sends_on(day: Optional[str] = None, now: Optional[datetime] = None) -> dict:
     """The daily digest's data: every send (and dry-run send) whose time falls on that day, Eastern."""
-    tz = ZoneInfo(settings.tz)
+    tz = ET
     now = now or utcnow()
     if day:
         try:
@@ -495,22 +579,33 @@ def sends_on(day: Optional[str] = None, now: Optional[datetime] = None) -> dict:
 
 def events_for(draft_id: int) -> list[dict]:
     with engine.connect() as conn:
-        return [{**dict(r._mapping), "at": _iso(r.at)} for r in conn.execute(
+        return [{**dict(r._mapping), "at": _iso(r.at),
+                 "actor_name": (r.detail or {}).get("approved_by") or settings.display_name(r.actor)}
+                for r in conn.execute(
             select(draft_send_events).where(draft_send_events.c.draft_id == draft_id)
             .order_by(draft_send_events.c.id))]
 
 
 # ------------------------------------------------------------------ HTTP ---
 
+class JulioInstruction(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    quote: str = Field(max_length=2000, description="what Julio said, in his own words")
+    at: str = Field(max_length=64, description="when he said it, ISO date-time with offset")
+
+
 class ApproveIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     hash: str = Field(max_length=64, description="the hash GET /drafts/send-queue showed for this draft")
+    julio_instruction: Optional[JulioInstruction] = Field(default=None, description="required when Geoffrey approves")
+    send_now: bool = Field(default=False, description="send at once: no Undo hold, any hour")
 
 
 class ApproveItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
     id: int
     hash: str = Field(max_length=64)
+    julio_instruction: Optional[JulioInstruction] = Field(default=None, description="required when Geoffrey approves")
 
 
 class ApproveManyIn(BaseModel):
@@ -546,12 +641,15 @@ def make_router(auth: Callable, auth_readonly: Callable) -> APIRouter:
 
     @r.post("/drafts/send-queue/approve")
     def post_approve_many(body: ApproveManyIn, who=Depends(auth)) -> dict:
-        """Julio or Geoffrey approve several at once; untick any you don't want before sending this."""
+        """Julio approves several at once, or Geoffrey with Julio's instruction on each item.
+        Untick any you don't want before sending this. A batch always waits for Undo."""
         return call(approve_many, [i.model_dump() for i in body.items], who)
 
     @r.post("/drafts/{draft_id}/approve-send")
     def post_approve(draft_id: int, body: ApproveIn, who=Depends(auth)) -> dict:
-        return call(approve, draft_id, body.hash, who)
+        """Julio approves one draft, or Geoffrey with what Julio told him (julio_instruction)."""
+        said = body.julio_instruction.model_dump() if body.julio_instruction else None
+        return call(approve, draft_id, body.hash, who, None, said, body.send_now)
 
     @r.post("/drafts/{draft_id}/undo-send")
     def post_undo(draft_id: int, who=Depends(auth)) -> dict:

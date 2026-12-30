@@ -68,7 +68,7 @@ def fresh_db(monkeypatch, tmp_path):
     foot.write_text(FOOTER, encoding="utf-8")
     for k, v in (("drafts_mailbox", BOX), ("draft_mailboxes", ""), ("drafts_default_person", "julio"),
                  ("gmail_client_id", "cid"), ("gmail_client_secret", "cs"), ("gmail_refresh_token", "rt"),
-                 ("send_mode", "live"), ("send_approver_bots", ("geoffrey",)), ("send_second_eyes", True),
+                 ("send_mode", "live"), ("send_classifier", ""),
                  ("send_hold_minutes", 10), ("send_hours", "8-17"), ("send_daily_cap", 25),
                  ("send_expire_hours", 1000.0), ("ready_check", "full"), ("send_footer_file", str(foot))):
         monkeypatch.setattr(settings, k, v)
@@ -315,3 +315,90 @@ def test_send_queue_screen_is_precached_and_shown_on_approvals():
     files = (static / "sw.js").read_text().split("const FILES = [")[1].split("];")[0]
     assert '"./js/views/sendqueue.js"' in files
     assert 'from "./sendqueue.js"' in (static / "js" / "views" / "approvals.js").read_text()
+
+
+# ------------------------------------- send now, files, Cc, threading (Dec 30) ---
+
+def at_night():
+    """A time outside business hours: the next Sunday, 3 AM Eastern."""
+    now = utcnow().astimezone(send_approve.ET)
+    return (now + timedelta(days=(6 - now.weekday()) % 7 + 7)).replace(hour=3, minute=0, second=0, microsecond=0)
+
+
+def test_send_now_goes_out_at_any_hour_and_a_held_one_waits(client, julio):
+    from types import SimpleNamespace
+    add_notice()
+    night = at_night()
+    who = SimpleNamespace(kind="human", name="julio")
+    ids = [client.post("/opportunities/N1/drafts", headers=BOT, json={
+        **GOOD, "subject": f"Question {i} on SOL-N1", "ready": True}).json()["id"] for i in (1, 2)]
+    with engine.connect() as c:
+        hashes = {r.id: send_approve.hash_of(c, r) for r in c.execute(select(contract_drafts))}
+    now_out = send_approve.approve(ids[0], hashes[ids[0]], who, now=night, send_now=True)
+    held = send_approve.approve_many([{"id": ids[1], "hash": hashes[ids[1]]}], who, now=night)["items"][0]
+    assert now_out["send_after"] == night.astimezone(send_approve.timezone.utc).isoformat() and held["undo_until"]
+    g = FakeGoogle()
+    assert [o["state"] for o in send_worker.tick(now=night, gmail=g.client())] == ["sent"]
+    assert parsed(g.sent[0])["Subject"] == "Question 1 on SOL-N1"
+    # Even when its hold was cut short by hand, a held one waits for business hours.
+    with engine.begin() as c:
+        c.execute(update(draft_sends).where(draft_sends.c.id == held["send_id"]).values(send_after=night))
+    out = send_worker.tick(now=night, gmail=g.client())
+    assert out[0]["why"] == "outside business hours" and len(g.sent) == 1
+
+
+def test_geoffrey_for_julio_sends_now_with_a_file_cc_and_thread(client, julio, tmp_path):
+    import hashlib
+    from scanner.db import action_files, action_items
+    add_notice()
+    data = b"%PDF-1.4 capability statement"
+    path = tmp_path / "statement.pdf"
+    path.write_bytes(data)
+    now = utcnow()
+    with engine.begin() as c:
+        aid = c.execute(insert(action_items).values(
+            notice_id="N1", action_type="other", title="Files", status="pending", created_by="grok-test",
+            created_at=now, updated_at=now)).inserted_primary_key[0]
+        fid = c.execute(insert(action_files).values(
+            action_id=aid, filename="statement.pdf", content_type="application/pdf; charset=binary", size_bytes=len(data),
+            sha256=hashlib.sha256(data).hexdigest(), local_path=str(path), uploaded_by="grok-test",
+            created_at=now)).inserted_primary_key[0]
+    old = [int((now - timedelta(days=n)).timestamp() * 1000) for n in (3, 2, 1)]
+
+    def m(at, frm, mid, refs=""):
+        return {"internalDate": str(at), "payload": {"headers": [
+            {"name": "From", "value": frm}, {"name": "Subject", "value": "SOL-N1 question"},
+            {"name": "Message-ID", "value": mid}, {"name": "References", "value": refs}]}}
+    thread = {"messages": [m(old[0], "co@va.gov", "<a@va.gov>"), m(old[1], "co@va.gov", "<b@va.gov>", "<a@va.gov>"),
+                           m(old[2], BOX, "<c@pardodigital.com>", "<a@va.gov> <b@va.gov>")]}
+    d = client.post("/opportunities/N1/drafts", headers=BOT, json={
+        **GOOD, "subject": "Re: SOL-N1 question", "attachment_ids": [fid], "gmail_thread_id": "18c0ffee",
+        "reply_to_message_id": "<b@va.gov>", "ready": True})
+    assert d.status_code == 200, d.text
+    geo = {"Authorization": f"Bearer {credentials.create('geoffrey')}"}
+    item = client.get("/drafts/send-queue", headers=julio).json()["ready"][0]
+    assert "attachment" in [f["code"] for f in item["flags"]] and item["files"][0]["filename"] == "statement.pdf"
+    r = client.post(f"/drafts/{item['id']}/approve-send", headers=geo, json={
+        "hash": item["hash"], "send_now": True,
+        "julio_instruction": {"quote": "Send her the statement now", "at": (now - timedelta(minutes=2)).isoformat()}})
+    assert r.status_code == 200, r.text
+    g = FakeGoogle(thread=thread)
+    assert send_worker.tick(now=utcnow(), gmail=g.client())[0]["state"] == "sent"
+    req = g.sent[0]
+    msg = parsed(req)
+    assert b'"threadId": "18c0ffee"' in req.content
+    assert msg["Cc"] == "paola@pardodigital.com"
+    # It answers the email the draft names, not simply the last one in the thread.
+    assert msg["In-Reply-To"] == "<b@va.gov>" and msg["References"].split() == ["<a@va.gov>", "<b@va.gov>"]
+    att = [p for p in msg.walk() if p.get_filename()]
+    assert [(p.get_filename(), p.get_content_type(), p.get_payload(decode=True)) for p in att] == \
+        [("statement.pdf", "application/pdf", data)]
+    ev = client.get(f"/drafts/{item['id']}/send-events", headers=julio).json()["items"]
+    assert [(e["event"], e["actor_name"]) for e in ev] == [("approved", "Geoffrey for Julio"), ("sent", "Geoffrey for Julio")]
+
+
+def test_a_crash_mid_send_never_leaves_the_draft_looking_ready_to_go(client, julio, monkeypatch):
+    did, after = approved(client, julio)
+    monkeypatch.setattr(send_worker, "build_message", lambda *a, **k: 1 / 0)
+    assert send_worker.tick(now=after, gmail=FakeGoogle().client())[0]["state"] == "failed"
+    assert draft(did).state == "send_failed" and "Sent folder" in draft(did).needs_work

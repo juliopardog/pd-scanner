@@ -168,19 +168,22 @@ class Settings:
     # send, and drafts still go to the 4 AM drop. live: an approved draft is sent from
     # SCANNER_DRAFTS_MAILBOX, but only while Julio's switch (Settings) is on too.
     send_mode: str = (os.getenv("SCANNER_SEND_MODE", "off").strip().lower() or "off")
-    # Who may approve a send besides Julio's own dashboard login (Julio, Dec 30:
-    # "only me and Geoffrey"). Bot account names. Owner tokens and team profiles never approve.
-    send_approver_bots: tuple = tuple(n.strip().lower() for n in os.getenv(
-        "SCANNER_SEND_APPROVER_BOTS", "geoffrey").split(",") if n.strip())
-    # 1 = Geoffrey can't approve a draft he wrote or last changed, so every send gets
-    # a second look. 0 turns that off.
-    send_second_eyes: bool = os.getenv("SCANNER_SEND_SECOND_EYES", "1").strip() != "0"
+    # Who approves is not a setting: Julio's own dashboard login, or the bot account
+    # "geoffrey" with what Julio told it (julio_instruction). See scanner/send_approve.py.
     send_hold_minutes: int = int(os.getenv("SCANNER_SEND_HOLD_MINUTES", "10") or 10)   # the Undo window
     send_hours: str = os.getenv("SCANNER_SEND_HOURS", "8-17").strip() or "8-17"      # Eastern, business days
     send_daily_cap: int = int(os.getenv("SCANNER_SEND_DAILY_CAP", "25") or 25)
     send_expire_hours: float = float(os.getenv("SCANNER_SEND_EXPIRE_HOURS", "72") or 72)   # after it was marked ready
     # Julio's branded footer, added to every sent email (HTML). No file = nothing is sent live.
     send_footer_file: str = (os.getenv("SCANNER_SEND_FOOTER_FILE", "").strip() or str(ROOT / "config" / "email_footer.html"))
+    # When the daily digest of small replies goes to julio@pardodigital.com (Eastern, HH:MM).
+    # Who gets it is not a setting (scanner/send_digest.py).
+    send_digest_time: str = os.getenv("SCANNER_SEND_DIGEST_TIME", "").strip() or "18:00"
+    # Optional second opinion on a small reply ("sensitive / unsure"), as "module:function".
+    # It can only add a reason to ask Julio, never clear one. Blank = off (the default).
+    # An error, a strange answer or a timeout sends the draft to Julio.
+    send_classifier: str = os.getenv("SCANNER_SEND_CLASSIFIER", "").strip()
+    send_classifier_timeout: float = float(os.getenv("SCANNER_SEND_CLASSIFIER_TIMEOUT", "10") or 10)
     # The style rules a draft must pass to be marked ready (banned phrases, length).
     email_style_file: str = (os.getenv("SCANNER_EMAIL_STYLE_FILE", "").strip() or str(ROOT / "config" / "email_style.yaml"))
     # full: the style and contract checks apply when a draft is marked ready, for the 4 AM
@@ -192,7 +195,7 @@ class Settings:
     bot_cross_reads: str = (os.getenv("SCANNER_BOT_CROSS_READS", "log").strip().lower() or "log")
     bot_cross_read_paths: tuple = tuple(p.strip() for p in (os.getenv("SCANNER_BOT_CROSS_READ_PATHS") or
         "/command-center,/needs-julio,/actions,/work-records,/drafts/ready,/proposals,/submitted-bids,"
-        "/api/distributor-quotes,/api/distributors,/whoami,/system,/drafts/send-queue,/drafts/sends").split(",") if p.strip())
+        "/api/distributor-quotes,/api/distributors,/whoami,/system,/drafts/send-queue,/drafts/sends,/send/small-replies").split(",") if p.strip())
     # Alert emails per kind (scanner/alerting.py): "instant", "digest" (held for
     # the daily digest email) or "off"; deadlines also "split" (their default,
     # see below). Others default to instant. Webhooks are not affected.
