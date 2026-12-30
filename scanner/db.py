@@ -1,4 +1,1038 @@
-[... earlier output omitted: 1035 lines, 55265 characters dropped from the start ...]
+"""Database schema (SQLAlchemy Core). SQLite locally, Postgres in production —
+only SCANNER_DATABASE_URL changes."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import time
+
+from sqlalchemy import (
+    JSON, BigInteger, Boolean, Column, DateTime, Float, ForeignKey, Integer, MetaData, Numeric, String,
+    Table, Text, UniqueConstraint, create_engine, event, select,
+)
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import OperationalError
+
+from .config import settings
+
+metadata = MetaData()
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# One row per solicitation we are tracking (latest content). The primary key is
+# the first SAM notice id we stored, so feedback and alerts stay attached when
+# SAM publishes an amendment under a new notice id. That later id is
+# `sam_notice_id` (and a row in notice_aliases). `version` increments on any
+# content change. `alert_version` increments only for a material change
+# (due date, set-aside, award value, place of performance, ...); a
+# description-only edit does not.
+opportunities = Table(
+    "opportunities", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("sam_notice_id", String(64), index=True),
+    Column("solicitation_number", String(128), index=True),
+    Column("title", Text),
+    Column("department", String(255)),
+    Column("subtier", String(255)),
+    Column("office", String(255)),
+    Column("posted_at", DateTime(timezone=True), index=True),
+    Column("type", String(64)),
+    Column("base_type", String(64)),
+    Column("set_aside_code", String(16), index=True),
+    Column("set_aside", String(128)),
+    Column("response_deadline", DateTime(timezone=True), index=True),
+    Column("naics", String(8), index=True),
+    Column("psc", String(8)),
+    Column("pop_city", String(128)),
+    Column("pop_state", String(8), index=True),
+    Column("pop_zip", String(16)),
+    Column("pop_country", String(32)),       # PopCountry (USA, JPN ...); blank = not stated
+    Column("office_state", String(8)),
+    Column("active", String(8)),
+    Column("contact_name", String(255)),
+    Column("contact_email", String(255)),
+    Column("contact_phone", String(64)),
+    Column("link", Text),
+    Column("description", Text),
+    Column("source", String(16)),           # bulk_csv | api | sam | fedconnect | gpr | dibbs | portal | manual | pardo
+    Column("content_hash", String(64)),
+    Column("award_amount", String(32)),    # SAM Award$; empty until an award is posted
+    # SAM AwardDate. Awarded notices keep their original Type in the CSV, so a
+    # date here means "awarded" whatever the type says (scan health, Gap 6).
+    Column("award_date", DateTime(timezone=True)),
+    # Who SAM's award notice names (bid tracking part 2, Award watch). From the
+    # bulk CSV's Awardee / AwardNumber (or the API's award block). Not hashed.
+    Column("awardee", String(255)),
+    Column("awardee_uei", String(32)),
+    Column("award_number", String(64)),
+    # Manual ingest (POST /opportunities/ingest). All nullable: rows from the
+    # daily SAM file stay null. manual_ingest is true only when a bot or Julio
+    # pushed the lead. ingest_origin is sam | fedconnect | gpr | dibbs | other.
+    # Line-card badges live in notice_linecard_tags, not on this row.
+    Column("manual_ingest", Boolean, nullable=True),
+    Column("ingested_by", String(64), nullable=True),
+    Column("ingested_at", DateTime(timezone=True), nullable=True),
+    Column("ingest_origin", String(32), nullable=True),
+    Column("ingest_portal", String(64), nullable=True),
+    # Keyless amendment watcher (Gap 2): OK | CHANGED | CANCELLED | UNKNOWN (SAM
+    # history could not be read: never report "no change"). Null = not watched yet.
+    Column("amendment_status", String(16), index=True),
+    # SAM.gov cancellation sync (watcher.py). Added later; ensure_schema adds them.
+    # The lead is never deleted or hidden: these only flag it. `sam_cancel_reason`
+    # is our own plain-English note on which SAM signal said so, never agency text.
+    Column("sam_cancelled_at", DateTime(timezone=True), nullable=True),
+    Column("sam_archived_at", DateTime(timezone=True), nullable=True),   # archived alone is not cancelled
+    Column("sam_cancel_reason", String(255), nullable=True),
+    # Last time SAM posted an amendment or a new version (ingest version bump or a
+    # material watcher change). Fit notes written before it are stale.
+    Column("amended_at", DateTime(timezone=True), nullable=True),
+    Column("version", Integer, default=1),
+    Column("alert_version", Integer, default=1),
+    Column("estimated_value", Float, nullable=True),
+    Column("raw_json", Text, nullable=True),  # labeled SLED listing snapshot
+    # Attachment PDF trap pre-parser (scanner/attachments.py, additive only)
+    Column("pdf_traps_json", Text),
+    Column("pdf_brands_json", Text),
+    Column("pdf_td_synnex_tier", String(16)),
+    Column("pdf_attachments_parsed", Integer),
+    Column("pdf_parsed_at", DateTime(timezone=True)),
+    # Last time a fetch-attachments batch looked at this lead (even if it had no
+    # files): batches take never-checked leads first, then the longest unchecked.
+    Column("pdf_checked_at", DateTime(timezone=True)),
+    Column("first_seen_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Email identities and commodity codes, including alerts matched to older leads.
+portal_email_receipts = Table(
+    "portal_email_receipts", metadata,
+    Column("fingerprint", String(64), primary_key=True),
+    Column("notice_id", String(64), index=True),
+    Column("details", JSON),
+)
+
+# Other SAM notice ids that are the same solicitation (amendments, reposts).
+notice_aliases = Table(
+    "notice_aliases", metadata,
+    Column("sam_notice_id", String(64), primary_key=True),
+    Column("notice_id", String(64), nullable=False, index=True),
+)
+
+# Score of one notice for one profile. Recomputed whenever the notice or the
+# profile changes, so tuning the YAML re-sorts history too.
+scores = Table(
+    "scores", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("score", Float, index=True),
+    Column("bucket", String(16), index=True),       # interested | maybe | not_useful
+    Column("track", String(32)),
+    Column("resolved_state", String(8)),
+    Column("location_basis", String(32)),           # pop | text | office | remote | unknown
+    Column("reasons", JSON),                        # ["+20 set-aside SDVOSBC", ...]
+    Column("rejected_by", String(64)),              # hard filter name, or null
+    Column("notice_version", Integer),
+    Column("profile_hash", String(64)),
+    Column("scored_at", DateTime(timezone=True), default=utcnow),
+    # Intake widening (Gap 1). lane: A | A* | A+ | B | C | D (profile intake.lanes).
+    # pursuit: bid | capture (market research = "not a bid yet": Sources Sought,
+    # Presolicitation, Special Notice, or RFI / white-paper / CSO wording).
+    # flags: review flags, e.g. ["NO_SET_ASIDE", "CERTIFICATION", "LARGE_VEHICLE"].
+    # location_confidence: HIGH | MEDIUM | LOW; location_note: how the state was found.
+    Column("lane", String(8), index=True),
+    Column("pursuit", String(16), index=True),
+    Column("flags", JSON),
+    Column("location_confidence", String(8)),
+    Column("location_note", String(128)),
+    UniqueConstraint("notice_id", "profile_id", name="uq_score"),
+)
+
+# Julio's own rejection, separate from the scorer's automatic not_useful bucket.
+# Append-only. A rescore updates `scores` and does not touch these rows.
+# reason: not_interested | no_bid | lost | not_useful (his choice, not the scorer's).
+rejections = Table(
+    "rejections", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("reason", String(32), index=True),
+    Column("note", Text),
+    Column("author", String(64)),
+    Column("notice_type", String(64)),
+    Column("score", Float),
+    Column("pursuit", String(16)),
+    Column("profile_hash", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Last successful send of a repeating webhook (newtab.backlog). The only write
+# that event makes. Cleared when the condition goes false.
+webhook_cursors = Table(
+    "webhook_cursors", metadata,
+    Column("profile_id", String(64), primary_key=True),
+    Column("event", String(64), primary_key=True),
+    Column("last_sent_at", DateTime(timezone=True), nullable=False),
+)
+
+# Human or bot judgement. This is the training signal for tuning the profile.
+feedback = Table(
+    "feedback", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("label", String(32)),        # interested|not_interested|research|bid|no_bid|won|lost|not_useful|cancelled
+    Column("note", Text),
+    Column("author", String(64)),       # token name, e.g. "bidsculper" or "julio"
+    # A bot that set this on Julio's say-so: author is the bot, this is "julio",
+    # and note starts with what he said. Counts as Julio's answer.
+    Column("on_behalf_of", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    # Julio pressed Undo on a bot's status (Brief recap). The row stays as history
+    # but no longer counts anywhere. Added later; ensure_schema adds them.
+    Column("undone_at", DateTime(timezone=True), nullable=True),
+    Column("undone_by", String(64), nullable=True),
+    # The notice version the status was set on (recheck.py). Added later; ensure_schema adds it.
+    Column("notice_version", Integer, nullable=True),
+)
+
+# Free-form analysis a bot attaches to a notice (summary, risks, fit, next steps).
+annotations = Table(
+    "annotations", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("author", String(64)),
+    Column("kind", String(32)),         # summary | fit_assessment | risk | action_items | other
+    Column("fit_score", Float, nullable=True),
+    Column("body", Text),
+    Column("data", JSON, nullable=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    # The notice version the note was written on (stale after an amendment).
+    # Added later; ensure_schema adds it. Older notes have NULL and use created_at.
+    Column("notice_version", Integer, nullable=True),
+)
+
+# Profile changes suggested by bots; a human reviews and edits the YAML.
+proposals = Table(
+    "proposals", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("profile_id", String(64), index=True),
+    Column("author", String(64)),
+    Column("summary", Text),
+    Column("change", JSON),             # e.g. {"tracks.cloud_it.negative_keywords.dental": 30}
+    Column("evidence", JSON, nullable=True),   # notice ids that motivated it
+    Column("status", String(16), default="pending"),  # pending|accepted|rejected
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+)
+
+notifications = Table(
+    "notifications", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("channel", String(16)),      # email | webhook | digest
+    Column("kind", String(16)),         # new | updated | digest
+    Column("notice_version", Integer),
+    Column("status", String(16)),       # sent | failed | skipped
+    Column("detail", Text),
+    Column("sent_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("notice_id", "profile_id", "channel", "notice_version", name="uq_notification"),
+)
+
+runs = Table(
+    "runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("job", String(32), index=True),  # cycle | ingest_bulk | ingest_api | digest
+    Column("started_at", DateTime(timezone=True), default=utcnow),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("status", String(16)),
+    Column("stats", JSON),
+    Column("source_etag", String(128)),
+)
+
+# Content of a notice BEFORE an amendment overwrote it. `version` is the version
+# this snapshot was (the row in `opportunities` now holds version + 1 or later).
+opportunity_versions = Table(
+    "opportunity_versions", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("version", Integer),
+    Column("captured_at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("snapshot", JSON),           # the hashed fields, as they were
+)
+
+# Appended whenever a notice's score or bucket changes for a profile.
+score_history = Table(
+    "score_history", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("notice_version", Integer),
+    Column("score", Float),
+    Column("bucket", String(16)),
+    Column("prev_score", Float, nullable=True),
+    Column("prev_bucket", String(16), nullable=True),
+    Column("rejected_by", String(64), nullable=True),
+    Column("scored_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Alert sends that failed. Kept apart from `notifications` so the failed send is
+# still retried on the next cycle (a row in `notifications` means "done").
+notification_failures = Table(
+    "notification_failures", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64), index=True),
+    Column("channel", String(16)),
+    Column("notice_version", Integer),               # content version (scores.notice_version)
+    Column("detail", Text),
+    Column("failed_at", DateTime(timezone=True), default=utcnow, index=True),
+    # Alert version (opportunities.alert_version) the retry cap counts by. Added
+    # later (nullable, ensure_schema); NULL on older rows.
+    Column("alert_version", Integer),
+)
+
+# A human decision on a bot proposal (proposals.status is updated too).
+proposal_reviews = Table(
+    "proposal_reviews", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("proposal_id", Integer, index=True),
+    Column("status", String(16)),       # accepted | rejected
+    Column("note", Text, nullable=True),
+    Column("reviewer", String(64)),
+    Column("decided_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Attachments of a notice (statement of work, drawings, Q&A ...). Many notices
+# have a one-line description and put the real scope in these files, so the
+# scanner downloads them and scores their text too (scanner.documents).
+notice_documents = Table(
+    "notice_documents", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("resource_id", String(64)),
+    Column("name", Text),
+    Column("kind", String(16)),         # file | link
+    Column("file_type", String(16)),    # pdf | docx | doc | xlsx | txt | ...
+    Column("size", Integer),
+    Column("posted_at", DateTime(timezone=True)),
+    Column("uri", Text),                # for links (e.g. PIEE); files use the SAM download URL
+    Column("status", String(16)),       # ok | no_text | skipped | error | link
+    Column("detail", Text),
+    Column("text", Text),
+    Column("chars", Integer, default=0),
+    Column("fetched_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("notice_id", "resource_id", name="uq_notice_document"),
+)
+
+# One row per notice whose attachment list was checked, and for which version.
+document_checks = Table(
+    "document_checks", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("notice_version", Integer),
+    Column("status", String(16)),       # ok | none | error
+    Column("files", Integer, default=0),
+    Column("chars", Integer, default=0),
+    Column("detail", Text),
+    Column("checked_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Jev's typed answers about a notice (scanner.jev). One row per notice, replaced
+# when the notice is amended or its documents change. Shadow mode: shown and
+# compared with labels, not (yet) used in the score.
+jev_assessments = Table(
+    "jev_assessments", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64)),
+    Column("notice_version", Integer),
+    Column("doc_chars", Integer, default=0),      # attachment text the answers were based on
+    Column("model", String(32)),
+    Column("fit", Float),                         # 0-100 (Score question, probability-weighted)
+    Column("flooring_main", Float),               # 0-1: commercial flooring is the main work
+    Column("it_remote", Float),                   # 0-1: IT work a small firm can do remotely
+    Column("line", String(16)),                   # Choice: flooring | cloud_it | other
+    # Menu with abstain (shadow): the lane Jev picked, its confidence and the gap
+    # between the top two lanes. Added later; ensure_schema adds them.
+    Column("lane", String(16), nullable=True),    # bid | watch | research | no_bid
+    Column("lane_confidence", Float, nullable=True),
+    Column("lane_margin", Float, nullable=True),
+    # Hardware lane (Dec 22): "commercial off-the-shelf IT product?" 0-1, and a
+    # hash of the questions asked, so a brief change re-asks old answers.
+    Column("cots_it", Float, nullable=True),
+    Column("brief_hash", String(16), nullable=True),
+    Column("answers", JSON),                      # Jev's full answers (probabilities, confidence)
+    Column("input_tokens", Integer),
+    Column("latency_ms", Integer),
+    Column("error", Text),
+    Column("assessed_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Plain-English "What this job is" summaries written by Claude.
+# Gemini pre-screen (scanner/prescreen.py, Dec 22): one verdict per notice version,
+# "review" (send to BidSculper) or "skip". Additive table; nothing else reads it to
+# change a lead.
+prescreen_results = Table(
+    "prescreen_results", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("notice_version", Integer),
+    Column("model", String(48)),
+    Column("doc_chars", Integer),        # attachment text read when screened; more read later means rescreen
+    Column("prompt_version", Integer, nullable=True),   # verdicts from an older prompt are asked again
+    Column("verdict", String(8)),        # review | skip ; null when the call failed
+    Column("reason", Text),
+    Column("blockers", JSON, nullable=True),
+    Column("input_tokens", Integer),
+    Column("output_tokens", Integer),
+    Column("cost_usd", Float),
+    Column("error", Text),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+
+notice_summaries = Table(
+    "notice_summaries", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("notice_version", Integer),
+    Column("doc_chars", Integer, default=0),      # attachment text it was based on
+    Column("model", String(40)),
+    Column("summary", JSON),                      # one_sentence, the_job, where, when, ...
+    Column("input_tokens", Integer),
+    Column("output_tokens", Integer),
+    Column("cost_usd", Float),
+    Column("latency_ms", Integer),
+    Column("error", Text),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("prompt_hash", String(16), nullable=True),   # which instructions wrote it (summaries.prompt_hash)
+    Column("fail_count", Integer, nullable=True),       # failures in a row (retry backoff)
+)
+
+# Past awards for similar work ("Who won this before"), from USAspending.gov
+# (scanner.awards). One row per notice, refreshed on amendment or after a week.
+award_lookups = Table(
+    "award_lookups", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("notice_version", Integer),
+    Column("result", JSON),                       # office, similar, likely_current, ...
+    Column("requests", Integer, default=0),
+    Column("latency_ms", Integer),
+    Column("error", Text),
+    Column("fetched_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Award intelligence (scanner.award_intel), cached from USAspending.gov. Read-only
+# toward leads: these rows describe federal awards, never an opportunity.
+# One row per award (GET /api/v2/awards/<generated id>/), fetched for a notice's
+# likely-incumbent candidates and for the recompete-watch sweep, plus that award's
+# subawards (POST /api/v2/subawards/). Dates are ISO "YYYY-MM-DD" strings so range
+# checks compare the same way on SQLite and Postgres.
+award_details = Table(
+    "award_details", metadata,
+    Column("generated_id", String(200), primary_key=True),   # e.g. CONT_AWD_36C24723C0011_3600_-NONE-_-NONE-
+    Column("award_id", String(64)),                          # the PIID
+    Column("naics", String(8), index=True),
+    Column("psc", String(8)),
+    Column("recipient_name", String(255)),
+    Column("recipient_uei", String(32)),
+    Column("potential_end_date", String(10), index=True),
+    Column("detail", JSON),                                  # award_intel.parse_detail(...)
+    Column("origin", String(16)),                            # incumbent | sweep
+    Column("error", Text),
+    Column("fetched_at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("subawards", JSON, nullable=True),                # {status, count, items[]}
+    Column("subawards_error", Text, nullable=True),
+    Column("subawards_fetched_at", DateTime(timezone=True), nullable=True),
+)
+
+# Scope-level USAspending answers shared by many notices (same NAICS + agency +
+# fiscal years): top recipients with SDVOSB/VOSB/small flags, primes that
+# subcontract and their subs, and the per-NAICS recompete sweep. Keyed by scope.
+usaspending_cache = Table(
+    "usaspending_cache", metadata,
+    Column("key", String(255), primary_key=True),
+    Column("kind", String(32), index=True),                  # recipients | subawards | sweep
+    Column("result", JSON),
+    Column("error", Text),
+    Column("requests", Integer, default=0),
+    Column("fetched_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Dashboard visits, for "since your last visit".
+user_visits = Table(
+    "user_visits", metadata,
+    Column("user", String(64), primary_key=True),
+    Column("last_seen_at", DateTime(timezone=True)),
+    Column("prev_seen_at", DateTime(timezone=True), nullable=True),
+)
+
+# Problems the worker noticed while scans still "succeed" (alerts failing,
+# SAM file stale, backups stale, disk filling ...). One row per occurrence:
+# opened when a check starts failing, resolved when it passes again. You are
+# emailed once on each change, never every scan (scanner.health).
+health_events = Table(
+    "health_events", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("check", String(48), index=True),
+    Column("detail", Text),
+    Column("opened_at", DateTime(timezone=True), default=utcnow),
+    Column("resolved_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("notified_open_at", DateTime(timezone=True), nullable=True),
+    Column("notified_resolved_at", DateTime(timezone=True), nullable=True),
+)
+
+
+# ---- Georgia Procurement Registry (GPR) source: scanner/gpr*.py -------------
+# One row per GPR event ever seen open, keyed by its esourceNumber. The daily
+# run updates last_seen / last_payload_hash for every open event, so "new" =
+# first_seen today and "dropped" = open at the previous run but gone now.
+# `surfaced_at` = first time it was shown to Julio (each fit event is shown
+# once); surfaced events still open are re-read daily for changes.
+gpr_events = Table(
+    "gpr_events", metadata,
+    Column("esource_number", String(80), primary_key=True),
+    Column("source_id", String(16)),                 # gpr20 (local) | jag (state, GA@Works)
+    Column("title", Text),
+    Column("agency_code", String(32)),
+    Column("agency_name", String(255)),
+    Column("government_type", String(32), index=True),   # state | county | city | K-12 | other
+    Column("bid_process_type", String(64)),
+    Column("category_type", String(128)),
+    Column("event_type", String(64)),
+    Column("status", String(32)),
+    Column("posting_at", DateTime(timezone=True)),
+    Column("closing_at", DateTime(timezone=True), index=True),
+    Column("closing_str", String(64)),               # as GPR shows it (Eastern)
+    Column("url", Text),
+    Column("description", Text),
+    Column("nigp", JSON),                            # [{code, description}]
+    Column("attachments", JSON),                     # [{id, name, url}]
+    Column("buyer", JSON),                           # {name, email, phone} as the public page shows
+    Column("conference", JSON),                      # {attendance, mandatory, at, raw, location, address, comments}
+    Column("conference_at", DateTime(timezone=True), index=True),
+    Column("conference_mandatory", Integer, default=0),
+    Column("links", JSON),                           # external links [{url, text, portal}]
+    Column("external_url", Text),                    # Bonfire / BidNet / GA@Works ... (never logged into)
+    Column("portal", String(32)),
+    Column("detail", JSON),                          # the rest of the parsed page (fields, purchase type ...)
+    Column("detail_hash", String(64)),
+    Column("detail_fetched_at", DateTime(timezone=True)),
+    Column("detail_error", Text),
+    Column("raw_html_path", Text),                   # saved page, for audit
+    Column("last_payload_hash", String(64)),
+    Column("first_seen", DateTime(timezone=True), default=utcnow, index=True),
+    Column("last_seen", DateTime(timezone=True), default=utcnow, index=True),
+    Column("dropped_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("surfaced_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("fit", Integer, default=0, index=True),   # 1 = in Julio's lanes
+    Column("fit_points", Float),
+    Column("fit_lanes", JSON),
+    Column("fit_reasons", JSON),
+    Column("excluded_by", String(128)),
+    Column("jev_fit", Float, nullable=True),
+    Column("jev_hash", String(64)),                  # detail_hash Jev last judged
+    Column("pdf_close", JSON),                       # {time, file, snippet, checked_ids}
+    Column("close_discrepancy", Text),               # "GPR 8:00 AM ET vs PDF 1:00 PM"
+    Column("changes", JSON),                         # last detected changes (plain English)
+    Column("changed_at", DateTime(timezone=True), nullable=True),
+    Column("changes_reported_at", DateTime(timezone=True), nullable=True),
+    Column("drop_reported_at", DateTime(timezone=True), nullable=True),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# What the GPR report already sent, so a rerun the same day never repeats it
+# and a mandatory pre-bid is re-flagged once per day while in its window.
+gpr_alerts = Table(
+    "gpr_alerts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("esource_number", String(80), index=True),
+    Column("kind", String(24)),          # new | prebid | prebid_optional | changed | closed | discrepancy
+    Column("day", String(10), index=True),   # local (ET) date, YYYY-MM-DD
+    Column("channel", String(16)),       # email | webhook
+    Column("status", String(16)),        # sent | skipped | failed
+    Column("detail", Text),
+    Column("sent_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("esource_number", "kind", "day", "channel", name="uq_gpr_alert"),
+)
+
+# One row per board ingest (scanner.gpr_scraper). Additive: a missing table is
+# created in ensure_schema. Nothing here points at a lead, so dropping a run
+# log would not be required to keep a bid.
+gpr_sync_runs = Table(
+    "gpr_sync_runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("started_at", DateTime(timezone=True), nullable=False, index=True),
+    Column("finished_at", DateTime(timezone=True)),
+    Column("status", String(16), nullable=False, index=True),  # ok | partial | failed
+    Column("trigger", String(16)),                             # cli | api | worker
+    Column("seen", Integer),
+    Column("in_scope", Integer),
+    Column("created", Integer),
+    Column("updated", Integer),
+    Column("unchanged", Integer),
+    Column("skipped_existing", Integer),
+    Column("scored", Integer),
+    Column("tagged", Integer),
+    Column("error", Text),
+    Column("detail", JSON),
+)
+# ---- end GPR -----------------------------------------------------------------
+
+sled_sync_runs = Table(
+    "sled_sync_runs", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("state", String(2), nullable=False, index=True),
+    Column("source", String(16), nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False, index=True),
+    Column("finished_at", DateTime(timezone=True), nullable=False),
+    Column("status", String(16), nullable=False),
+    Column("trigger", String(16), nullable=False),
+    Column("fetched", Integer),
+    Column("matched", Integer),
+    Column("inserted", Integer),
+    Column("updated", Integer),
+    Column("skipped", Integer),
+    Column("unchanged", Integer),
+    Column("error", Text),
+)
+
+# SAM.gov calls per UTC day, counted locally (scanner.samcalls). source:
+# sam_keyed (uses the API key: search, description) | sam_keyless (public
+# endpoints: detail, history, resources, download). failures = non-2xx/errors.
+api_call_counts = Table(
+    "api_call_counts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("day", String(10), index=True),          # YYYY-MM-DD (UTC)
+    Column("source", String(16)),
+    Column("kind", String(16)),
+    Column("calls", Integer, default=0),
+    Column("failures", Integer, default=0),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+    UniqueConstraint("day", "source", "kind", name="uq_api_call_counts"),
+)
+
+# The SAM API key's last known state (one row, name "sam_api"). Persisted so a
+# 429 or a revoked key stops keyed calls across restarts (scanner.samcalls).
+api_key_state = Table(
+    "api_key_state", metadata,
+    Column("name", String(32), primary_key=True),
+    Column("status", String(16)),                   # ok | invalid | throttled
+    Column("blocked_until", DateTime(timezone=True), nullable=True),
+    Column("http_status", Integer, nullable=True),
+    Column("detail", Text, nullable=True),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# SAM amendment / cancellation watcher (Gap 2, scanner.watcher): one row per
+# watched notice with the last good SAM snapshot and the check's outcome.
+# manual_* are Julio's hand-entered values: the watcher reports SAM changes
+# next to them and never overwrites them.
+notice_watch = Table(
+    "notice_watch", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("sam_latest_id", String(64)),            # current SAM posting (latest="1", highest index)
+    Column("status", String(16), index=True),       # OK | CHANGED | CANCELLED | UNKNOWN | GONE
+    Column("status_detail", Text),                  # warning text for UNKNOWN, diff summary otherwise
+    Column("snapshot", JSON),                       # last GOOD snapshot (never replaced by a failed check)
+    Column("amendment_number", Integer),            # from attachment names / title, else modify count
+    Column("amendment_basis", String(16)),          # attachment | title | versions
+    Column("amendment_verify", Boolean, default=False),   # true when only versions were counted
+    Column("deadline_confidence", String(8)),       # HIGH | LOW (date with no time: 11:59 PM ET assumed)
+    Column("deadline_note", Text),
+    Column("manual_deadline", DateTime(timezone=True)),
+    Column("manual_amendment_number", Integer),
+    Column("manual_by", String(64)),
+    Column("manual_at", DateTime(timezone=True)),
+    Column("failures", Integer, default=0),         # consecutive failed checks
+    Column("first_checked_at", DateTime(timezone=True)),
+    Column("last_checked_at", DateTime(timezone=True), index=True),
+    Column("last_ok_at", DateTime(timezone=True)),
+    # When the watcher first saw SAM.gov report the notice cancelled / archived.
+    # Added later; ensure_schema adds them.
+    Column("cancelled_at", DateTime(timezone=True), nullable=True),
+    Column("archived_at", DateTime(timezone=True), nullable=True),
+    # Consecutive checks where SAM.gov answered "not found" (HTTP 404/410), and when the
+    # watcher gave up on the notice (status GONE). Added later; ensure_schema adds them.
+    Column("not_found_count", Integer, nullable=True),
+    Column("gone_at", DateTime(timezone=True), nullable=True),
+)
+
+# Every check that found changes (and what was sent about it).
+watch_events = Table(
+    "watch_events", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64)),
+    Column("sam_latest_id", String(64)),
+    Column("diffs", JSON),                          # [{"kind", "text", "old", "new"}]
+    Column("stage", String(16)),                    # the notice's label (or "score") at the time
+    Column("revalidate", Boolean, default=False),   # RE-VALIDATION REQUIRED was raised
+    Column("email_status", String(16)),             # sent | failed | skipped | off
+    Column("webhook_status", String(16)),
+    Column("detail", Text),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+    # Per-channel retry tracking (scanner/alerting.py). Nullable, added later by
+    # ensure_schema; NULL on older rows means "one try".
+    Column("email_attempts", Integer),
+    Column("webhook_attempts", Integer),
+    Column("email_at", DateTime(timezone=True)),    # last email try
+    Column("webhook_at", DateTime(timezone=True)),  # last webhook try
+)
+
+# Solicitation-document gate (Gap 4, scanner.gate): structured risk fields from
+# the SAM description + attachment text. Re-evaluated when that text changes.
+document_gates = Table(
+    "document_gates", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64)),
+    Column("input_hash", String(64)),               # text + deadline + rules; unchanged -> skip
+    Column("result", String(8), index=True),        # PASS | REVIEW | FAIL
+    Column("reasons", JSON),                        # reason codes, e.g. ["SITE_VISIT_CONFLICT", "SIZE"]
+    Column("notes", JSON),                          # plain-English notes, one per finding
+    Column("confidence", String(8)),                # HIGH | MEDIUM | LOW
+    Column("text_read", Boolean, default=False),    # description or attachment text was available
+    Column("doc_chars", Integer, default=0),
+    Column("site_visit", JSON),                     # {status, kind, dates[], date, time, snippet, ...}
+    Column("site_visit_status", String(24), index=True),
+    Column("site_visit_date", DateTime(timezone=True), index=True),   # the single date, if any
+    Column("questions_deadline", DateTime(timezone=True)),
+    Column("questions_text", Text),
+    Column("magnitude", JSON),                      # {low, high, text, flag}
+    Column("davis_bacon", String(16)),              # APPLIES | REFERENCED | NOT_APPLICABLE | AMBIGUOUS | NONE
+    Column("sca", String(16)),
+    Column("flags", JSON),                          # BONDING, PAST_PERFORMANCE, ... with snippets
+    Column("trades", JSON),                         # {counted: [...], count, sf, new_building, hit}
+    Column("jev", JSON),                            # second opinion where the regex was ambiguous
+    Column("evaluated_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# One row per notice per day a site-visit alert went out (re-flagged daily
+# while the visit is inside the business-day window).
+site_visit_alerts = Table(
+    "site_visit_alerts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64)),
+    Column("alert_day", String(10), index=True),    # YYYY-MM-DD (ET)
+    Column("visit_date", String(10)),
+    Column("tier", String(16)),                     # mandatory | optional
+    Column("email_status", String(16)),             # sent | failed | off | skipped
+    Column("webhook_status", String(16)),
+    Column("detail", Text),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    # Per-channel retry tracking (scanner/alerting.py). Nullable, added later by
+    # ensure_schema; NULL on older rows means "one try".
+    Column("email_attempts", Integer),
+    Column("webhook_attempts", Integer),
+    Column("email_at", DateTime(timezone=True)),    # last email try
+    Column("webhook_at", DateTime(timezone=True)),  # last webhook try
+    UniqueConstraint("notice_id", "profile_id", "alert_day", name="uq_site_visit_alert"),
+)
+
+# Contract value scoping ladder (Gap 5): one row per notice. Never a made-up
+# number: when no rung matches (or history spans too widely) the value is
+# "unknown" with what is needed to price it.
+value_estimates = Table(
+    "value_estimates", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64)),
+    Column("input_hash", String(64)),
+    Column("est_value_low", Float),                 # rounded (see value.round_value); null when unknown
+    Column("est_value_high", Float),
+    Column("est_value_basis", Text),                # plain-English basis, or "unknown"
+    Column("est_value_confidence", String(8), index=True),   # HIGH | MEDIUM | LOW | UNKNOWN
+    Column("rung", String(16), index=True),         # stated | predecessor | office_psc | agency_psc | unknown
+    Column("needed", Text),                         # what would price it, when unknown
+    Column("display", String(64)),                  # "$40K–$120K" / "unknown"
+    Column("history", JSON),                        # awards shown as "history, not an estimate"
+    Column("note", Text),                           # resell cash-to-front note
+    Column("evidence", JSON),                       # snippet / award ids / pool sizes behind the rung
+    Column("evaluated_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Deadline ladder (Gap 7): one row per version of each dated obligation.
+# (notice, kind, slot) has at most one active row; a change supersedes it and
+# the old row stays as history. Manual rows are never replaced by scans.
+notice_deadlines = Table(
+    "notice_deadlines", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("kind", String(16), index=True),         # DUE | QUESTIONS | SITE_VISIT | AMENDMENT_ACK | ORAL | OTHER
+    Column("slot", String(64), default=""),         # "" or a name for several of one kind (manual OTHER)
+    Column("version", Integer, default=1),          # +1 on every change of this (notice, kind, slot)
+    Column("at", DateTime(timezone=True), index=True),
+    Column("confidence", String(8)),                # HIGH | MEDIUM | LOW (date only: time assumed)
+    Column("source", String(16)),                   # sam | watch | gate | text | manual
+    Column("label", Text),
+    Column("note", Text),
+    Column("text", Text),                           # the sentence it came from
+    Column("active", Boolean, default=True, index=True),
+    Column("status", String(16)),                   # active | superseded | removed | reported | cleared
+    Column("author", String(64)),                   # manual rows: who entered it
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("superseded_at", DateTime(timezone=True)),
+)
+
+# Deadline alerts sent: each threshold once per deadline version (row id).
+deadline_alerts = Table(
+    "deadline_alerts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("deadline_id", Integer, index=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64)),
+    Column("kind", String(16)),
+    Column("threshold", String(8)),                 # 7d | 72h | 24h | 4h (profile deadlines.thresholds)
+    Column("deadline_at", DateTime(timezone=True)),
+    Column("email_status", String(16)),             # sent | failed | off
+    Column("webhook_status", String(16)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    # The milestone is (notice, kind, slot, deadline_at, threshold): a re-created
+    # deadline row with the same time is the same milestone (no second alert).
+    Column("slot", String(64)),
+    # Per-channel retry tracking (scanner/alerting.py). Nullable, added later by
+    # ensure_schema; NULL on older rows means "one try".
+    Column("email_attempts", Integer),
+    Column("webhook_attempts", Integer),
+    Column("email_at", DateTime(timezone=True)),    # last email try
+    Column("webhook_at", DateTime(timezone=True)),  # last webhook try
+    UniqueConstraint("deadline_id", "profile_id", "threshold", name="uq_deadline_alert"),
+)
+
+
+# TD SYNNEX line card tags and the $25K credit fit (scanner/linecard.py): one row
+# per notice, recomputed when the notice text, its attachments' names, its value
+# estimate or its award amount change (input_hash). A derived label only: it
+# never changes a lead's status, score, bucket or labels.
+notice_linecard_tags = Table(
+    "notice_linecard_tags", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("linecard_match", Boolean, nullable=False, default=False, index=True),
+    Column("has_gap", Boolean, nullable=False, default=False, index=True),
+    Column("matched_vendors", JSON),                # [{name, display, channel, matched_as, sources}, ...]
+    Column("non_linecard_gaps", JSON),              # [{key, name, note, matched_as, sources}, ...]
+    Column("credit_fit_status", String(16), index=True),   # fits | borderline | over | unknown
+    Column("credit_fit", JSON),                     # threshold, label, value_low/high, basis, confidence, display
+    Column("input_hash", String(64)),
+    Column("computed_at", DateTime(timezone=True)),
+    # direct | shared | none. Nullable: rows tagged before Sprint 6 stay null
+    # until the next recompute. Nothing on the lead is rewritten.
+    Column("line_card_tier", String(16), nullable=True, index=True),
+)
+
+def as_utc(dt: datetime | None) -> datetime | None:
+    """SQLite hands datetimes back without tzinfo; everything stored is UTC."""
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+
+
+def sam_cancelled_ids(conn) -> set[str]:
+    """Notices SAM.gov cancelled (watcher.py). Still listed; reminders stop."""
+    return {nid for (nid,) in conn.execute(
+        select(opportunities.c.notice_id).where(opportunities.c.sam_cancelled_at.isnot(None)))}
+
+
+# ------------------------------------------------ shared bid record (bots) ---
+# One record per bid that every bot adds to (docs/bots.md). New tables only:
+# metadata.create_all adds them on the next start; nothing existing changes.
+
+# Per-bot API credentials. Only a SHA-256 of the token is stored; the token is
+# shown once when created (`python -m scanner credentials create NAME`).
+api_credentials = Table(
+    "api_credentials", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("name", String(64), unique=True),
+    Column("role", String(16)),                       # bot | owner
+    Column("token_hash", String(64), unique=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("last_used_at", DateTime(timezone=True), nullable=True),
+    Column("revoked_at", DateTime(timezone=True), nullable=True),
+)
+
+# Short distilled facts about one bid. A newer fact supersedes an older one
+# (both kept); nothing is edited in place. question_for_julio facts are
+# resolved by Julio with an answer, or by Geoffrey with resolved_on_behalf_of = Julio.
+bid_facts = Table(
+    "bid_facts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("author", String(64), index=True),
+    Column("kind", String(32), index=True),
+    Column("summary", Text),
+    Column("source_url", Text, nullable=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+    Column("supersedes_id", Integer, nullable=True),
+    Column("superseded_by_id", Integer, nullable=True, index=True),
+    Column("superseded_at", DateTime(timezone=True), nullable=True),
+    Column("resolved_at", DateTime(timezone=True), nullable=True),
+    Column("resolved_by", String(64), nullable=True),
+    Column("resolved_on_behalf_of", String(64), nullable=True),   # set when a bot logged Julio's answer
+    Column("resolution", Text, nullable=True),
+    # Research library (scanner/research.py): which notice version a fact was
+    # based on, what it is about beyond this notice (a company, office or
+    # contract, so other notices can reuse it), and any text copied from the
+    # agency, kept apart from the bot's own words and always fenced on read.
+    Column("notice_version", Integer, nullable=True),
+    Column("subject", String(160), nullable=True, index=True),
+    Column("agency_excerpt", Text, nullable=True),
+)
+
+# A bot's suggested status for a bid. Only Julio turns one into the real status.
+status_proposals = Table(
+    "status_proposals", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), index=True),
+    Column("author", String(64), index=True),
+    Column("status", String(16)),                     # bid | no_bid | research
+    Column("reason", Text),
+    Column("state", String(16), default="pending", index=True),  # pending|accepted|rejected|superseded
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("decided_at", DateTime(timezone=True), nullable=True),
+    Column("decided_by", String(64), nullable=True),
+    Column("decision_note", Text, nullable=True),
+    # The notice version the proposal was made on (recheck.py). Added later; ensure_schema adds it.
+    Column("notice_version", Integer, nullable=True),
+)
+
+# Decision log (review doc section 6, idea 1): one row per Jev call and per bot
+# status or proposal. What was offered, what was picked, whether it stuck (and what
+# settled it: the 24-hour hold, Julio's Undo, Julio's answer, a newer status) and,
+# once the bid ends, the outcome. History only: nothing reads it to score or act.
+decisions = Table(
+    "decisions", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), index=True),
+    Column("profile_id", String(64), nullable=True),
+    Column("kind", String(16), index=True),            # jev | bot_status | proposal
+    Column("actor", String(64), index=True),           # bot name, or the Jev model
+    Column("options", JSON),                           # what it was choosing between
+    Column("pick", String(32)),
+    Column("detail", JSON, nullable=True),             # scores, reason, mode
+    Column("fallback", String(64), nullable=True),     # e.g. "rules only" when Jev failed
+    Column("notice_version", Integer, nullable=True),
+    # pending|held|accepted|rejected|superseded|shadow|applied|error
+    Column("state", String(16), index=True),
+    Column("settled_by", String(64), nullable=True),   # hold | undo:julio | julio | newer_status | ...
+    Column("settled_at", DateTime(timezone=True), nullable=True),
+    Column("hold_until", DateTime(timezone=True), nullable=True),
+    Column("feedback_id", Integer, nullable=True, index=True),
+    Column("proposal_id", Integer, nullable=True, index=True),
+    Column("outcome", String(16), nullable=True),      # won | lost | no_award
+    Column("outcome_at", DateTime(timezone=True), nullable=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow, index=True),
+)
+
+# Bid tracking part 1: a bid Julio sent. One row per bid. The price is his
+# alone: only owner endpoints return it, and it never goes in a bot brief or fact.
+submitted_bids = Table(
+    "submitted_bids", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64), nullable=True),
+    Column("submitted_on", String(10)),                # YYYY-MM-DD, the day it was sent
+    Column("total_price", Float, nullable=True),       # owner only
+    Column("proposal_file", String(255), nullable=True),
+    Column("contracting_officer", String(255), nullable=True),
+    Column("fact_id", Integer, nullable=True),         # the status_note fact bots see (no price)
+    Column("created_by", String(64)),
+    Column("marked_by", String(64), nullable=True),    # who made the latest mark (Julio or a bot)
+    Column("before_bot", JSON, nullable=True),         # Julio's record as it was before a bot changed it (owner only)
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# The audit log, like AWS CloudTrail: one row for every change anyone asks the
+# API for (every request that isn't a read), bots and Julio alike, allowed or
+# refused. Written by the middleware in audit.py; never edited or deleted by the app.
+audit_log = Table(
+    "audit_log", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("at", DateTime(timezone=True), default=utcnow, index=True),   # event time
+    Column("actor", String(64), index=True),            # account name, or "anonymous"
+    Column("actor_kind", String(16)),                   # bot, human, owner, local, anonymous
+    Column("event", String(255)),                       # "PUT /opportunities/{notice_id}/submitted"
+    Column("method", String(10)),
+    Column("path", String(1024)),
+    Column("notice_id", String(64), nullable=True, index=True),
+    Column("status", Integer),                          # HTTP status; 4xx/5xx = refused or failed
+    Column("error", Text, nullable=True),
+    Column("source_ip", String(64), nullable=True),
+    Column("user_agent", String(255), nullable=True),
+    Column("request", JSON, nullable=True),             # what was sent, secrets redacted
+    Column("response", JSON, nullable=True),            # what came back, secrets redacted
+    Column("before", JSON, nullable=True),              # the record before the change, where the route gives it
+)
+
+
+# Bid tracking part 5: the debrief reminder. Julio enters the day the award (or
+# exclusion) notice reached him; the deadline goes on notice_deadlines as an
+# OTHER row with slot "debrief", which the calendar feed and alerts pick up.
+debrief_requests = Table(
+    "debrief_requests", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("profile_id", String(64)),                  # whose deadline alerts carry it
+    Column("kind", String(16)),                        # award | exclusion
+    Column("received_on", String(10)),                 # YYYY-MM-DD the notice reached him
+    Column("stated_deadline", String(10), nullable=True),   # the notice's own deadline, if it gave one
+    Column("due_on", String(10)),                      # stated, else received + 3 days
+    Column("deadline_id", Integer, nullable=True),
+    Column("requested_on", String(10), nullable=True),  # the day he sent it (ends the alerts)
+    Column("created_by", String(64)),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Bid tracking part 2: Award watch. One row per submitted bid. Checked daily:
+# SAM's award notice (already in opportunities from the bulk CSV, no extra call),
+# then USAspending. It only suggests Won or Lost; Julio's own label decides.
+award_watch = Table(
+    "award_watch", metadata,
+    Column("notice_id", String(64), ForeignKey("opportunities.notice_id"), primary_key=True),
+    Column("profile_id", String(64)),
+    Column("state", String(16)),                        # watching | found | confirmed | dismissed
+    Column("source", String(32), nullable=True),        # sam | usaspending | sam+usaspending
+    Column("winner", String(255), nullable=True),
+    Column("winner_uei", String(32), nullable=True),
+    Column("award_number", String(64), nullable=True),
+    Column("award_date", String(10), nullable=True),
+    Column("amount", Float, nullable=True),
+    Column("offers", Integer, nullable=True),            # offers received (USAspending)
+    Column("award_url", Text, nullable=True),
+    Column("suggestion", String(8), nullable=True),     # won | lost (Julio confirms)
+    Column("why", Text, nullable=True),
+    Column("dismissed_award", String(64), nullable=True),   # the award Julio said isn't this bid's
+    Column("error", Text, nullable=True),
+    Column("checked_at", DateTime(timezone=True), nullable=True),
+    Column("found_at", DateTime(timezone=True), nullable=True),
+    Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# The one-page brief bots read, rebuilt when its fingerprint changes.
+bid_briefs = Table(
+    "bid_briefs", metadata,
+    Column("notice_id", String(64), primary_key=True),
+    Column("fingerprint", String(64)),
+    Column("body", JSON),
+    Column("built_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Targeted webhooks: a bot names the events (and fact kinds) it cares about.
+bot_subscriptions = Table(
+    "bot_subscriptions", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("bot", String(64), index=True),
+    Column("url", Text),
+    Column("secret", String(64)),                     # generated secrets made before signing_secret
+    Column("events", JSON),
+    Column("kinds", JSON, nullable=True),
+    Column("active", Boolean, default=True),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    # Added later (ensure_schema adds them to an existing table). signing_secret
+    # holds every new secret, generated or the bot's own (up to 256 chars);
+    # deliveries use it, else the older `secret`. send_bearer: also send
+    # "Authorization: Bearer <secret>" (opt-in; off by default).
+    Column("signing_secret", Text, nullable=True),
     Column("send_bearer", Boolean, nullable=True),
 )
 
