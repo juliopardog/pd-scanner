@@ -134,7 +134,8 @@ date), `submission_method`, `set_aside`, `qa_deadline` (`qa_deadline_at` / `_et`
 `_et_display`), `requirements`, `team_owner`, `drafted`, `done`, `blocking`, `next_step`.
 `missing` lists the ones still empty.
 
-- **You can write** `submission_method` (`portal`, `email` or `hard_copy`),
+- **You can write** `question_channel` (`email` or `portal`: where the solicitation says
+  questions go), `submission_method` (`portal`, `email` or `hard_copy`),
   `submission_detail` (portal name or URL, email address, mailing address; up to 1000
   characters), `requirements` (BidSculper's full requirements list, up to 20000
   characters), `team_owner` (up to 120), and `drafted`, `done`, `blocking`, `next_step`
@@ -214,7 +215,8 @@ PATCH /drafts/{draft_id}            {"body": "...", "ready": true}
 POST  /drafts/{draft_id}/skip
 ```
 
-- `kind` is `email`, `question` or `follow_up`. All four bots can read and write drafts.
+- `kind` is `email`, `question`, `follow_up`, one of the small replies (`thanks`, `receipt`,
+  `fact_on_file`, `co_question`, see below), or `rfi_answer` for an RFI or sources-sought answer. All four bots can read and write drafts.
 - `for_person` says whose mailbox a draft goes to. Leave it out and it's Julio's
   (julio@pardodigital.com), which is the only one for now.
 - Mark a draft `ready` only when it has everything it needs: real To address, subject,
@@ -252,29 +254,108 @@ file ids on this contract). Leave them out for a new email.
 
 ### One-approval sending (Dec 30)
 
-Julio's rule: only Julio and Geoffrey approve an email to send. No other bot can approve,
-Undo, or turn sending on. Bots keep writing drafts and marking them ready as above.
+Julio's rule: only Julio approves an email to send, from his own dashboard login. The bot
+account `geoffrey` can approve one for him only when it passes on what Julio said
+(`julio_instruction`). No other bot can approve, Undo, or turn sending on; it gets a 403.
+Bots keep writing drafts and marking them ready as above.
 
 ```
 GET  /drafts/send-queue                     ready drafts with the hash to approve each by, and why one can't go
-POST /drafts/{draft_id}/approve-send        {"hash": "<from the queue>"}        Julio or Geoffrey
+POST /drafts/{draft_id}/approve-send        {"hash": "<from the queue>"}        Julio
+                                            {"hash": "...", "send_now": true,   Geoffrey, on Julio's word
+                                             "julio_instruction": {"quote": "Send it to Ms. Lee now",
+                                                                   "at": "2027-01-04T09:12:00-05:00"}}
 POST /drafts/send-queue/approve             {"items": [{"id": 1, "hash": "..."}]}   batch, each one stands alone
 POST /drafts/{draft_id}/undo-send           before it goes out; the draft goes back to ready
 GET  /drafts/{draft_id}/send-events         who wrote, marked ready, approved, undid, sent
 GET  /drafts/sends?day=YYYY-MM-DD           every send that day (Eastern), for the daily digest
+GET  /drafts/{draft_id}/lane-check          could it go as a small reply without Julio, and every reason if not
+POST /opportunities/{id}/inbound-emails     log an email someone sent us (see "Small replies")
 GET  /send/stop-list   POST /send/stop-list {"entry": "@agency.gov", "reason": "..."}   Julio or Geoffrey add
 GET  /send/switch                           Julio's sending switch (only he changes it, from his login)
 ```
 
-- Geoffrey can't approve a draft he wrote or last changed; Julio approves those.
+- **Geoffrey for Julio.** `julio_instruction` is required: `quote` is Julio's own words from
+  chat (not empty) and `at` is when he said it (ISO date-time with its offset, not in the
+  future). Without it the answer is a 422. Both are kept on the approval, and the events and
+  the audit log say "Geoffrey for Julio". In a batch, each item carries its own.
+- **Send now.** `send_now: true` on a single approval skips the Undo hold and the sending
+  hours. Every other check still runs. A batch always waits for Undo.
 - An approval is locked to the hash it was given: the exact recipients, subject, body,
   files and thread. Any change to the draft clears it, and the draft goes back to ready.
-- The scanner holds every send 10 minutes for Undo and sends only in business hours,
-  Eastern. It checks everything again right before sending (notice amended or cancelled,
-  deadline passed, no-bid or submitted, a reply came in, more than 72 hours since ready,
-  the stop list, one email per person per contract per day, the daily limit) and sends
-  the draft back with the reason if anything changed.
+- Unless it's `send_now`, the scanner holds a send 10 minutes for Undo and sends only in
+  business hours, Eastern. It checks everything again right before sending (notice amended
+  or cancelled, deadline passed, no-bid or submitted, a reply came in, more than 72 hours
+  since ready, the stop list, the daily limit) and sends the draft back with the reason if
+  anything changed.
 - Only drafts from julio@pardodigital.com, tied to a contract, can be sent for now.
+- Phase 2, not built: Paola's own mailbox, with her own sign-in and her own approval for what
+  goes out as her. Until then a draft for Paola is never sent by the scanner.
+- Bots that have their own Gmail access keep it for now; nothing here changes it.
+
+**What Julio sees flagged.** Every draft is checked against the list of what comes to him
+first, and the queue shows each hit in `flags` (`code`, `reason`, `urgent`). A flag never
+blocks his approval, but it keeps a draft from going out as a small reply:
+
+| Code | What it catches |
+|---|---|
+| `price` | dollar amounts, prices, costs, discounts |
+| `quantity` | a number of something, "quantity" |
+| `delivery` | delivery, lead time, shipping, arrival |
+| `promise` | "we will", "we'll", "we can deliver" and the like |
+| `teaming` | teaming, partner, supplier, or the name of a distributor or outreach company on file |
+| `certification` | SDVOSB, 8(a), HUBZone, WOSB, set-aside, small business, certifications, past performance |
+| `rfi` | kind `rfi_answer`, or an RFI or sources-sought notice |
+| `attachment` | any attached file |
+| `new_contact` | someone we've never emailed or heard from |
+| `asks_date` | asks someone to meet a date ("by Friday", "no later than") |
+| `ai_words` | AI, bot, automated, ChatGPT and so on, as whole words |
+| `inbound_ai_words` | their email mentions AI, a bot or automation |
+| `asked_if_ai` | **urgent:** they asked whether we're AI, a bot or a real person. Never answer it yourself |
+
+The checks are fixed word patterns in English and Spanish (`scanner/send_rules.py`), and they
+lean toward asking Julio.
+
+### Small replies without Julio's OK (Dec 30)
+
+Rule 2 of Julio's email rules. A bot may send a reply without his approval only when **all**
+of this holds. If anything fails or isn't known, the draft goes to Julio's queue with every
+reason on it (`lane_reasons`). `GET /drafts/{draft_id}/lane-check` answers the same question
+ahead of time and changes nothing.
+
+1. **They wrote first, and it's a reply in that thread.** `gmail_thread_id` and
+   `reply_to_message_id` are set, the email it answers is on file, it's the newest one from
+   that person, and it goes only to them (Cc: people at Pardo only). Log their email first,
+   word for word:
+   ```
+   POST /opportunities/{id}/inbound-emails
+   {"message_id": "<abc@va.gov>", "gmail_thread_id": "18c0ffee", "from_addr": "co@va.gov",
+    "received_at": "2027-01-04T09:00:00-05:00", "subject": "...", "body": "..."}
+   ```
+2. **A contract we were already working** when they wrote: it has a work record, and it's
+   marked bid, interested, research or won.
+3. **A small kind:** `thanks`, `receipt`, `fact_on_file` or `co_question`.
+4. **No flags** from the table above.
+5. **A `co_question` follows the solicitation:** it goes to the contact email on the notice,
+   before the question cutoff, and only when the work record's `question_channel` is `email`.
+   Set that field with PATCH `/work-record` (`email` or `portal`) from what the solicitation
+   says. A portal, or a cutoff or channel nobody recorded, goes to Julio.
+6. **One bot per thread:** you own the contract (`team_owner`) or added that contact to it,
+   and no other bot wrote in the thread today.
+7. **Section 1's writing rules:** no dashes as punctuation, nothing from the banned list, an
+   opening line no earlier email used, and it ends "Thanks," then "Julio" ("Gracias," in a
+   Spanish email). Julio's branded footer is added when it's sent; with no footer set up it
+   goes to Julio.
+8. **One email per contact per day** (Eastern) across every contract, counting whatever
+   already went to them. This never holds back an email Julio approved, or one Geoffrey
+   approved for him.
+9. The stop list, the sending switch, the daily limit and the other checks above. A small
+   reply that was undone or failed sends the rest of that thread to Julio.
+
+`SCANNER_SEND_CLASSIFIER` can add a second opinion on "sensitive" or "unsure"
+(`module:function`, off by default). It gets the draft and their email, and returns reasons or
+nothing. It can only send a draft to Julio, never clear a flag. If it fails, times out
+(`SCANNER_SEND_CLASSIFIER_TIMEOUT`, 10 seconds) or answers strangely, the draft goes to Julio.
 
 ## 2b. Check the research library before you research
 

@@ -78,7 +78,8 @@ function auditRow(r) {
     <summary style="display:flex;gap:10px;align-items:center;cursor:pointer">
       <span class="badge ${ok ? "okb" : "fail"}">${ok ? "done" : r.status === 403 ? "refused" : `failed ${r.status}`}</span>
       <div class="grow"><div class="t">${r.actor_name}${r.actor_kind === "bot" ? " (bot)" : ""} · ${r.event}</div>
-        <div class="s">${r.notice_id ? html`<a href="#/opp/${encodeURIComponent(r.notice_id)}">${r.notice_id}</a> · ` : ""}${r.error || (r.response && r.response.answered_by ? `Answered by ${r.response.answered_by}` : "")}</div></div>
+        <div class="s">${r.notice_id ? html`<a href="#/opp/${encodeURIComponent(r.notice_id)}">${r.notice_id}</a> · ` : ""}${r.error || (r.response && r.response.answered_by ? `Answered by ${r.response.answered_by}`
+          : r.response && r.response.approved_by ? `Approved by ${r.response.approved_by}` : "")}</div></div>
       <span class="label" style="white-space:nowrap">${fmtWhen(r.at)}</span>
     </summary>
     <div class="small muted" style="margin-top:6px">${r.method} ${r.path} · HTTP ${r.status}${r.source_ip ? ` · from ${r.source_ip}` : ""}</div>

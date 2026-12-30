@@ -168,19 +168,19 @@ class Settings:
     # send, and drafts still go to the 4 AM drop. live: an approved draft is sent from
     # SCANNER_DRAFTS_MAILBOX, but only while Julio's switch (Settings) is on too.
     send_mode: str = (os.getenv("SCANNER_SEND_MODE", "off").strip().lower() or "off")
-    # Who may approve a send besides Julio's own dashboard login (Julio, Dec 30:
-    # "only me and Geoffrey"). Bot account names. Owner tokens and team profiles never approve.
-    send_approver_bots: tuple = tuple(n.strip().lower() for n in os.getenv(
-        "SCANNER_SEND_APPROVER_BOTS", "geoffrey").split(",") if n.strip())
-    # 1 = Geoffrey can't approve a draft he wrote or last changed, so every send gets
-    # a second look. 0 turns that off.
-    send_second_eyes: bool = os.getenv("SCANNER_SEND_SECOND_EYES", "1").strip() != "0"
+    # Who approves is not a setting: Julio's own dashboard login, or the bot account
+    # "geoffrey" with what Julio told it (julio_instruction). See scanner/send_approve.py.
     send_hold_minutes: int = int(os.getenv("SCANNER_SEND_HOLD_MINUTES", "10") or 10)   # the Undo window
     send_hours: str = os.getenv("SCANNER_SEND_HOURS", "8-17").strip() or "8-17"      # Eastern, business days
     send_daily_cap: int = int(os.getenv("SCANNER_SEND_DAILY_CAP", "25") or 25)
     send_expire_hours: float = float(os.getenv("SCANNER_SEND_EXPIRE_HOURS", "72") or 72)   # after it was marked ready
     # Julio's branded footer, added to every sent email (HTML). No file = nothing is sent live.
     send_footer_file: str = os.getenv("SCANNER_SEND_FOOTER_FILE", str(ROOT / "config" / "email_footer.html")).strip()
+    # Optional second opinion on a small reply ("sensitive / unsure"), as "module:function".
+    # It can only add a reason to ask Julio, never clear one. Blank = off (the default).
+    # An error, a strange answer or a timeout sends the draft to Julio.
+    send_classifier: str = os.getenv("SCANNER_SEND_CLASSIFIER", "").strip()
+    send_classifier_timeout: float = float(os.getenv("SCANNER_SEND_CLASSIFIER_TIMEOUT", "10") or 10)
     # The style rules a draft must pass to be marked ready (banned phrases, length).
     email_style_file: str = os.getenv("SCANNER_EMAIL_STYLE_FILE", str(ROOT / "config" / "email_style.yaml")).strip()
     # full: the style and contract checks apply when a draft is marked ready, for the 4 AM

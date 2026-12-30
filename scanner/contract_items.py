@@ -24,9 +24,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
-from .db import as_utc, contract_blockers, contract_drafts, contract_item_history, engine, opportunities, utcnow
+from .db import (
+    as_utc, contract_blockers, contract_drafts, contract_item_history, engine, inbound_emails, opportunities, utcnow,
+)
 
-KINDS = ("email", "question", "follow_up")
+# Dec 30: thanks | receipt | fact_on_file | co_question are the small replies a bot may
+# send without Julio's OK (scanner/send_lane.py); rfi_answer always goes to Julio.
+KINDS = ("email", "question", "follow_up", "thanks", "receipt", "fact_on_file", "co_question", "rfi_answer")
 # Dec 30: approved | sending | sent | send_failed belong to one-approval sending
 # (scanner/send_approve.py). The 4 AM drop still takes only `ready`.
 STATES = ("draft", "ready", "in_mailbox", "skipped", "approved", "sending", "sent", "send_failed")
@@ -107,7 +111,7 @@ def _log(conn, item: str, item_id: int, notice_id: str, field: str, old, new, wh
         if v is None:
             return None
         if isinstance(v, list):
-            return ", ".join(v)
+            return ", ".join(str(x) for x in v)      # addresses, or attachment ids
         if isinstance(v, datetime):
             return _iso(v)
         return str(v)
@@ -170,10 +174,11 @@ def clear_blocker(blocker_id: int, note: Any, who: str) -> dict:
 
 def _draft_out(r) -> dict:
     d = dict(r._mapping)
-    for k in ("not_before", "put_in_mailbox_at", "created_at", "updated_at", "ready_at"):
+    for k in ("not_before", "put_in_mailbox_at", "created_at", "updated_at", "ready_at", "lane_checked_at"):
         d[k] = _iso(d[k])
     d["to_addrs"], d["cc_addrs"] = d["to_addrs"] or [], d["cc_addrs"] or []
     d["attachment_ids"] = d.get("attachment_ids") or []
+    d["lane_reasons"] = d.get("lane_reasons") or []
     from .config import settings
     d["for_person"] = d.get("for_person") or settings.drafts_default_person
     return d
@@ -350,7 +355,7 @@ def edit_draft(draft_id: int, data: dict, who: str) -> dict:
                 diff["state"] = state
             extra: dict = {}
             if content:
-                extra["content_by"] = who
+                extra.update(content_by=who, lane_reasons=None, lane_checked_at=None)
             if state == "ready" and (content or cur["state"] != "ready"):
                 extra.update(ready_by=who, ready_at=now, needs_work=None)
             if diff:
@@ -398,7 +403,7 @@ def move_on_merge(conn, dup_id: str, canonical_id: str) -> None:
         if twin is not None:
             conn.execute(update(contract_blockers).where(contract_blockers.c.id == b.id).values(
                 cleared_at=utcnow(), cleared_by="merge", cleared_note="same blocker on the lead it merged into"))
-    for t in (contract_blockers, contract_drafts, contract_item_history):
+    for t in (contract_blockers, contract_drafts, contract_item_history, inbound_emails):
         conn.execute(update(t).where(t.c.notice_id == dup_id).values(notice_id=canonical_id))
 
 
@@ -417,7 +422,8 @@ class ClearIn(BaseModel):
 
 class DraftIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Optional[str] = Field(default=None, description="email | question | follow_up")
+    kind: Optional[str] = Field(default=None, description="email | question | follow_up | thanks | receipt | "
+                                                          "fact_on_file | co_question | rfi_answer")
     for_person: Optional[str] = Field(default=None, max_length=64,
                                       description="whose mailbox it goes to; leave it out for Julio")
     to_addrs: Optional[list[str]] = None
