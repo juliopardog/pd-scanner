@@ -323,16 +323,6 @@ of this holds. If anything fails or isn't known, the draft goes to Julio's queue
 reason on it (`lane_reasons`). `GET /drafts/{draft_id}/lane-check` answers the same question
 ahead of time and changes nothing.
 
-```
-POST /drafts/{draft_id}/small-reply         ask to send your ready draft without Julio's OK
-     -> {"goes_to": "small_reply", "send_after": "..."}            queued; the draft reads small_reply
-     -> {"goes_to": "julio", "urgent": false, "reasons": [...]}    it's in Julio's queue; don't send it another way
-GET  /send/small-replies?day=&days=         what went out this way, with the exact text
-```
-
-The scanner checks it all again right before sending, and reads the Gmail thread itself. The
-exact text of each one goes to Julio in a daily digest and on the Brief.
-
 1. **They wrote first, and it's a reply in that thread.** `gmail_thread_id` and
    `reply_to_message_id` are set, the email it answers is on file, it's the newest one from
    that person, and it goes only to them (Cc: people at Pardo only). Log their email first,

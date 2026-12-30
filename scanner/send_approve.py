@@ -35,7 +35,7 @@ from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import send_rules
 from .config import settings
-from .contract_items import QUEUED_STATES, _draft_out, _not_ready_because
+from .contract_items import _not_ready_because, _draft_out
 from .db import (
     as_utc, contract_drafts, draft_send_events, draft_sends, engine, opportunities, outreach_contacts,
     outreach_messages, send_stop_list, send_switch, submitted_bids, utcnow,
@@ -431,7 +431,7 @@ def undo(draft_id: int, who, now: Optional[datetime] = None) -> dict:
                                  result="undone before it went out")).rowcount
         if n != 1:
             raise SendError(409, "it's already going out; it's too late to undo")
-        if row.state in QUEUED_STATES:
+        if row.state == "approved":
             conn.execute(update(contract_drafts).where(contract_drafts.c.id == draft_id).values(
                 state="ready", updated_by=who.name, updated_at=now))
         event(conn, row, "undone", who.name, "human" if is_julio(who) else "bot", now, send_id=live.id,
@@ -545,8 +545,7 @@ def queue(now: Optional[datetime] = None) -> dict:
             draft_sends.c.state.in_(ACTIVE), draft_sends.c.dry_run.is_(dry),
             draft_sends.c.send_after >= lo, draft_sends.c.send_after < hi)).scalar() or 0
         sw = switch_state(conn)
-    from .send_worker import stuck
-    return {"stuck": stuck(now), "mode": m, "switch": sw, "sending_live": m == "live" and sw["on"], "hold_minutes": settings.send_hold_minutes,
+    return {"mode": m, "switch": sw, "sending_live": m == "live" and sw["on"], "hold_minutes": settings.send_hold_minutes,
             "send_hours": settings.send_hours, "daily_cap": settings.send_daily_cap, "today": today,
             "approvers": ["julio"], "approves_on_julios_word": [GEOFFREY],
             "ready": items, "waiting": waiting}

@@ -175,17 +175,14 @@ class Settings:
     send_daily_cap: int = int(os.getenv("SCANNER_SEND_DAILY_CAP", "25") or 25)
     send_expire_hours: float = float(os.getenv("SCANNER_SEND_EXPIRE_HOURS", "72") or 72)   # after it was marked ready
     # Julio's branded footer, added to every sent email (HTML). No file = nothing is sent live.
-    send_footer_file: str = (os.getenv("SCANNER_SEND_FOOTER_FILE", "").strip() or str(ROOT / "config" / "email_footer.html"))
-    # When the daily digest of small replies goes to julio@pardodigital.com (Eastern, HH:MM).
-    # Who gets it is not a setting (scanner/send_digest.py).
-    send_digest_time: str = os.getenv("SCANNER_SEND_DIGEST_TIME", "").strip() or "18:00"
+    send_footer_file: str = os.getenv("SCANNER_SEND_FOOTER_FILE", str(ROOT / "config" / "email_footer.html")).strip()
     # Optional second opinion on a small reply ("sensitive / unsure"), as "module:function".
     # It can only add a reason to ask Julio, never clear one. Blank = off (the default).
     # An error, a strange answer or a timeout sends the draft to Julio.
     send_classifier: str = os.getenv("SCANNER_SEND_CLASSIFIER", "").strip()
     send_classifier_timeout: float = float(os.getenv("SCANNER_SEND_CLASSIFIER_TIMEOUT", "10") or 10)
     # The style rules a draft must pass to be marked ready (banned phrases, length).
-    email_style_file: str = (os.getenv("SCANNER_EMAIL_STYLE_FILE", "").strip() or str(ROOT / "config" / "email_style.yaml"))
+    email_style_file: str = os.getenv("SCANNER_EMAIL_STYLE_FILE", str(ROOT / "config" / "email_style.yaml")).strip()
     # full: the style and contract checks apply when a draft is marked ready, for the 4 AM
     # drop too. basic: only the old gaps (To, subject, body, [blanks]); sending still needs full.
     ready_check: str = (os.getenv("SCANNER_READY_CHECK", "full").strip().lower() or "full")
@@ -195,7 +192,7 @@ class Settings:
     bot_cross_reads: str = (os.getenv("SCANNER_BOT_CROSS_READS", "log").strip().lower() or "log")
     bot_cross_read_paths: tuple = tuple(p.strip() for p in (os.getenv("SCANNER_BOT_CROSS_READ_PATHS") or
         "/command-center,/needs-julio,/actions,/work-records,/drafts/ready,/proposals,/submitted-bids,"
-        "/api/distributor-quotes,/api/distributors,/whoami,/system,/drafts/send-queue,/drafts/sends,/send/small-replies").split(",") if p.strip())
+        "/api/distributor-quotes,/api/distributors,/whoami,/system,/drafts/send-queue,/drafts/sends").split(",") if p.strip())
     # Alert emails per kind (scanner/alerting.py): "instant", "digest" (held for
     # the daily digest email) or "off"; deadlines also "split" (their default,
     # see below). Others default to instant. Webhooks are not affected.

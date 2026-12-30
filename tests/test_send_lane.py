@@ -15,7 +15,7 @@ from scanner import credentials, send_approve, send_lane, send_rules
 from scanner.config import settings
 from scanner.db import (
     contract_drafts, contract_work_records, distributor_lines, draft_send_events, draft_sends, engine, ensure_schema,
-    feedback, inbound_emails, metadata, notice_deadlines, opportunities, outreach_contacts, outreach_messages, send_digests, utcnow,
+    feedback, inbound_emails, metadata, notice_deadlines, opportunities, outreach_contacts, outreach_messages, utcnow,
 )
 
 ORIGIN = "https://testserver"
@@ -553,13 +553,10 @@ def test_reasons_are_kept_for_julio_and_an_edit_clears_them(client, julio):
 def test_new_columns_are_added_to_an_older_database():
     """An older database gets the columns as nullable, and its rows stay."""
     did = good()
-    drops = {"draft_sends": ("on_behalf_of", "instruction_quote", "instruction_at", "send_now", "lane", "sent_subject",
-                             "sent_body", "digest_day"),
+    drops = {"draft_sends": ("on_behalf_of", "instruction_quote", "instruction_at", "send_now", "lane"),
              "contract_drafts": ("lane_reasons", "lane_checked_at"), "contract_work_records": ("question_channel",)}
     with engine.begin() as c:
         inbound_emails.drop(c)
-        send_digests.drop(c)
-        c.execute(text("DROP INDEX ix_draft_sends_digest_day"))
         for table, cols in drops.items():
             for col in cols:
                 c.execute(text(f"ALTER TABLE {table} DROP COLUMN {col}"))
@@ -569,5 +566,5 @@ def test_new_columns_are_added_to_an_older_database():
         for table, cols in drops.items():
             have = {x["name"]: x for x in inspect(c).get_columns(table)}
             assert all(have[col]["nullable"] for col in cols)
-        assert {"inbound_emails", "send_digests"} <= set(inspect(c).get_table_names())
+        assert "inbound_emails" in inspect(c).get_table_names()
         assert c.execute(select(contract_drafts.c.id)).scalar() == did

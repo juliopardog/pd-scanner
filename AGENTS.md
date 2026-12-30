@@ -114,10 +114,8 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Auto-close past-deadline unsubmitted bids (Readiness archive) | `scanner/autoclose.py` (`python -m scanner close-expired [--dry-run]`, each scan cycle) |
 | SAM watch: UNKNOWN, and GONE after repeated 404s | `scanner/watcher.py` (`check_notice`, `archive_stuck`), `scanner/health.py` `watch_summary` |
 | Status box on Pursuing and Interested (last action, waiting on, next step; yellow after 3 days) | `scanner/status_box.py`, `PUT /opportunities/{id}/status-box`, `statusBox` in `static/js/views/common.js` |
-| Ready check, one-approval sending (Julio, or Geoffrey on his word; Undo, send now, switch, stop list) | `scanner/send_rules.py`, `scanner/send_approve.py`, `config/email_style.yaml`, `docs/sending.md` |
-| What goes to Julio first (flag check, optional `SCANNER_SEND_CLASSIFIER`) and small replies without his OK | `scanner/send_rules.py` (`flags`), `scanner/send_lane.py` (`decide`), `docs/bots.md`, `docs/sending.md` |
-| Small replies without approval: request, daily digest at `SCANNER_SEND_DIGEST_TIME`, Brief list | `scanner/send_lane.py` (`request`), `scanner/send_digest.py`, `smallReplies` in `static/js/views/brief.js` |
-| The sender: recheck, Gmail send, footer, threading, retry, dry run (worker thread every 30 s) | `scanner/send_worker.py`, `send_loop` in `scanner/scheduler.py`, `static/js/views/sendqueue.js` |
+| Ready check, one-approval sending (Julio, or Geoffrey on his word; Undo, send now, switch, stop list) | `scanner/send_rules.py`, `scanner/send_approve.py`, `config/email_style.yaml` |
+| What goes to Julio first (flag check, optional `SCANNER_SEND_CLASSIFIER`) and small replies without his OK | `scanner/send_rules.py` (`flags`), `scanner/send_lane.py` (`decide`), docs/bots.md |
 | Login and sessions | `scanner/auth.py`, `_authenticate` in `scanner/api.py` |
 | Backups | `ops/backup.sh`, `ops/restore.sh`, README "Monitoring & backups" |
 | Georgia GPR on the main board | `scanner/gpr_scraper.py` (`python -m scanner scan-gpr`, `POST /api/gpr/sync`) |

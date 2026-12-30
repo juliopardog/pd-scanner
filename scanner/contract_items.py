@@ -33,10 +33,8 @@ from .db import (
 KINDS = ("email", "question", "follow_up", "thanks", "receipt", "fact_on_file", "co_question", "rfi_answer")
 # Dec 30: approved | sending | sent | send_failed belong to one-approval sending
 # (scanner/send_approve.py). The 4 AM drop still takes only `ready`.
-# small_reply = waiting to go out without approval (scanner/send_lane.py).
-STATES = ("draft", "ready", "in_mailbox", "skipped", "approved", "small_reply", "sending", "sent", "send_failed")
-QUEUED_STATES = ("approved", "small_reply")
-EDITABLE_STATES = ("draft", "ready", "send_failed") + QUEUED_STATES
+STATES = ("draft", "ready", "in_mailbox", "skipped", "approved", "sending", "sent", "send_failed")
+EDITABLE_STATES = ("draft", "ready", "approved", "send_failed")
 DRAFT_FIELDS = ("kind", "for_person", "to_addrs", "cc_addrs", "subject", "body", "not_before",
                 "reply_to_message_id", "gmail_thread_id", "attachment_ids")
 # What the email says or who gets it: changing one clears an approval to send.
@@ -343,14 +341,14 @@ def edit_draft(draft_id: int, data: dict, who: str) -> dict:
         state = cur["state"]
         if "ready" in data:
             state = ("draft" if not data["ready"] else
-                     state if state in QUEUED_STATES and not content else "ready")
-        elif content and state in QUEUED_STATES + ("send_failed",):
+                     "approved" if state == "approved" and not content else "ready")
+        elif content and state in ("approved", "send_failed"):
             state = "ready"
         refused = None
         if state == "ready" and (content or cur["state"] != "ready"):
             refused = _ready_check(conn, cur["notice_id"], {**cur, **diff})
         if not refused:
-            if cur["state"] in QUEUED_STATES and state != cur["state"]:
+            if cur["state"] == "approved" and state != "approved":
                 from .send_approve import clear_approval
                 clear_approval(conn, draft_id, who, "edit" if content else "back to draft", now)
             if state != cur["state"]:
@@ -383,7 +381,7 @@ def skip_draft(draft_id: int, who: str) -> dict:
             raise ItemError(409, "this draft is already in the mailbox; delete it there")
         if row.state in ("sending", "sent"):
             raise ItemError(409, f"this draft is {row.state}; it can't be skipped")
-        if row.state in QUEUED_STATES:
+        if row.state == "approved":
             from .send_approve import clear_approval
             clear_approval(conn, draft_id, who, "skipped", now)
         if row.state != "skipped":
