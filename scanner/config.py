@@ -116,12 +116,16 @@ class Settings:
     # included. Julio's call (Dec 15): all four of his bots.
     bot_submit_markers: tuple = tuple(n.strip().lower() for n in (os.getenv("SCANNER_BOT_SUBMIT_MARKERS") or
         "bidsculper,grok-analyst,board-keeper,bid-writer,partner-finder").split(",") if n.strip())
+    # Bots that may answer a "Needs the team" question for Julio, after he reads it and
+    # says what to send. Julio's call (Dec 30): Geoffrey only. Set but blank = no bot.
+    bot_answerers: tuple = tuple(n.strip().lower() for n in os.getenv(
+        "SCANNER_BOT_ANSWERERS", "geoffrey").split(",") if n.strip())
     # The names Julio calls his bots, shown in the dashboard and the audit log
     # (scanner name=display name, comma separated).
     bot_display_names: tuple = tuple(
         (k.strip().lower(), v.strip()) for k, _, v in (pair.partition("=") for pair in (os.getenv("SCANNER_BOT_DISPLAY_NAMES") or
             "bidsculper=BidSculper,grok-analyst=BidSculper,board-keeper=Penny,partner-finder=Geoffrey,"
-            "bid-writer=Bid Writer").split(",")) if k.strip() and v.strip())
+            "bid-writer=Bid Writer,geoffrey=Geoffrey").split(",")) if k.strip() and v.strip())
 
     def display_name(self, name: str) -> str:
         """What Julio calls this account (his bots by name), else the name itself."""

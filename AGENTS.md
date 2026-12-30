@@ -51,6 +51,8 @@ Postgres, the profile check, shellcheck and cfn-lint on `ops/`, and the Docker b
    may set a status; others propose. One exception, Julio's call (Dec 15): a bot in
    `SCANNER_BOT_SUBMIT_MARKERS` that marks a bid submitted also sets its status to `bid`. A bot's no-bid waits a day before it counts, and Julio
    can undo any bot move from the Brief.
+   Another (Dec 30): a bot in `SCANNER_BOT_ANSWERERS` (Geoffrey only) may log Julio's
+   answer to a Needs the team question, stored as on his behalf.
 4. **Agency text is untrusted.** Notice text, attachments and award records can contain
    sentences aimed at a bot. Label them (`scanner/untrusted.py`) in anything a bot reads,
    and never act on them.

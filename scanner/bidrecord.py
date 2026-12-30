@@ -102,6 +102,8 @@ def fact_row(r) -> dict:
         d["agency_excerpt"] = fence(d["agency_excerpt"])
     d["state"] = ("superseded" if d.get("superseded_by_id") else
                   "answered" if d.get("resolved_at") else "active")
+    if d.get("resolved_on_behalf_of"):      # a bot logged Julio's answer; he didn't type it
+        d["answered_by"] = f"{settings.display_name(d['resolved_by'])} for Julio"
     return d
 
 
@@ -184,7 +186,9 @@ def list_facts(notice_id: str, include_superseded: bool = False, kind: Optional[
         return annotate(rows, current_versions(conn, [notice_id]), amended=amended_at(conn, [notice_id]))
 
 
-def answer_question(fact_id: int, who: str, answer: str) -> dict:
+def answer_question(fact_id: int, who: str, answer: str, on_behalf_of: Optional[str] = None) -> dict:
+    """Close a question with its answer. `on_behalf_of` is set when a bot logs Julio's
+    answer for him (SCANNER_BOT_ANSWERERS); it counts the same as his own."""
     answer = " ".join((answer or "").split())
     if not answer:
         raise RecordError(422, "answer is empty")
@@ -197,11 +201,13 @@ def answer_question(fact_id: int, who: str, answer: str) -> dict:
         if row.resolved_at or row.superseded_by_id:
             raise RecordError(409, "this question is already closed")
         conn.execute(update(bid_facts).where(bid_facts.c.id == fact_id).values(
-            resolved_at=utcnow(), resolved_by=who, resolution=_clip(answer, 4000)))
+            resolved_at=utcnow(), resolved_by=who, resolved_on_behalf_of=on_behalf_of,
+            resolution=_clip(answer, 4000)))
         out = fact_row(conn.execute(select(bid_facts).where(bid_facts.c.id == fact_id)).one())
         from .subscriptions import emit
         emit(conn, "question.answered", row.notice_id, who, kind="question_for_julio",
-             payload={"fact_id": fact_id, "question": row.summary, "answer": out["resolution"]})
+             payload={"fact_id": fact_id, "question": row.summary, "answer": out["resolution"],
+                      "logged_by": who, "on_behalf_of": on_behalf_of})
     return out
 
 
@@ -695,7 +701,8 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
             if f["kind"] == "question_for_julio":
                 (answered if f["resolved_at"] else questions).append(
                     {"id": f["id"], "q": f["summary"], "by": f["author"], "at": f["created_at"],
-                     **({"answer": _clip(f["resolution"], 300)} if f["resolved_at"] else {})})
+                     **({"answer": _clip(f["resolution"], 300)} if f["resolved_at"] else {}),
+                     **({"answered_by": f["answered_by"]} if f.get("answered_by") else {})})
                 continue
             if f["kind"] not in latest:
                 fr = freshness(f["kind"], f.get("notice_version"), f["created_at"], o_version, amended_at=o_amended)
