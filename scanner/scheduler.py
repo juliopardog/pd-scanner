@@ -183,6 +183,34 @@ def webhook_tick() -> None:
         traceback.print_exc()
 
 
+SEND_TICK = 30  # seconds between looks for approved emails whose Undo hold has ended
+
+
+def send_loop() -> None:
+    """One-approval sending (scanner/send_worker.py), on its own thread so a long scan
+    never holds up an approved email or its Undo window. Does nothing while
+    SCANNER_SEND_MODE=off."""
+    from .send_worker import tick
+    while True:
+        try:
+            for r in tick():
+                print("  send:", {k: r.get(k) for k in ("id", "state", "why")}, flush=True)
+        except Exception:
+            traceback.print_exc()
+        time.sleep(SEND_TICK)
+
+
+def send_shadow_tick() -> None:
+    """Dry run only: once a day before the 4 AM drop, log what every ready draft would do."""
+    try:
+        from .send_worker import shadow_tick
+        res = shadow_tick()
+        if res:
+            print("  send dry run (ready drafts):", res, flush=True)
+    except Exception:
+        traceback.print_exc()
+
+
 def drafts_tick() -> None:
     """Ready contract drafts into the business mailbox's drafts folder, once a day
     after SCANNER_DRAFTS_HOUR (scanner/mailbox_drafts.py). Never sends."""
@@ -197,6 +225,8 @@ def drafts_tick() -> None:
 
 def main() -> None:
     init_db()
+    import threading
+    threading.Thread(target=send_loop, name="send", daemon=True).start()
     last_scan = 0.0
     last_deadlines = time.monotonic()
     while True:
@@ -217,6 +247,7 @@ def main() -> None:
             sled_tick()
             webhook_tick()
             erate_tick()
+            send_shadow_tick()
             drafts_tick()
         except Exception:
             traceback.print_exc()

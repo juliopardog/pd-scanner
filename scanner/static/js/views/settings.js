@@ -1,4 +1,4 @@
-import { get, patch, post } from "../api.js";
+import { del, get, patch, post, put } from "../api.js";
 import { ago, empty, errorBox, fmtWhen, html, mount, skeleton, toast, untilText } from "../ui.js";
 
 const SA_NAME = { SDVOSBC: "SDVOSB set-aside", SDVOSBS: "SDVOSB sole source", VSA: "VA veteran-owned set-aside",
@@ -122,6 +122,8 @@ export async function render(el, { ctx, isCurrent }) {
 
         <section class="card" id="team-card" hidden><h2>Team</h2><div data-team>Loading…</div></section>
 
+        <section class="card" id="send-card"><h2>Sending email</h2><div data-sendsw>Loading…</div></section>
+
         <section class="card"><h2>Install on your phone</h2>
           <p class="small" style="margin:8px 0 0"><strong>iPhone:</strong> open this page in Safari → Share → <em>Add to Home Screen</em>. <strong>Android:</strong> Chrome menu → <em>Install app</em>. <strong>Desktop:</strong> the install icon in Chrome/Edge's address bar.</p>
         </section>
@@ -130,6 +132,7 @@ export async function render(el, { ctx, isCurrent }) {
     </div>`);
 
   teamCard(el.querySelector("#team-card"), isCurrent);
+  sendCard(el.querySelector("#send-card"), isCurrent);
   const box = el.querySelector("[data-calendar]");
   try {
     const cal = await get("/calendar/link");
@@ -224,4 +227,55 @@ async function teamCard(card, isCurrent) {
       await reload();
     } catch (err) { toast(err.message, { error: true }); }
   });
+}
+
+
+// ---- Sending email (Dec 30): Julio's switch and the stop list. Only his own login turns sending on. ----
+const SEND_MODE = { off: "Off on this server (SCANNER_SEND_MODE=off). Nothing is approved or sent.",
+  dry_run: "Dry run: approvals and every check run, nothing is sent, and the 4 AM drop keeps going.",
+  live: "Live: an approved email is sent from julio@pardodigital.com while the switch below is on." };
+
+async function sendCard(card, isCurrent) {
+  const box = card && card.querySelector("[data-sendsw]");
+  if (!box) return;
+  async function draw() {
+    let sw, stop;
+    try { [sw, stop] = await Promise.all([get("/send/switch"), get("/send/stop-list")]); }
+    catch { if (isCurrent()) mount(box, html`<span class="muted">Not available on this server yet.</span>`); return; }
+    if (!isCurrent()) return;
+    mount(box, html`<p class="small" style="margin:8px 0">${SEND_MODE[sw.mode] || sw.mode}</p>
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+        <span class="badge ${sw.on ? "okb" : ""}">${sw.on ? "Switch on" : "Switch off"}</span>
+        <button class="btn sm ${sw.on ? "" : "primary"}" type="button" data-flip="${sw.on ? "off" : "on"}">${sw.on ? "Turn sending off" : "Turn sending on"}</button>
+        ${sw.set_by ? html`<span class="small muted">${sw.set_by} · ${fmtWhen(sw.set_at)}</span>` : ""}</div>
+      <p class="small muted" style="margin:8px 0">Only you and Geoffrey approve an email, and only you change this switch.</p>
+      <h3 class="small" style="margin:12px 0 4px">Never email</h3>
+      ${stop.items.length ? html`<ul class="small">${stop.items.map((i) => html`<li data-stop="${i.id}">${i.entry}${i.reason ? html` <span class="muted">· ${i.reason}</span>` : ""}
+          <span class="muted">· ${i.added_by}</span> <button class="btn ghost sm" type="button" data-unstop>Take off</button></li>`)}</ul>`
+        : html`<p class="small muted" style="margin:0">Nobody yet.</p>`}
+      <form class="row" style="gap:6px;margin-top:8px" data-addstop>
+        <input class="input" name="entry" maxlength="320" placeholder="name@agency.gov or @agency.gov" aria-label="Address or domain to never email">
+        <button class="btn sm" type="submit">Add</button></form>`);
+  }
+  box.addEventListener("click", async (e) => {
+    try {
+      const flip = e.target.closest("[data-flip]");
+      if (flip) {
+        const on = flip.dataset.flip === "on";
+        await put("/send/switch", { on });
+        toast(on ? "Sending is on." : "Sending is off. Approved emails wait.");
+      } else if (e.target.closest("[data-unstop]")) {
+        await del(`/send/stop-list/${e.target.closest("[data-stop]").dataset.stop}`);
+      } else return;
+    } catch (err) { toast(err.message, { error: true }); }
+    await draw();
+  });
+  box.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const entry = e.target.querySelector("[name=entry]").value.trim();
+    if (!entry) return;
+    try { await post("/send/stop-list", { entry }); } catch (err) { toast(err.message, { error: true }); }
+    await draw();
+  });
+  await draw();
 }

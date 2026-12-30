@@ -204,7 +204,8 @@ def limits_problem(conn, row, when: datetime, dry_run: bool, skip_send_id: Optio
     same_day = conn.execute(base).all()
     if len(same_day) >= settings.send_daily_cap:
         return f"today's send limit ({settings.send_daily_cap}) is reached; it can go tomorrow"
-    mine = set(recipients(row))
+    team = "@" + (settings.team_email_domain or "pardodigital.com").lower()
+    mine = {a for a in recipients(row) if not a.endswith(team)}     # one a day is about people outside Pardo
     for s in same_day:
         if s.notice_id == row.notice_id and s.draft_id != row.id:
             got = {a.lower() for a in (s.recipients or {}).get("to", []) + (s.recipients or {}).get("cc", [])}
@@ -460,7 +461,8 @@ def queue(now: Optional[datetime] = None) -> dict:
             draft_sends.c.state.in_(ACTIVE), draft_sends.c.dry_run.is_(dry),
             draft_sends.c.send_after >= lo, draft_sends.c.send_after < hi)).scalar() or 0
         sw = switch_state(conn)
-    return {"mode": m, "switch": sw, "sending_live": m == "live" and sw["on"], "hold_minutes": settings.send_hold_minutes,
+    from .send_worker import stuck
+    return {"stuck": stuck(now), "mode": m, "switch": sw, "sending_live": m == "live" and sw["on"], "hold_minutes": settings.send_hold_minutes,
             "send_hours": settings.send_hours, "daily_cap": settings.send_daily_cap, "today": today,
             "approvers": ["julio"] + list(settings.send_approver_bots), "second_eyes": settings.send_second_eyes,
             "ready": items, "waiting": waiting}

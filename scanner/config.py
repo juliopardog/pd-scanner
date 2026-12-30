@@ -180,9 +180,9 @@ class Settings:
     send_daily_cap: int = int(os.getenv("SCANNER_SEND_DAILY_CAP", "25") or 25)
     send_expire_hours: float = float(os.getenv("SCANNER_SEND_EXPIRE_HOURS", "72") or 72)   # after it was marked ready
     # Julio's branded footer, added to every sent email (HTML). No file = nothing is sent live.
-    send_footer_file: str = os.getenv("SCANNER_SEND_FOOTER_FILE", str(ROOT / "config" / "email_footer.html")).strip()
+    send_footer_file: str = (os.getenv("SCANNER_SEND_FOOTER_FILE", "").strip() or str(ROOT / "config" / "email_footer.html"))
     # The style rules a draft must pass to be marked ready (banned phrases, length).
-    email_style_file: str = os.getenv("SCANNER_EMAIL_STYLE_FILE", str(ROOT / "config" / "email_style.yaml")).strip()
+    email_style_file: str = (os.getenv("SCANNER_EMAIL_STYLE_FILE", "").strip() or str(ROOT / "config" / "email_style.yaml"))
     # full: the style and contract checks apply when a draft is marked ready, for the 4 AM
     # drop too. basic: only the old gaps (To, subject, body, [blanks]); sending still needs full.
     ready_check: str = (os.getenv("SCANNER_READY_CHECK", "full").strip().lower() or "full")
