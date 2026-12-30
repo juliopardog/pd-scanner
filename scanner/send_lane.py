@@ -23,12 +23,14 @@ all of this:
 - Julio's mailbox. Paola's comes later, with her own approval (docs/bots.md).
 
 The reasons are kept on the draft (`lane_reasons`), logged, and shown to Julio. This
-module decides and records; the sending is scanner/send_worker.py.
+module decides, records and queues; the sending is scanner/send_worker.py, which asks
+`decide` again and reads the Gmail thread right before it sends.
 """
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -265,6 +267,65 @@ def check(draft_id: int, who, now: Optional[datetime] = None) -> dict:
             "urgent": any(r["urgent"] for r in reasons), "reasons": reasons}
 
 
+def request(draft_id: int, who, now: Optional[datetime] = None) -> dict:
+    """A bot asks to send its ready draft as a small reply. It's queued only when `decide`
+    finds nothing; otherwise it stays ready in Julio's queue with every reason. A queued
+    one waits out the Undo hold and business hours like an approved email."""
+    from .contract_items import _draft_out
+    now = now or utcnow()
+    if getattr(who, "kind", None) != "bot":
+        raise sa.SendError(403, "small replies are sent by the bot that owns the contract; people approve a draft instead")
+    m = sa.mode()
+    with engine.begin() as conn:
+        if m == "off":
+            raise sa.SendError(409, "sending is off on this server (SCANNER_SEND_MODE=off); the draft stays as it is")
+        if m == "live" and not sa.switch_state(conn)["on"]:
+            raise sa.SendError(409, "Julio's sending switch is off (Settings); the draft stays as it is")
+        dry = m == "dry_run"
+        row = sa._row(conn, draft_id)
+        if row.state != "ready":
+            raise sa.SendError(409, f"this draft is {row.state.replace('_', ' ')}, not ready; mark it ready first")
+        h = sa.hash_of(conn, row)
+        if conn.execute(select(draft_sends.c.id).where(
+                draft_sends.c.draft_id == row.id, draft_sends.c.content_hash == h,
+                draft_sends.c.state.in_(("queued", "dry_run")))).first():
+            raise sa.SendError(409, "this draft is already queued (dry run)")
+        when = now + timedelta(minutes=settings.send_hold_minutes)
+        if row.not_before is not None:
+            when = max(when, as_utc(row.not_before))
+        when = sa.next_send_time(when)
+        reasons = decide(conn, row, who.name, now, when=when, dry_run=dry)
+        if not dry and footer_missing():
+            reasons.append(flag("no_footer", "Julio's branded footer isn't set up on the scanner"))
+        if reasons:
+            record_for_julio(conn, row, reasons, who.name, now)
+            return {"id": row.id, "goes_to": "julio", "queued": False, "dry_run": dry,
+                    "urgent": any(r["urgent"] for r in reasons), "reasons": reasons}
+        version = conn.execute(select(opportunities.c.version)
+                               .where(opportunities.c.notice_id == row.notice_id)).scalar() or 1
+        sid = conn.execute(insert(draft_sends).values(
+            draft_id=row.id, notice_id=row.notice_id, send_key=f"pd-{row.id}-{h[:12]}-{secrets.token_hex(6)}",
+            state="queued", dry_run=dry, content_hash=h,
+            recipients={"to": list(row.to_addrs or []), "cc": list(row.cc_addrs or [])}, subject=row.subject,
+            notice_version=version, rule_version=send_rules.rule_version(), approved_by=who.name[:64],
+            approved_kind="lane", approved_at=now, send_after=when, lane=True, send_now=False,
+            attempts=0)).inserted_primary_key[0]
+        conn.execute(update(contract_drafts).where(contract_drafts.c.id == row.id).values(
+            lane_reasons=None, lane_checked_at=now, updated_by=who.name, updated_at=now,
+            **({} if dry else {"state": "small_reply"})))
+        sa.event(conn, row, "lane_queued_dry_run" if dry else "lane_queued", who.name, "bot", now, send_id=sid,
+                 content_hash=h, notice_version=version, detail={
+                     "wrote": row.created_by, "last_changed": row.content_by, "kind": row.kind, "send_after": sa._iso(when)})
+        state = _draft_out(sa._row(conn, draft_id, lock=False))["state"]
+    return {"id": draft_id, "goes_to": "small_reply", "queued": True, "send_id": sid, "send_after": sa._iso(when),
+            "dry_run": dry, "state": state, "urgent": False, "reasons": []}
+
+
+def footer_missing() -> bool:
+    from .send_worker import footer
+    return footer() is None
+
+
 # ------------------------------------------------------------------ HTTP ---
 
 class InboundIn(BaseModel):
@@ -304,5 +365,11 @@ def make_router(auth: Callable, auth_readonly: Callable, canonical: Callable[[st
     def get_lane_check(draft_id: int, who=Depends(auth_readonly)) -> dict:
         """Whether this draft could go out as a small reply without Julio's OK, and every reason if not."""
         return call(check, draft_id, who)
+
+    @r.post("/drafts/{draft_id}/small-reply")
+    def post_small_reply(draft_id: int, who=Depends(auth)) -> dict:
+        """Send a ready draft without Julio's OK if every rule allows it; if not, it goes to
+        his queue and the answer lists every reason (goes_to: julio)."""
+        return call(request, draft_id, who)
 
     return r

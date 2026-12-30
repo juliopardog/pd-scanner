@@ -1632,6 +1632,26 @@ draft_sends = Table(
     # True = a small reply no one approved (scanner/send_lane.py): approved_by is the
     # bot that sent it and approved_kind is "lane". Null or false = an approval.
     Column("lane", Boolean, nullable=True),
+    # Exactly what went out (or, in a dry run, would have), for the daily digest.
+    Column("sent_subject", Text, nullable=True),
+    Column("sent_body", Text, nullable=True),                       # plain text, footer included
+    Column("digest_day", String(10), nullable=True, index=True),    # the digest that listed it
+)
+# The daily email to Julio with every small reply nobody approved (scanner/send_digest.py).
+# One row per Eastern day, so a day's digest never goes twice.
+send_digests = Table(
+    "send_digests", metadata,
+    Column("day", String(10), primary_key=True),                    # YYYY-MM-DD, Eastern
+    # sending | sent | dry_run | skipped (nothing to list) | failed | unclear
+    Column("state", String(16), nullable=False),
+    Column("count", Integer, nullable=False, default=0),
+    Column("attempts", Integer, nullable=False, default=1),
+    Column("subject", String(300), nullable=True),
+    Column("body", Text, nullable=True),
+    Column("gmail_message_id", String(128), nullable=True),
+    Column("result", String(500), nullable=True),
+    Column("started_at", DateTime(timezone=True), default=utcnow),
+    Column("finished_at", DateTime(timezone=True), nullable=True),
 )
 # Everything that happens on the way to a send, like CloudTrail: who wrote, marked
 # ready, approved, undid, what the scanner sent or sent back, and under which rules.
@@ -1971,13 +1991,15 @@ def ensure_schema() -> None:
                           ("lane_reasons", "JSON"), ("lane_checked_at", ts)):
             if name not in cd_cols:
                 conn.execute(text(f"ALTER TABLE contract_drafts ADD COLUMN {name} {ddl}"))
-        for t in (draft_sends, draft_send_events, send_stop_list, send_switch, inbound_emails):
+        for t in (draft_sends, draft_send_events, send_stop_list, send_switch, inbound_emails, send_digests):
             t.create(conn, checkfirst=True)
         ds_cols = {c["name"] for c in inspect(conn).get_columns("draft_sends")}
         for name, ddl in (("on_behalf_of", "VARCHAR(64)"), ("instruction_quote", "TEXT"), ("instruction_at", ts),
-                          ("send_now", "BOOLEAN"), ("lane", "BOOLEAN")):
+                          ("send_now", "BOOLEAN"), ("lane", "BOOLEAN"), ("sent_subject", "TEXT"),
+                          ("sent_body", "TEXT"), ("digest_day", "VARCHAR(10)")):
             if name not in ds_cols:
                 conn.execute(text(f"ALTER TABLE draft_sends ADD COLUMN {name} {ddl}"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_draft_sends_digest_day ON draft_sends (digest_day)"))
         contract_item_history.create(conn, checkfirst=True)
         team_profiles.create(conn, checkfirst=True)
         # Dec 26: prescreen verdicts remember which prompt made them, so a better prompt re-asks.
