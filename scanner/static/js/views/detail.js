@@ -1,4 +1,279 @@
-[... earlier output omitted: 276 lines, 21081 characters dropped from the start ...]
+import { api, get, patch, post, put } from "../api.js";
+import {
+  creditFitBadge, linecardBadges, fastWinBadge, nmrBadge, originBadge, trapBadges,
+  agency, BASIS, bucketBadge, captureBadge, CHANNEL, due, flagBadges, laneBadge, empty, errorBox, fmtFull, fmtWhen, html, icon, LABELS, sourceBadge,
+  labelBadge, fitStaleBadge, mount, noteBody, noteLabel, num, parseReason, raw, REJECT, samCancelledBadge, scoreRing,
+  setAsideBadge, skeleton, staleNoteBadge, toast, trackName, TZ,
+} from "../ui.js";
+import { compsTable, intelSection, recompeteBadge, usd } from "./awardintel.js";
+import { actionBlock, bindActionButtons } from "./approvals.js";
+
+const WATCH_STATUS = {
+  OK: "no change since the last check", CHANGED: "changed on SAM.gov: re-validate", CANCELLED: "CANCELLED on SAM.gov",
+  UNKNOWN: "could not check: state UNKNOWN, not 'no change'",
+  GONE: "SAM.gov keeps answering \"not found\": no longer checked",
+};
+
+function localInput(iso) {      // ISO (UTC) -> "YYYY-MM-DDTHH:MM" in this browser's time zone
+  const d = new Date(iso), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+const GATE_CLASS = { PASS: "muted", REVIEW: "warn", FAIL: "danger" };
+const SV_TEXT = {
+  none: "none mentioned", unknown: "UNKNOWN (no text read)", mandatory: "MANDATORY", optional: "optional",
+  CONFLICT: "CONFLICT: wording says mandatory AND optional", multiple: "mandatory, several dates",
+  SITE_VISIT_MISSED: "MANDATORY, date passed (missed)", mentioned: "mentioned, attendance not stated",
+};
+const LABOR = { NONE: "not mentioned", REFERENCED: "clause / wage determination referenced", APPLIES: "applies",
+  NOT_APPLICABLE: "stated not applicable", AMBIGUOUS: "AMBIGUOUS: says both" };
+const gateMoney = (v) => (v >= 1e6 ? `$${(v / 1e6).toFixed(v % 1e6 ? 2 : 0)}M` : `$${Math.round(v).toLocaleString()}`);
+
+/** Solicitation-document gate (Gap 4): PASS / REVIEW / FAIL from the description + attachment text. */
+function gateCard(g) {
+  const head = (r) => html`<div class="section-head"><h2>Document gate</h2>${r}</div>`;
+  if (!g) return html`<section class="card">${head("")}<p class="muted small" style="margin:0">Not evaluated yet. Open notices scoring Interested or Maybe, and ones you label Interested or Bid, are checked every scan.</p></section>`;
+  const sv = g.site_visit || {};
+  const m = g.magnitude;
+  const tr = g.trades;
+  const jv = (g.jev && g.jev.notes) || [];
+  return html`<section class="card">${head(html`<span class="label">${g.confidence} confidence · ${fmtWhen(g.evaluated_at)}</span>`)}
+    <div class="stack small" style="gap:6px">
+      <div class="${GATE_CLASS[g.result] || ""}"><strong>${g.result}</strong>${g.reasons.length ? ` · ${g.reasons.join(", ")}` : ""}</div>
+      ${g.text_read ? "" : html`<div class="warn">No description or attachment text was read: checks are UNKNOWN, not clear.</div>`}
+      <div><span class="label">Site visit / pre-bid</span> ${SV_TEXT[sv.status] || sv.status || "—"}${sv.date ? ` · ${sv.date}${sv.time ? " " + sv.time : ""}` : ""}${!sv.date && (sv.dates || []).length ? ` · ${sv.dates.join(", ")}` : ""}</div>
+      ${(sv.hits || []).slice(0, 3).map((h) => html`<div class="muted">“${h.snippet}” <span class="label">${h.kind}${h.borrowed ? " (from next sentence)" : ""}</span></div>`)}
+      ${g.questions_deadline ? html`<div><span class="label">Questions due</span> ${g.questions_deadline.slice(0, 10)}</div>` : ""}
+      <div><span class="label">Stated magnitude</span> ${m ? `${gateMoney(m.low)}${m.high !== m.low ? " to " + gateMoney(m.high) : ""}${m.flag ? " · " + m.flag : ""}` : "—"}</div>
+      <div><span class="label">Davis-Bacon</span> ${LABOR[g.davis_bacon] || "—"} · <span class="label">Service Contract Act</span> ${LABOR[g.sca] || "—"}</div>
+      ${Object.keys(g.flags || {}).length ? html`<div><span class="label">Flags</span> ${Object.keys(g.flags).join(", ")}</div>` : ""}
+      ${tr ? html`<div><span class="label">Core trades</span> ${num(tr.count)}${tr.counted.length ? ` (${tr.counted.join(", ")})` : ""}${tr.sf ? ` · ${num(tr.sf)} SF` : ""}</div>` : ""}
+      ${jv.map((n) => html`<div><span class="label">Jev</span> ${n}</div>`)}
+      ${(g.notes || []).length ? html`<ul class="reasons">${g.notes.map((n) => html`<li>${n}</li>`)}</ul>` : ""}
+    </div></section>`;
+}
+
+const VALUE_CLASS = { HIGH: "", MEDIUM: "", LOW: "warn", UNKNOWN: "muted" };
+const RUNG = { stated: "stated magnitude", predecessor: "linked predecessor award", office_psc: "this office, same PSC",
+  agency_psc: "agency-wide proxy, not this office", unknown: "unknown" };
+
+/** TD SYNNEX line card vendor matches, non-line-card gaps (e.g. Zebra, Bogen), and $25K credit fit. */
+function linecardCard(lc, noticeId) {
+  const head = (r) => html`<div class="section-head"><h2>TD SYNNEX line card &amp; credit fit</h2>${r}</div>`;
+  if (!lc) return html`<section class="card">${head("")}<p class="muted small" style="margin:0">Not checked yet.</p></section>`;
+  const vendors = lc.vendors || [];
+  const gaps = lc.gaps || [];
+  const fit = lc.credit_fit || {};
+  return html`<section class="card lc-card">${head(html`<button class="btn ghost small" data-linecard="${noticeId}">Re-check</button>`)}
+    <div class="stack small" style="gap:10px">
+      ${sourcingLine(lc.sourcing)}
+      <div class="row" style="align-items:center;gap:8px;flex-wrap:wrap">
+        ${creditFitBadge(fit, { showUnknown: true })}
+        <span>${fit.summary || "Credit fit unknown."}</span>
+      </div>
+      ${fit.basis ? html`<div class="muted"><span class="label">Value basis</span> ${fit.basis}${fit.confidence && fit.confidence !== "UNKNOWN" ? ` (${fit.confidence})` : ""}</div>` : ""}
+      ${vendors.length ? html`<div><div class="label" style="margin-bottom:6px">Matched on TD SYNNEX March 2026 line card</div>
+        <ul class="reasons">${vendors.map((v) => html`<li>
+          <span class="badge ${v.tier === "shared" ? "lc-shared" : "okb"}">${v.tier === "direct" ? "TD SYNNEX Direct" : v.tier === "shared" ? "TD SYNNEX Shared (DLT)" : (v.channel_label || v.channel)}</span>
+          <span><strong>${v.display || v.name}</strong> <span class="muted">(${v.name}${(v.sources || []).length ? ` · in ${v.sources.join(", ")}` : ""})</span></span>
+        </li>`)}</ul></div>`
+        : html`<div class="muted">No TD SYNNEX line-card OEMs detected in this notice's title, description, files or summary line items.</div>`}
+      ${gaps.length ? html`<div><div class="label" style="margin-bottom:6px">Not on TD SYNNEX line card</div>
+        <ul class="reasons">${gaps.map((g) => html`<li>
+          <span class="badge fail">Gap</span>
+          <span><strong>${g.name}</strong>${g.note ? ` — ${g.note}` : ""}${(g.sources || []).length ? html` <span class="muted">(in ${g.sources.join(", ")})</span>` : ""}</span>
+        </li>`)}</ul></div>` : ""}
+    </div></section>`;
+}
+
+const SOURCING_CLASS = { all_sourceable: "okb", needs_second_distributor: "warnb", locked_channel: "fail", unknown: "muted" };
+
+/** Dec 22: can Pardo buy everything this notice names? */
+function sourcingLine(v) {
+  if (!v || v.status === "unknown") return "";
+  return html`<div class="row" style="align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+    <span class="badge ${SOURCING_CLASS[v.status] || "muted"}">${v.label}</span><span class="small">${v.note}</span></div>`;
+}
+
+/** Contract value scoping ladder (Gap 5): an estimate only when a rung matches, never a made-up number. */
+function valueCard(v) {
+  const head = (r) => html`<div class="section-head"><h2>Contract value</h2>${r}</div>`;
+  if (!v) return html`<section class="card">${head("")}<p class="muted small" style="margin:0">Not estimated yet.</p></section>`;
+  const known = v.rung !== "unknown" && v.est_value_low != null;
+  const h = v.history;
+  return html`<section class="card">${head(html`<span class="label">${known ? `${v.est_value_confidence} confidence · ${RUNG[v.rung] || v.rung}` : "no estimate"}</span>`)}
+    <div class="stack small" style="gap:6px">
+      ${known ? html`<div class="${VALUE_CLASS[v.est_value_confidence] || ""}"><strong style="font-size:1.25em">${v.display}</strong></div>
+          <div><span class="label">Basis</span> ${v.est_value_basis}</div>`
+        : html`<div class="muted"><strong>Value unknown</strong></div>
+          <div><span class="label">Needed</span> ${v.needed || "—"}</div>`}
+      ${h ? html`<div class="warn"><span class="label">${h.label}</span> ${h.range}${h.span && h.span !== h.range ? ` (all awards ${h.span})` : ""} · ${num(h.n)} award${h.n === 1 ? "" : "s"}${h.why ? ` · ${h.why}` : ""}<div class="muted">${h.basis}</div></div>` : ""}
+      ${v.note ? html`<div><span class="label">Cash to front</span> ${v.note.replace(/^Cash to front:\s*/i, "")}</div>` : ""}
+      ${v.evidence && v.evidence.snippet ? html`<div class="muted">“${v.evidence.snippet}”</div>` : ""}
+    </div></section>`;
+}
+
+const DL_KINDS = ["DUE", "QUESTIONS", "SITE_VISIT", "AMENDMENT_ACK", "ORAL", "OTHER"];
+const DL_SOURCE = { sam: "SAM.gov", gpr: "Georgia GPR", watch: "SAM.gov (watcher)", gate: "document text", text: "document text", manual: "yours" };
+
+function leftText(iso) {
+  const ms = new Date(iso) - Date.now();
+  if (ms <= 0) return "passed";
+  const h = ms / 36e5;
+  return h >= 48 ? `in ${Math.floor(h / 24)} days` : h >= 1 ? `in ${Math.floor(h)} h` : `in ${Math.max(1, Math.floor(ms / 6e4))} min`;
+}
+
+/** Deadline ladder (Gap 7): every dated obligation, alerts at 7d / 72h / 24h / 4h on Bid notices. */
+function deadlinesCard(dl, noticeId) {
+  const head = html`<div class="section-head"><h2>Deadlines</h2><span class="label">alerts 7d · 72h · 24h · 4h when labelled Bid</span></div>`;
+  const act = (dl && dl.active) || [];
+  const hist = (dl && dl.history) || [];
+  const row = (d) => {
+    const soon = new Date(d.at) - Date.now() < 864e5 && new Date(d.at) > Date.now();
+    return html`<li style="margin:0 0 10px"><span class="label">${d.kind}</span> <strong class="${soon ? "danger" : ""}">${fmtFull(d.at)}</strong> · ${leftText(d.at)}
+      <div class="small">${d.label || ""}${d.version > 1 ? html` <span class="warn">(changed · v${d.version})</span>` : ""}
+        <span class="muted"> · ${DL_SOURCE[d.source] || d.source}${d.confidence === "LOW" ? "" : ` · ${d.confidence}`}</span>
+        ${d.confidence === "LOW" && d.note ? html` <span class="warn">${d.note}</span>` : ""}
+        ${(d.alerts || []).length ? html`<span class="muted"> · alerted ${d.alerts.map((a) => a.threshold).join(", ")}</span>` : ""}
+        ${d.source === "manual" ? html` <button class="btn ghost sm" type="button" data-dl-clear="${d.kind}" data-dl-slot="${d.slot || ""}">Clear mine</button>` : ""}</div></li>`;
+  };
+  const form = html`<details style="margin-top:10px"><summary class="small">Add or change a deadline by hand (scans never overwrite it)</summary>
+    <form class="stack small" data-dl-form="${noticeId}" style="margin-top:8px;gap:8px">
+      <label>Kind <select name="kind">${DL_KINDS.map((k) => html`<option value="${k}">${k}</option>`)}</select></label>
+      <label>When <input type="datetime-local" name="at" required></label>
+      <label>Label <input type="text" name="label" maxlength="200" placeholder="optional, e.g. Bid bond to surety"></label>
+      <div><button class="btn sm" type="submit">Save</button></div>
+    </form></details>`;
+  return html`<section class="card">${head}
+    ${act.length ? html`<ul class="small" style="list-style:none;padding:0;margin:0">${act.map(row)}</ul>` : html`<p class="muted small" style="margin:0">No deadlines found yet.</p>`}
+    ${hist.length ? html`<details style="margin-top:8px"><summary class="small">${hist.length} earlier / superseded</summary><ul class="small" style="list-style:none;padding:0;margin:6px 0 0">${hist.map((d) => html`<li class="muted"><span class="label">${d.kind} · ${d.status}</span> ${fmtFull(d.at)} · v${d.version} · ${DL_SOURCE[d.source] || d.source}${d.note ? ` · ${d.note}` : ""}</li>`)}</ul></details>` : ""}
+    ${form}</section>`;
+}
+
+/** SAM amendment / cancellation watch (Gap 2) + your hand-entered due date / amendment number. */
+function watchCard(w, noticeId) {
+  const head = html`<div class="section-head"><h2>SAM.gov changes</h2><span class="row" style="gap:8px">${w && w.last_checked_at ? html`<span class="label">checked ${fmtWhen(w.last_checked_at)}</span>` : ""}
+    <button class="btn ghost sm" type="button" data-watch-check="${noticeId}" title="Checks SAM.gov for a cancellation, amendment or new files now (about 3 requests)">Check SAM.gov now</button></span></div>`;
+  const form = (w) => html`
+    <details style="margin-top:10px"><summary class="small">Your own values (the watcher never overwrites these)</summary>
+      <form class="stack small" data-manual="${noticeId}" style="margin-top:8px;gap:8px">
+        <label>Due date (yours) <input type="datetime-local" name="deadline" value="${w && w.manual_deadline ? localInput(w.manual_deadline) : ""}"></label>
+        <label>Amendment number (yours) <input type="number" min="0" max="999" name="amendment" value="${w && w.manual_amendment_number != null ? w.manual_amendment_number : ""}"></label>
+        <div><button class="btn sm" type="submit">Save</button> <button class="btn ghost sm" type="button" data-manual-clear>Clear mine</button></div>
+      </form></details>`;
+  if (!w || !w.status) {
+    return html`<section class="card">${head}<p class="muted small" style="margin:0">Not checked yet. Notices you label Interested, Research or Bid are checked on every scan; ones scoring Interested once a day.</p>${form(w)}</section>`;
+  }
+  const a = w.amendment || {};
+  const cls = w.status === "UNKNOWN" || w.status === "CANCELLED" ? "danger" : w.status === "CHANGED" ? "warn" : "muted";
+  const ev = (w.events || []).slice(0, 5);
+  return html`<section class="card">${head}
+    <div class="stack small" style="gap:6px">
+      <div class="${cls}"><strong>${w.status}</strong> · ${WATCH_STATUS[w.status] || ""}</div>
+      ${w.status === "UNKNOWN" ? html`<div class="danger">${w.status_detail}</div>` : ""}
+      ${w.status === "GONE" ? html`<div class="muted">${w.status_detail}</div>` : ""}
+      ${w.status === "CANCELLED" && w.cancelled_at ? html`<div class="danger">First seen cancelled ${fmtWhen(w.cancelled_at)}${w.cancel_reason ? ` · ${w.cancel_reason}` : ""}</div>` : ""}
+      ${w.archived ? html`<div class="muted">Archived on SAM.gov${w.archived_at ? ` (seen ${fmtWhen(w.archived_at)})` : ""}. Archived alone does not mean cancelled.</div>` : ""}
+      <div><span class="label">Amendment</span> ${a.number != null ? num(a.number) : "—"}
+        ${a.source === "manual" ? `(yours; SAM shows ${a.sam_number ?? "—"})` : a.verify ? `(${num(a.number)} SAM modify versions counted, no numbered amendment seen: verify)` : a.source ? `(from ${a.source === "attachment" ? "attachment names" : "the title"})` : ""}</div>
+      <div><span class="label">SAM due date</span> ${w.sam_deadline ? fmtFull(w.sam_deadline) : "—"}${w.deadline_confidence === "LOW" ? html` <span class="warn">(${w.deadline_note})</span>` : ""}
+        ${w.manual_deadline ? html` · <strong>yours: ${fmtFull(w.manual_deadline)}</strong>` : ""}</div>
+      <div class="muted">${num(w.versions)} SAM versions · ${num(w.attachments)} attachments</div>
+      ${ev.length ? html`<ul class="reasons">${ev.map((e) => html`<li><span class="label">${fmtWhen(e.created_at)}${e.revalidate ? " · RE-VALIDATION REQUIRED" : " · logged"}</span>
+        ${(e.diffs || []).map((d) => html`<div>${d.text}</div>`)}</li>`)}</ul>` : ""}
+    </div>${form(w)}</section>`;
+}
+
+const CATS = [
+  ["naics", "NAICS code"], ["psc", "Product/service code"], ["kw", "Keywords"], ["sa", "Set-aside"],
+  ["type", "Notice type"], ["geo", "Location"],
+];
+
+function category(text, pts) {
+  if (/^NAICS/.test(text)) return "naics";
+  if (/^PSC/.test(text)) return "psc";
+  if (pts < 0) return "neg";
+  if (/in (title|description)$|in documents \(\d+x\)$/.test(text)) return "kw";
+  if (/^(set-aside|No set-aside)/.test(text)) return "sa";
+  if (/remote|location|place of performance|named in text|contracting office|delivery-only|lane's states|ZIP/.test(text)) return "geo";
+  return "type";
+}
+
+function breakdown(score) {
+  const reasons = score.reasons || [];
+  const rejected = reasons.filter((r) => r.startsWith("REJECTED"));
+  const capped = reasons.find((r) => r.startsWith("(keywords capped"));
+  const parsed = reasons.map(parseReason).filter((x) => x.pts !== null);
+  const sums = Object.fromEntries([...CATS.map(([k]) => [k, 0]), ["neg", 0]]);
+  for (const x of parsed) sums[category(x.text, x.pts)] += x.pts;
+  if (capped) sums.kw = Math.min(sums.kw, Number((/(\d+)/.exec(capped) || [0, 40])[1]));
+  const pos = CATS.reduce((a, [k]) => a + Math.max(0, sums[k]), 0);
+  const scale = Math.max(100, pos);
+  const pct = (v) => `${(100 * Math.abs(v) / scale).toFixed(2)}%`;
+  return html`
+    ${rejected.map((r) => html`<div class="note" style="border-color:oklch(62% .24 25 / .5);margin-bottom:12px"><strong class="danger">Rejected:</strong> ${r.replace(/^REJECTED \([^)]*\):\s*/, "")} <span class="label">(${REJECT[score.rejected_by] || score.rejected_by})</span></div>`)}
+    <div class="bar" role="img" aria-label="Points added: ${Math.round(pos)}">
+      ${CATS.filter(([k]) => sums[k] > 0).map(([k, label]) => html`<span class="seg-${k}" style="width:${pct(sums[k])}" title="${label}: +${sums[k]}"></span>`)}
+    </div>
+    ${sums.neg < 0 ? html`<div class="bar" style="margin-top:6px;background:transparent" role="img" aria-label="Points removed: ${-sums.neg}"><span class="seg-neg" style="width:${pct(sums.neg)}" title="Penalties: ${sums.neg}"></span></div>` : ""}
+    <div class="legend">
+      ${CATS.filter(([k]) => sums[k]).map(([k, label]) => html`<span><i class="seg-${k}"></i>${label} ${sums[k] > 0 ? "+" : ""}${sums[k]}</span>`)}
+      ${sums.neg ? html`<span><i class="seg-neg"></i>Penalties ${sums.neg}</span>` : ""}
+      <span class="tabular" style="color:var(--foreground)">= ${Math.round(score.score)} ${pos - (-sums.neg) > 100 ? "(capped at 100)" : ""}</span>
+    </div>
+    <ul class="reasons" style="margin-top:14px">
+      ${reasons.filter((r) => !r.startsWith("REJECTED")).map((r) => {
+        const x = parseReason(r);
+        return html`<li><span class="pts ${x.pts < 0 ? "neg" : ""}">${x.pts === null ? "" : (x.pts > 0 ? "+" : "") + x.pts}</span><span>${x.text}</span></li>`;
+      })}
+    </ul>`;
+}
+
+function size(n) {
+  if (!n) return "";
+  return n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+}
+
+const DOC_STATUS = {
+  ok: ["okb", "Read"], no_text: ["warnb", "No text (scanned?)"], skipped: ["muted", "Skipped"],
+  error: ["fail", "Couldn't read"], link: ["muted", "Link"],
+};
+
+function documentsCard(docs, check, source) {
+  const read = docs.filter((x) => x.status === "ok");
+  const head = html`<div class="section-head"><h2>Documents</h2><span class="label">${check
+    ? `${read.length} of ${docs.length} read · ${fmtWhen(check.checked_at)}` : "not read yet"}</span></div>`;
+  if (!check && source === "gpr") {
+    return html`<section class="card">${head}${empty("GPR files are not downloaded.",
+      "Open the registry page for the file list. Many packages live on another portal. The scanner records that link and does not log in.")}</section>`;
+  }
+  if (!check) {
+    return html`<section class="card">${head}${empty("Attachments not read yet.",
+      "Each scan reads the attachments of likely matches (statement of work, drawings, Q&A) and scores their text. Open it on SAM.gov meanwhile.")}</section>`;
+  }
+  if (!docs.length) {
+    return html`<section class="card">${head}${empty("No attachments on SAM.gov.",
+      check.status === "error" ? `Last check failed: ${check.detail || "error"}` : "This notice has no files attached.")}</section>`;
+  }
+  return html`<section class="card">${head}
+    <ul class="reasons docs">${docs.map((x) => {
+      const [cls, txt] = DOC_STATUS[x.status] || ["muted", x.status];
+      return html`<li><span class="badge ${cls}">${txt}</span><span>
+        <a href="${x.url}" target="_blank" rel="noopener noreferrer">${x.name || (x.kind === "link" ? x.url : "Attachment")}</a>
+        <span class="small muted"> ${[x.file_type && x.file_type !== "link" ? x.file_type.toUpperCase() : "", size(x.size),
+          x.chars ? `${x.chars.toLocaleString()} characters` : "", x.detail || ""].filter(Boolean).join(" · ")}</span></span></li>`;
+    })}</ul>
+    ${read.length ? html`<button class="btn ghost sm" data-doctext style="margin-top:12px">Show document text</button>
+      <div class="desc" id="doctext" hidden style="margin-top:12px"></div>` : ""}
+  </section>`;
+}
+
+/** Dec 22: a price anchor beside the line items, from award history already
+ * loaded (likely incumbent and recent comps). Facts only; nothing estimated. */
+function priceAnchor(intel, comps) {
+  const parts = [];
+  const inc = intel && Array.isArray(intel.incumbent) ? intel.incumbent[0] : null;
+  if (inc && inc.obligated != null) {
     parts.push(html`<li>Likely incumbent ${inc.name || "unknown"}: ${usd(inc.obligated)}${inc.offers != null ? ` with ${inc.offers} offer${inc.offers === 1 ? "" : "s"}` : ""} <span class="muted">(${inc.confidence || "unrated"} confidence)</span></li>`);
   }
   if (comps && comps.median_amount != null && comps.count) {
