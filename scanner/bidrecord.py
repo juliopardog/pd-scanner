@@ -689,7 +689,13 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
         if use_cache:
             hit = conn.execute(select(bid_briefs).where(bid_briefs.c.notice_id == notice_id)).first()
             if hit and hit.fingerprint == fp:
-                return hit.body
+                body = hit.body
+                if isinstance(body, str):
+                    import json
+                    body = json.loads(body)
+                # Never serve a cached brief that belongs to a different notice.
+                if isinstance(body, dict) and body.get("notice_id") == notice_id:
+                    return body
         o = conn.execute(select(opportunities).where(opportunities.c.notice_id == notice_id)).one()._mapping
         o = apply(dict(o))
         pid = _profile_id()

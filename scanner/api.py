@@ -1040,6 +1040,10 @@ def list_opportunities(
         default=False, description="true: leave out leads anyone already decided against (no-bid, not "
                                    "interested, lost, cancelled), a bot's no-bid once its hold is over "
                                    "included. Off by default (bots see everything); the dashboard sends it"),
+    notice_id: Optional[str] = Query(
+        default=None, max_length=64,
+        description="exact notice id (or an amendment alias). Returns only that notice, never other leads. "
+                    "Unknown ids return an empty list. One lead is GET /opportunities/{notice_id}."),
 ) -> dict:
     pid = _profile_id(profile)
     keep = keep_pinned is True
@@ -1075,6 +1079,14 @@ def list_opportunities(
     if pinned is not None:
         in_bucket = or_(in_bucket, pinned)
     conds = [scores.c.profile_id == pid, in_bucket, scores.c.score >= min_score]
+    if isinstance(notice_id, str) and notice_id.strip():
+        # A notice_id query used to be ignored, so the list returned unrelated leads.
+        with engine.connect() as conn:
+            exact = canonical_notice_id(conn, notice_id.strip())
+        conds.append(opportunities.c.notice_id == (exact or "__no_such_notice__"))
+        # An exact id lookup is not a board filter: keep the notice even if its
+        # bucket or deadline would hide it from the default list.
+        conds = [c for c in conds if c is not in_bucket]
     if track:
         conds.append(scores.c.track == track)
     if lane:
@@ -1112,7 +1124,7 @@ def list_opportunities(
                          opportunities.c.notice_id.in_(alias_of)))
     if updated_since:
         conds.append(opportunities.c.updated_at >= _utc_param(updated_since))
-    if open_only:
+    if open_only and not (isinstance(notice_id, str) and notice_id.strip()):
         conds.append(or_(effective_deadline.DUE.is_(None),
                          effective_deadline.DUE >= func.now(),
                          *((pinned,) if pinned is not None else ())))
@@ -1278,7 +1290,7 @@ def command_center(profile: Optional[str] = None,
         due_within_days=None, sort="deadline", labels=["bid"], exclude_labels=None, also_labels=None,
         rejected=False, mine=True, unanswered=False, linecard_match=None, has_gap=None, credit_fit=None,
         line_card_tier=None, nmr_sweet_spot=False, has_traps=False, exclude_traps=False,
-        limit=bids_limit, offset=0, sam_cancelled=None, keep_pinned=False)
+        limit=bids_limit, offset=0, sam_cancelled=None, keep_pinned=False, notice_id=None)
     return {
         "profile": pid,
         "generated_at": utcnow().isoformat(),
@@ -1303,9 +1315,16 @@ def canonical_notice_id(conn, notice_id: str) -> Optional[str]:
 def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = Depends(caller)) -> dict:
     pid = _profile_id(profile)
     with engine.connect() as conn:
+        requested = notice_id
         notice_id = canonical_notice_id(conn, notice_id) or notice_id
         opp = conn.execute(select(opportunities).where(opportunities.c.notice_id == notice_id)).first()
         if not opp:
+            raise HTTPException(404, "notice not found")
+        # An id that is itself a stored notice must never resolve to a different lead.
+        if opp.notice_id != requested and conn.execute(
+                select(opportunities.c.notice_id).where(opportunities.c.notice_id == requested)).scalar():
+            raise HTTPException(404, "notice not found")
+        if opp.notice_id != notice_id:
             raise HTTPException(404, "notice not found")
         sc = conn.execute(select(scores).where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
         fb = conn.execute(select(feedback).where(feedback.c.notice_id == notice_id)
