@@ -296,3 +296,34 @@ def test_due_shows_the_note():
     out = subprocess.run(["node", "--input-type=module", "-e", js], capture_output=True, text=True, check=True)
     yes, no = json.loads(out.stdout)
     assert "year corrected from SAM" in yes and "year corrected" not in no
+
+
+def test_work_record_precedence_over_the_corrected_notice_date():
+    """Julio's date > work-record override > fact > the notice (year corrected).
+    deadline_year_corrected is true only while the corrected notice date is shown."""
+    from scanner.db import bid_facts
+    add(PMS, RAW, POSTED, label="bid")
+    w = work_record.get(PMS)
+    assert w["due_at"].startswith("2027-01-08") and w["due_source"] == "sam"
+    assert w["deadline_year_corrected"] is True and w["raw_response_deadline"].startswith("2026-01-08")
+
+    with engine.begin() as c:
+        c.execute(insert(bid_facts).values(notice_id=PMS, author="bidsculper", kind="requirement",
+                                           summary="due: 2027-01-07T17:00:00-05:00", created_at=utcnow()))
+    w = work_record.get(PMS)
+    assert w["due_source"] == "fact" and w["due_at"].startswith("2027-01-07")
+    assert w["deadline_year_corrected"] is False
+
+    w = work_record.patch(PMS, {"due": utc(2027, 1, 9, 22)}, "bidsculper")
+    assert w["due_source"] == "work_record" and w["due_at"].startswith("2027-01-09")
+    assert w["deadline_year_corrected"] is False
+
+    with engine.begin() as c:
+        c.execute(insert(notice_watch).values(notice_id=PMS, manual_deadline=utc(2027, 1, 6, 22), manual_by="julio"))
+    w = work_record.get(PMS)
+    assert w["due_source"] == "manual" and w["due_at"].startswith("2027-01-06")
+    assert w["deadline_year_corrected"] is False
+    # the raw SAM value is still reported, and never rewritten
+    assert w["raw_response_deadline"].startswith("2026-01-08")
+    with engine.connect() as c:
+        assert ed.as_utc(c.execute(select(opportunities.c.response_deadline)).scalar_one()) == RAW
