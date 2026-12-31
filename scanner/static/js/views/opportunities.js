@@ -123,7 +123,7 @@ function row(o) {
       <span class="c-sa">${setAsideBadge(o.set_aside_code)}</span>
       <span class="c-track"><span class="small">${trackName(o.track)}</span></span>
       <span class="c-state"><span class="badge">${o.resolved_state || "—"}</span></span>
-      <span class="c-due">${due(o.response_deadline)}</span>
+      <span class="c-due">${due(o.response_deadline, { of: o })}</span>
       <span class="c-label">${o.label ? labelBadge(o.label) : o.bucket !== "interested" ? bucketBadge(o.bucket) : ""}</span>
     </div>
   </a>`;

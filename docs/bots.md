@@ -142,6 +142,11 @@ and `due_et_display` in Eastern time), `submission_method`, `set_aside`, `qa_dea
 `_et_display`), `requirements`, `team_owner`, `drafted`, `done`, `blocking`, `next_step`.
 `missing` lists the ones still empty.
 
+Wherever the API returns a lead's `response_deadline` (or `due`), it is the date to work to.
+SAM.gov sometimes carries the wrong year around New Year; the scanner then moves the date one
+year later and says so: `deadline_year_corrected` is `true` and `raw_response_deadline` is
+SAM.gov's own value. Confirm a corrected date in the solicitation before relying on it.
+
 `due` and `qa_deadline` each take the first of these that exists, and `due_source` /
 `qa_deadline_source` say which one it was:
 
@@ -150,7 +155,9 @@ and `due_et_display` in Eastern time), `submission_method`, `set_aside`, `qa_dea
    `due_override_at` show the value, who set it and when.
 3. The newest fact on the notice that states the date clearly and isn't superseded (`fact`).
    `due_fact`, `due_fact_id` and `due_fact_author` show it, used or not.
-4. The notice itself, as before (`sam`, `watch`, `gpr`, `gate`, ...).
+4. The notice itself, as before (`sam`, `watch`, `gpr`, `gate`, ...), with SAM.gov's wrong year
+   corrected. `deadline_year_corrected` is `true` only when this corrected notice date is the
+   one shown in `due`.
 
 The Q&A deadline has the same fields under `qa_deadline_...`. A fact is read only when it
 starts "Due-date check (...): real due Fri Jan 8, 2027, 5:00 PM ET" (with "Questions due

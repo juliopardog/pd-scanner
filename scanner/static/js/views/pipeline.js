@@ -17,7 +17,7 @@ function card(o) {
     <div class="small muted" style="margin-top:3px">${agency(o)} ${originBadge(o)} ${nmrBadge(o)} ${trapBadges(o.traps)} ${linecardBadges(o.linecard)}</div>
     ${o.sam_cancelled_at && o.label !== "cancelled" ? html`<div style="margin-top:6px">${samCancelledBadge(o)}</div>` : ""}
     ${compsLine(o.comps)}
-    <div class="row" style="margin-top:8px;justify-content:space-between">${due(o.response_deadline)}<span class="label tabular">score ${Math.round(o.score)}</span></div>
+    <div class="row" style="margin-top:8px;justify-content:space-between">${due(o.response_deadline, { of: o })}<span class="label tabular">score ${Math.round(o.score)}</span></div>
     <label class="sr-only" for="mv-${o.notice_id}">Move to</label>
     <select class="input" id="mv-${o.notice_id}" data-move="${o.notice_id}">
       <option value="">Move to…</option>

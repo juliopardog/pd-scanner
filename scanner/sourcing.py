@@ -32,6 +32,7 @@ from typing import Any, Iterable, Optional
 from sqlalchemy import select
 
 from .db import as_utc, distributor_lines, engine, notice_summaries, opportunities, scores
+from .effective_deadline import DUE, apply, effective
 
 STATUSES = ("all_sourceable", "needs_second_distributor", "locked_channel", "unknown")
 LABELS = {"all_sourceable": "All sourceable", "needs_second_distributor": "Needs second distributor",
@@ -183,7 +184,7 @@ def request_text(opp: dict, summary: dict, brands: list[str], distributor: str, 
     """The quote request BidSculper would send, in plain words. Only facts from
     the summary; nothing invented."""
     items = [i for i in (summary.get("line_items") or []) if isinstance(i, dict) and i.get("item")]
-    due = as_utc(opp.get("response_deadline"))
+    due = as_utc(effective(opp.get("response_deadline"), opp.get("posted_at"))[0])
     lines = [f"Quote request for {distributor}: {opp.get('title') or opp['notice_id']}",
              f"Solicitation: {opp.get('solicitation_number') or opp['notice_id']}"
              + (f", quotes due {due.strftime('%b %d, %Y %H:%M UTC')}" if due else ""), "",
@@ -226,8 +227,8 @@ def stage_quote_requests(profiles: Optional[dict] = None, now: Optional[datetime
             .join(notice_summaries, notice_summaries.c.notice_id == opportunities.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)), scores.c.bucket == "interested",
                    scores.c.track.in_(QUOTE_TRACKS),
-                   opportunities.c.response_deadline.is_not(None), opportunities.c.response_deadline >= now)
-            .order_by(opportunities.c.response_deadline)).all()
+                   DUE.is_not(None), DUE >= now)
+            .order_by(DUE)).all()
         reps = {r.name: r.rep_email for r in conn.execute(
             select(distributor_lines.c.name, distributor_lines.c.rep_email)
             .where(distributor_lines.c.status == "active"))}
@@ -237,7 +238,7 @@ def stage_quote_requests(profiles: Optional[dict] = None, now: Optional[datetime
     seen: set[str] = set()
     todo = []
     for r in rows:
-        o = dict(r._mapping)
+        o = apply(dict(r._mapping))
         if o["notice_id"] in seen or o["sv"] != o["version"] or not isinstance(o["summary"], dict):
             continue
         seen.add(o["notice_id"])
@@ -338,13 +339,13 @@ def stage_sources_sought(profiles: Optional[dict] = None, now: Optional[datetime
     with engine.connect() as conn:
         rows = conn.execute(
             select(opportunities.c.notice_id, opportunities.c.title, opportunities.c.version,
-                   opportunities.c.response_deadline, opportunities.c.solicitation_number,
+                   DUE, opportunities.c.solicitation_number,
                    opportunities.c.type, scores.c.profile_id)
             .join(scores, scores.c.notice_id == opportunities.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)), scores.c.pursuit == "capture",
                    scores.c.bucket.in_(["interested", "maybe"]), scores.c.track.in_(RESEARCH_TRACKS),
-                   opportunities.c.response_deadline.is_not(None), opportunities.c.response_deadline >= now)
-            .order_by(opportunities.c.response_deadline)).all()
+                   DUE.is_not(None), DUE >= now)
+            .order_by(DUE)).all()
         labels = {pid: _latest_labels(conn, pid) for pid in profiles}
     seen: set[str] = set()
     for r in rows:

@@ -92,6 +92,7 @@ def plan(profile_id: Optional[str] = None, now: Optional[datetime] = None,
         ids = list(active)
         opps = {r.notice_id: r for r in conn.execute(
             select(opportunities.c.notice_id, opportunities.c.title, opportunities.c.response_deadline,
+                   opportunities.c.posted_at,   # both raw: readiness corrects a wrong year
                    opportunities.c.source).where(opportunities.c.notice_id.in_(ids)))}
         dues = rd._effective_due(conn, opps)
         states = rd._rows_by_id(conn, opportunity_readiness, ids)

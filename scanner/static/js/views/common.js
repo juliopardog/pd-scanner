@@ -106,7 +106,7 @@ export function pickCard(o, { actions = true, pursuing = false, status = pursuin
         ${fastWinBadge(o)} ${setAsideBadge(o.set_aside_code)}
         <span class="badge track">${trackName(o.track)}</span>
         <span class="badge">${place(o)}</span>
-        ${due(o.response_deadline, { long: true })}
+        ${due(o.response_deadline, { long: true, of: o })}
         <span data-label-slot>${labelBadge(o.label)}</span>
         ${waitingBadge(o)}
         ${samCancelledBadge(o)}

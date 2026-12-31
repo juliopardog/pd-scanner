@@ -52,6 +52,7 @@ from .db import (
     as_utc, document_gates, engine, feedback, notice_documents, opportunities, scores,
     site_visit_alerts as sv_table, utcnow,
 )
+from .effective_deadline import DUE, NOTE, effective
 
 ET = ZoneInfo("America/New_York")
 CAPTURE_TYPES_DEFAULT = ("Sources Sought", "Presolicitation", "Special Notice")
@@ -440,7 +441,7 @@ def evaluate(opp: dict, docs: str, cfg: dict, pursuit: str = "bid", lane: Option
         elif tr["count"] >= int(cfg["multi_trade"]["review_at"]):
             add("MULTI_TRADE", f"{tr['count']} core trades ({names}): check who self-performs what")
 
-    dl = as_utc(opp.get("response_deadline"))
+    dl = as_utc(effective(opp.get("response_deadline"), opp.get("posted_at"))[0])
     deadline_fail = False
     if dl is not None:
         days = (dl - now).total_seconds() / 86400
@@ -550,7 +551,7 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None,
             if config(profile) is None:
                 continue
             labels = _latest_labels(conn, pid)
-            q = (select(scores.c.notice_id, scores.c.bucket, scores.c.rejected_by, opportunities.c.response_deadline)
+            q = (select(scores.c.notice_id, scores.c.bucket, scores.c.rejected_by, DUE)
                  .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
                  .where(scores.c.profile_id == pid))
             if notice_ids is not None:
@@ -595,7 +596,8 @@ def run(profiles: dict[str, dict], notice_ids: Optional[list[str]] = None, force
                                                    CAPTURE_TYPES_DEFAULT else "bid")
         lane = sc.lane if sc else None
         h = _hash(opp.get("title"), opp.get("description"), hashlib.sha256(docs.encode()).hexdigest(),
-                  opp.get("response_deadline"), pursuit, lane, cfg, today.isoformat())
+                  effective(opp.get("response_deadline"), opp.get("posted_at"))[0], pursuit, lane, cfg,
+                  today.isoformat())
         if prev == h and not force:
             stats["unchanged"] += 1
             continue
@@ -720,9 +722,11 @@ def _sv_line(a: dict, opp: dict) -> str:
     extra = {"CONFLICT": " (wording conflicts: mandatory AND optional)",
              "multiple": " (several dates listed)",
              "mentioned": " (attendance not stated: check the notice)"}.get(a["status"], "")
-    due = as_utc(opp.get("response_deadline"))
+    due, corrected = effective(opp.get("response_deadline"), opp.get("posted_at"))
+    due = as_utc(due)
+    offers = f"offers due {due:%Y-%m-%d}" + (f" ({NOTE})" if corrected else "") if due else "no deadline"
     lines = [f"{a['tier'].upper()} site visit {when} ({days}){extra}: {opp.get('title')}",
-             f"    {opp.get('solicitation_number') or ''} · " + (f"offers due {due:%Y-%m-%d}" if due else "no deadline")]
+             f"    {opp.get('solicitation_number') or ''} · " + offers]
     if a.get("snippet"):
         lines.append(f'    "{a["snippet"]}"')
     lines.append(f"    {opp.get('link') or ''}")

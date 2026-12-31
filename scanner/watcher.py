@@ -82,6 +82,7 @@ from .db import (
     as_utc, engine, feedback, notice_documents, notice_watch, opportunities, runs, scores, utcnow,
     watch_events,
 )
+from .effective_deadline import DUE
 from .merge import remember_alias
 from .samcalls import KEYLESS, CallCounter
 
@@ -473,7 +474,7 @@ def tracked(profiles: dict[str, dict], now: Optional[datetime] = None,
                 continue
             labels = _latest_labels(conn, pid)
             cutoff = now - timedelta(days=int(cfg["grace_days"]))
-            q = (select(opportunities.c.notice_id, opportunities.c.response_deadline, scores.c.bucket,
+            q = (select(opportunities.c.notice_id, DUE, scores.c.bucket,
                         scores.c.rejected_by, scores.c.score, notice_watch.c.manual_deadline,
                         notice_watch.c.status, notice_watch.c.last_checked_at,
                         opportunities.c.sam_cancelled_at)

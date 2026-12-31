@@ -20,6 +20,7 @@ from sqlalchemy import and_, not_, or_, select, true, update
 
 from .config import settings
 from .db import as_utc, engine, feedback, opportunities, utcnow
+from .effective_deadline import API_COLUMNS, row_fields
 
 REJECTION_LABELS = ("not_interested", "no_bid", "lost", "not_useful")
 
@@ -78,7 +79,7 @@ def recent(hours: float = 24, profile_id: Optional[str] = None, limit: int = 100
         window = or_(window, and_(feedback.c.created_at > cutoff, feedback.c.label.in_(REJECTION_LABELS)))
     q = (select(feedback.c.id, feedback.c.notice_id, feedback.c.label, feedback.c.note, feedback.c.author,
                 feedback.c.created_at, feedback.c.undone_at, feedback.c.undone_by, opportunities.c.title,
-                opportunities.c.solicitation_number, opportunities.c.response_deadline)
+                opportunities.c.solicitation_number, *API_COLUMNS)
          .join(opportunities, opportunities.c.notice_id == feedback.c.notice_id)
          .where(feedback.c.author.notin_(_owners()), window))
     if profile_id:
@@ -97,6 +98,7 @@ def recent(hours: float = 24, profile_id: Optional[str] = None, limit: int = 100
             "kind": "status", "id": r.id, "notice_id": r.notice_id, "title": r.title,
             "solicitation_number": r.solicitation_number,
             "response_deadline": as_utc(r.response_deadline).isoformat() if r.response_deadline else None,
+            **row_fields(r),
             "status": r.label, "by": r.author, "note": (r.note or "")[:300],
             "at": at.isoformat() if at else None, "held": h,
             "counts_at": (at + timedelta(hours=settings.bot_hold_hours)).isoformat() if h and at else None,

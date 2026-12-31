@@ -2,9 +2,10 @@
 
 Kinds: DUE, QUESTIONS, SITE_VISIT, AMENDMENT_ACK, ORAL, OTHER. Fed from:
 
-* DUE: SAM's response deadline. The amendment watcher's latest snapshot (Gap 2)
-  wins over the CSV/API row when it is newer. Your hand-entered due date (the
-  watcher's "Your own values") is a manual DUE.
+* DUE: SAM's response deadline (a wrong year is corrected, scanner/effective_deadline.py).
+  The amendment watcher's latest snapshot (Gap 2) wins over the CSV/API row
+  when it is newer. Your hand-entered due date (the watcher's "Your own values")
+  is a manual DUE.
 * QUESTIONS / SITE_VISIT: the document gate's extraction (Gap 4).
 * ORAL / AMENDMENT_ACK: dates next to `deadlines.extract` regexes in the
   description + attachment text. When the watcher has seen an amendment and no
@@ -49,6 +50,7 @@ from .db import (
     as_utc, deadline_alerts, document_gates, engine, notice_deadlines, notice_watch, opportunities, scores,
     utcnow,
 )
+from .effective_deadline import DUE, NOTE, effective
 
 ET = ZoneInfo("America/New_York")
 
@@ -127,21 +129,30 @@ def _due(conn, opp: dict) -> Optional[dict]:
     w = dict(w._mapping) if w else {}
     snap = w.get("snapshot") or {}
     origin = "gpr" if (opp.get("source") or "") == "gpr" else "sam"
-    at, conf, note, source = as_utc(opp.get("response_deadline")), "HIGH", None, origin
+    raw, conf, note, source = as_utc(opp.get("response_deadline")), "HIGH", None, origin
+    at, corrected = effective(raw, opp.get("posted_at"))
     sam_at = snap.get("response_deadline")
-    if sam_at and (at is None or (as_utc(w.get("last_ok_at")) or datetime.min.replace(tzinfo=timezone.utc))
+    if sam_at and (raw is None or (as_utc(w.get("last_ok_at")) or datetime.min.replace(tzinfo=timezone.utc))
                    >= (as_utc(opp.get("updated_at")) or datetime.min.replace(tzinfo=timezone.utc))):
         try:
-            at = as_utc(datetime.fromisoformat(sam_at))
+            seen = as_utc(datetime.fromisoformat(sam_at))
+            if seen != raw:         # a date the row does not have yet: judge it by its own posting date
+                posted = snap.get("latest_posted")
+                at, corrected = effective(seen, datetime.fromisoformat(posted) if posted else opp.get("posted_at"))
+                raw = seen
             conf, note, source = (w.get("deadline_confidence") or "HIGH"), w.get("deadline_note"), "watch"
         except ValueError:
             pass
     if at is None:
         return None
+    if corrected:
+        said = f"{NOTE} (SAM.gov says {raw.astimezone(ET):%Y-%m-%d})"
+        note = f"{note}; {said}" if note else said
     return {"kind": "DUE", "slot": "", "at": at, "confidence": conf, "source": source,
             "label": LABEL["DUE"], "note": note, "amendment": w.get("manual_amendment_number")
             if w.get("manual_amendment_number") is not None else w.get("amendment_number"),
-            "manual_at": as_utc(w.get("manual_deadline"))}
+            "manual_at": as_utc(w.get("manual_deadline")),
+            "raw_at": raw, "year_corrected": corrected}
 
 
 def _text_dates(text: str, rx: str, cfg: dict) -> Optional[tuple[datetime, str, Optional[str], str]]:
@@ -360,8 +371,8 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
     now = now or datetime.now(timezone.utc)
     out: list[str] = []
     with engine.connect() as conn:
-        open_ = or_(opportunities.c.response_deadline.is_(None),
-                    opportunities.c.response_deadline >= now - timedelta(days=1))
+        open_ = or_(DUE.is_(None),
+                    DUE >= now - timedelta(days=1))
         for pid, p in profiles.items():
             cfg = config(p)
             if cfg is None:

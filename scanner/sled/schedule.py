@@ -17,6 +17,7 @@ from sqlalchemy import func, or_, select
 
 from ..config import settings
 from ..db import as_utc, engine, opportunities, sled_sync_runs, utcnow
+from ..effective_deadline import DUE
 from . import PORTALS
 
 TRIGGER = "worker"
@@ -99,7 +100,7 @@ def system_status(now: Optional[datetime] = None) -> dict:
                         for s in statuses)
         open_n = conn.execute(select(func.count()).select_from(opportunities).where(
             opportunities.c.source.in_(tuple(PORTALS)),
-            or_(opportunities.c.response_deadline.is_(None), opportunities.c.response_deadline >= now))
+            or_(DUE.is_(None), DUE >= now))
         ).scalar() or 0
     runs = [r for r in states.values() if r]
     latest = max((r["started_at"] for r in runs), default=None)

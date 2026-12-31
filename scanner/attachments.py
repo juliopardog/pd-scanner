@@ -58,6 +58,7 @@ from .db import (
     as_utc, attachment_sync_runs, engine, feedback, gpr_events, lead_attachments, notice_aliases,
     notice_documents, opportunities, scores, utcnow,
 )
+from .effective_deadline import DUE
 
 log = logging.getLogger(__name__)
 
@@ -869,7 +870,7 @@ def select_notices(conn, *, notice_id: Optional[str] = None, source: str = "all"
     if min_score is not None:
         q = q.where(best.c.best >= float(min_score))
     if active_only:
-        q = q.where(or_(opportunities.c.response_deadline.is_(None), opportunities.c.response_deadline >= now),
+        q = q.where(or_(DUE.is_(None), DUE >= now),
                     opportunities.c.sam_cancelled_at.is_(None), opportunities.c.sam_archived_at.is_(None),
                     or_(opportunities.c.active.is_(None), func.lower(opportunities.c.active) != "no"))
     order = [func.coalesce(best.c.best, -1e9).desc(), opportunities.c.posted_at.desc(), opportunities.c.notice_id]
