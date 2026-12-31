@@ -101,6 +101,7 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | SBA NMR sweet spot and trap badges | `scanner/nmr.py`, `scanner/traps.py` |
 | Manual ingest (bots push a lead) | `scanner/manual_ingest.py`, `POST /opportunities/ingest` |
 | Shared bid record, statuses, brief | `scanner/bidrecord.py`, `scanner/record_api.py` |
+| Contract work record, due / Q&A date overrides and the order they apply (`pick_effective`), dates read from facts | `scanner/work_record.py`, `scanner/fact_dates.py` |
 | Bot holds, recap, undo | `scanner/botmoves.py` |
 | Wrong-year SAM deadlines: the effective deadline (use `DUE` / `effective()`, never the raw column, to filter, sort or show a due date) | `scanner/effective_deadline.py` |
 | Deadlines and alerts | `scanner/deadlines.py`, `scanner/alerting.py`, `scanner/notify.py` |

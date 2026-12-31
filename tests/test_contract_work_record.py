@@ -151,8 +151,8 @@ def test_partial_update_keeps_other_fields_and_history(client):
     assert counts()["contract_work_record_history"] == before
 
 
-@pytest.mark.parametrize("field", ["solicitation_number", "agency", "set_aside", "due", "due_at", "status",
-                                   "label", "qa_deadline", "updated_by", "whatever"])
+@pytest.mark.parametrize("field", ["solicitation_number", "agency", "set_aside", "due_at", "status",
+                                   "label", "due_override", "qa_deadline_at", "updated_by", "whatever"])
 def test_unknown_and_lead_fields_rejected(client, field):
     add_notice()
     r = client.patch("/opportunities/N1/work-record", headers=BOT, json={field: "x", "done": "y"})
