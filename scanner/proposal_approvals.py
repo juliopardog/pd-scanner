@@ -20,6 +20,7 @@ from typing import Optional
 from sqlalchemy import insert, select, update
 
 from .db import action_events, action_items, opportunities, utcnow
+from .effective_deadline import DUE
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ def stage(conn, proposal: dict) -> Optional[int]:
     if proposal.get("status") not in WANTED:
         return None
     nid = proposal["notice_id"]
-    opp = conn.execute(select(opportunities.c.title, opportunities.c.response_deadline,
+    opp = conn.execute(select(opportunities.c.title, DUE,
                               opportunities.c.version).where(opportunities.c.notice_id == nid)).first()
     who = _bot(proposal["author"])
     word = WORDS[proposal["status"]]

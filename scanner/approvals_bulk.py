@@ -34,6 +34,7 @@ from sqlalchemy import select
 
 from . import actions
 from .db import action_items, as_utc, engine, opportunities, scores
+from .effective_deadline import DUE
 
 MARKED = ("bid", "research", "interested")
 HARD_REJECTS = {"restricted_vehicle": "holders-only contract vehicle",
@@ -60,7 +61,7 @@ def dead_leads(conn, notice_ids: Iterable[str], now: Optional[datetime] = None,
             if nid in ids and (nid not in labels or label in MARKED):
                 labels[nid] = label
     out: dict[str, str] = {}
-    deadlines = dict(conn.execute(select(opportunities.c.notice_id, opportunities.c.response_deadline)
+    deadlines = dict(conn.execute(select(opportunities.c.notice_id, DUE)
                                   .where(opportunities.c.notice_id.in_(ids))).all())
     rejected: dict[str, list[str]] = {}
     for nid, by in conn.execute(select(scores.c.notice_id, scores.c.rejected_by)

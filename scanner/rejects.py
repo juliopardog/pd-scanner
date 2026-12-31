@@ -18,6 +18,7 @@ from typing import Optional
 from sqlalchemy import or_, select
 
 from .db import as_utc, engine, opportunities, scores
+from .effective_deadline import API_COLUMNS, DUE, row_fields
 from .untrusted import label
 
 KINDS = ("clearance", "restricted_vehicle", "finalist")
@@ -48,11 +49,11 @@ def recent(profile_id: str, limit: int = 20, now: Optional[datetime] = None) -> 
     with engine.connect() as conn:
         rows = conn.execute(
             select(scores.c.notice_id, scores.c.rejected_by, scores.c.reasons, scores.c.scored_at,
-                   opportunities.c.title, opportunities.c.response_deadline, opportunities.c.department)
+                   opportunities.c.title, *API_COLUMNS, opportunities.c.department)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id == profile_id,
                    scores.c.rejected_by.in_(["out_of_capability", "restricted_vehicle", "finalist"]),
-                   or_(opportunities.c.response_deadline.is_(None), opportunities.c.response_deadline >= now))
+                   or_(DUE.is_(None), DUE >= now))
         ).all()
     counts = {k: 0 for k in KINDS}
     items = []
@@ -66,7 +67,7 @@ def recent(profile_id: str, limit: int = 20, now: Optional[datetime] = None) -> 
         due = as_utc(r.response_deadline)
         items.append({"notice_id": r.notice_id, "title": r.title, "agency": r.department, "kind": k,
                       "reason": _reason(r.reasons, r.rejected_by)[:400],
-                      "response_deadline": due.isoformat() if due else None})
+                      "response_deadline": due.isoformat() if due else None, **row_fields(r)})
     far = "9999"
     items.sort(key=lambda i: (i["response_deadline"] or far, i["notice_id"]))
     return label({"profile": profile_id, "counts": counts, "total": sum(counts.values()), "items": items[:limit]},

@@ -39,6 +39,7 @@ from .config import settings
 from .db import (
     as_utc, document_checks, engine, notice_summaries, opportunities, scores, utcnow,
 )
+from .effective_deadline import DUE
 from .jev import _doc_excerpts, build_state, doc_chars_for, lead_doc_chars
 from .leads import LEAD_SOURCES
 
@@ -248,10 +249,10 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
     with engine.connect() as conn:
         rows = conn.execute(
             select(scores.c.notice_id, scores.c.score, scores.c.bucket, opportunities.c.version,
-                   opportunities.c.response_deadline, opportunities.c.source)
+                   DUE, opportunities.c.source)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)), scores.c.bucket.in_(["interested", "maybe"]),
-                   or_(opportunities.c.response_deadline.is_(None), opportunities.c.response_deadline >= now))
+                   or_(DUE.is_(None), DUE >= now))
         ).all()
         checks = {r.notice_id: (r.notice_version, r.chars or 0) for r in conn.execute(select(document_checks))}
         lead_chars = lead_doc_chars(conn)

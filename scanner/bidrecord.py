@@ -24,6 +24,7 @@ from .db import (
     feedback, opportunities, rejections, scores,
     status_proposals, utcnow, watch_events,
 )
+from .effective_deadline import API_COLUMNS, DUE, NOTE, api_fields, apply, row_fields
 
 FACT_KINDS = (
     "award_history",      # who won similar work before, sizes, set-asides
@@ -569,7 +570,8 @@ def julio_answered():
 
 # Bump when the brief's shape or labeling changes, so bots holding an old ETag
 # fetch the new form even if nothing about the bid changed.
-BRIEF_FORMAT = 7   # 5: line card; 6: line-card tier (direct / shared / none); 7: job summary + review plan
+BRIEF_FORMAT = 8   # 5: line card; 6: line-card tier (direct / shared / none); 7: job summary + review plan;
+                   # 8: deadline_year_corrected + raw_response_deadline
 
 
 def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) -> str:
@@ -577,7 +579,7 @@ def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) ->
     # The watcher logging an attachment change can turn notice facts stale.
     parts.append(conn.execute(select(func.max(watch_events.c.id))
                               .where(watch_events.c.notice_id == notice_id)).scalar())
-    o = conn.execute(select(opportunities.c.version, opportunities.c.updated_at, opportunities.c.response_deadline,
+    o = conn.execute(select(opportunities.c.version, opportunities.c.updated_at, DUE,
                             opportunities.c.sam_cancelled_at, opportunities.c.amended_at)
                      .where(opportunities.c.notice_id == notice_id)).first()
     parts += list(o) if o else [None]
@@ -687,6 +689,7 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
             if hit and hit.fingerprint == fp:
                 return hit.body
         o = conn.execute(select(opportunities).where(opportunities.c.notice_id == notice_id)).one()._mapping
+        o = apply(dict(o))
         pid = _profile_id()
         sc = conn.execute(select(scores).where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
         facts = [fact_row(r) for r in conn.execute(
@@ -740,7 +743,7 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
                 # SAM.gov cancelled the solicitation (watcher.py). The lead stays; set or propose "cancelled".
                 "sam_cancelled_at": _iso(o.get("sam_cancelled_at")),
                 "sam_cancel_reason": o.get("sam_cancel_reason"),
-            }.items() if v},
+            }.items() if v} | api_fields(o["raw_response_deadline"], o["deadline_year_corrected"]),
             "sam_cancelled": o.get("sam_cancelled_at") is not None,
             "fit": ({"score": round(sc.score) if sc.score is not None else None, "bucket": sc.bucket,
                      "track": sc.track, "lane": sc.lane, "pursuit": sc.pursuit,
@@ -803,7 +806,8 @@ def brief_text(b: dict) -> str:
                  x for x in (n.get("solicitation_number"), n.get("agency"), n.get("type"),
                              n.get("set_aside") and f"set-aside {n['set_aside']}",
                              n.get("naics") and f"NAICS {n['naics']}", n.get("place"),
-                             n.get("due") and f"due {n['due']}") if x))]
+                             n.get("due") and f"due {n['due']}"
+                             + (f" ({NOTE})" if n.get("deadline_year_corrected") else "")) if x))]
     if n.get("link"):
         lines.append(n["link"])
     if b.get("sam_cancelled"):
@@ -923,7 +927,7 @@ def needs_julio(limit: int = 200, rundown: bool = False) -> dict:
                                     bid_facts.c.superseded_by_id.is_(None)).order_by(bid_facts.c.id))]
         ids = sorted({p["notice_id"] for p in props} | {q["notice_id"] for q in qs})
         opps = {r.notice_id: r for r in conn.execute(
-            select(opportunities.c.notice_id, opportunities.c.title, opportunities.c.response_deadline,
+            select(opportunities.c.notice_id, opportunities.c.title, *API_COLUMNS,
                    opportunities.c.solicitation_number, opportunities.c.sam_cancelled_at)
             .where(opportunities.c.notice_id.in_(ids)))} if ids else {}
         items = []
@@ -933,6 +937,7 @@ def needs_julio(limit: int = 200, rundown: bool = False) -> dict:
                 "notice_id": nid, "title": o.title if o else nid,
                 "solicitation_number": o.solicitation_number if o else None,
                 "due": _iso(o.response_deadline) if o else None,
+                **(row_fields(o) if o else api_fields(None, False)),
                 "sam_cancelled_at": _iso(o.sam_cancelled_at) if o else None,
                 "status": julio_status(conn, nid),
                 "proposals": [p for p in props if p["notice_id"] == nid],

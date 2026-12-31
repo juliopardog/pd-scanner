@@ -16,6 +16,7 @@ from .config import load_profiles, settings
 from .db import (
     annotations, as_utc, engine, feedback, opportunities, scores, webhook_cursors,
 )
+from .effective_deadline import DUE
 from .notify import send_webhook, webhook_wants
 
 EVENT = "newtab.backlog"
@@ -56,14 +57,14 @@ def unscoped(profile_id: str, now: Optional[datetime] = None, profile: Optional[
     fb = feedback.alias("fb_latest")
     with engine.connect() as conn:
         rows = conn.execute(
-            select(opportunities.c.notice_id, opportunities.c.response_deadline,
+            select(opportunities.c.notice_id, DUE,
                    opportunities.c.active, scores.c.bucket, fb.c.label)
             .join(scores, and_(scores.c.notice_id == opportunities.c.notice_id,
                                scores.c.profile_id == profile_id))
             .outerjoin(latest, latest.c.notice_id == opportunities.c.notice_id)
             .outerjoin(fb, fb.c.id == latest.c.fid)
-            .where(or_(opportunities.c.response_deadline.is_(None),
-                       opportunities.c.response_deadline >= now))
+            .where(or_(DUE.is_(None),
+                       DUE >= now))
         ).all()
     # Dec 22: only a CURRENT analyst fit note takes a lead off the backlog. A note
     # written before the notice's latest amendment is stale, so the lead comes back.

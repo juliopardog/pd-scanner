@@ -36,6 +36,7 @@ from .db import (
     annotations, as_utc, document_checks, engine, feedback, opportunities, prescreen_results, scores,
     status_proposals, utcnow,
 )
+from .effective_deadline import DUE
 from .jev import doc_chars_for, lead_doc_chars
 from .leads import LEAD_SOURCES
 
@@ -297,10 +298,10 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
     far = datetime.max.replace(tzinfo=timezone.utc)
     with engine.connect() as conn:
         rows = conn.execute(
-            select(scores.c.notice_id, scores.c.profile_id, opportunities.c.response_deadline)
+            select(scores.c.notice_id, scores.c.profile_id, DUE)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)), scores.c.bucket.in_(["interested", "maybe"]),
-                   or_(opportunities.c.response_deadline.is_(None), opportunities.c.response_deadline >= now))
+                   or_(DUE.is_(None), DUE >= now))
         ).all()
         marks = set()
         for pid in profiles:

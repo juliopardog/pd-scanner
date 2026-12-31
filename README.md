@@ -282,10 +282,18 @@ The estimate is on the notice page (Contract value), in webhooks (`value`) and a
 `GET /opportunities/{id}/value`. Recompute it now with `python -m scanner value [--notice ID] [--force]`.
 
 **Deadline ladder.** Each notice keeps its dated obligations, from these sources:
-- `DUE`: SAM's response deadline. The amendment watcher's value wins when it is newer, and your own due date wins over both.
+- `DUE`: SAM's response deadline, with a wrong year corrected (below). The amendment watcher's value wins when it is newer, and your own due date wins over both.
 - `QUESTIONS` and `SITE_VISIT`: from the document gate.
 - `ORAL` and `AMENDMENT_ACK`: from dates next to the `deadlines.extract` phrases. Once the watcher has seen an amendment, `AMENDMENT_ACK` is also "acknowledge amendment N with the offer".
 - `OTHER`: entered by hand on the notice page (`POST /opportunities/{id}/deadlines`).
+
+**Wrong year on SAM.gov.** Around New Year, contracting officers type the old year (posted
+2026-12-28, due 2026-01-08). When the deadline is before the posting date, and the same date one
+year later is after the posting date by 120 days or less, the scanner uses the later date
+everywhere (scoring, open lists, alerts, Readiness, work record). SAM's own value stays stored and
+is returned as `raw_response_deadline`, with `deadline_year_corrected: true`; the dashboard says
+"year corrected from SAM". Your hand-entered date still wins. The rule is in
+`scanner/effective_deadline.py`.
 
 A changed date supersedes the old one and keeps it as history. Your hand-entered dates are never overwritten: a different SAM value is logged as "reported". For notices labelled **Bid**, email + webhook alerts (`event: opportunity.deadline`) go out at 7 days, 72 h, 24 h and 4 h before each deadline:
 - each milestone (notice + kind + deadline time + threshold) is emailed **at most once**, and only the tightest threshold crossed is sent. The deadline row being re-created with the same time (a re-sync, a supersede) does not count as new;

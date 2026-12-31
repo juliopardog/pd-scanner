@@ -29,6 +29,7 @@ from .db import (
     as_utc, distributor_quotes, engine, feedback, notice_deadlines, notice_watch, opportunities,
     opportunity_hygiene_audit, opportunity_readiness, scores, submitted_bids, utcnow,
 )
+from . import effective_deadline
 from .untrusted import label as label_untrusted
 
 ET = ZoneInfo("America/New_York")
@@ -219,7 +220,8 @@ def _effective_due(conn, opps: dict[str, Any]) -> dict[str, tuple[Optional[datet
     2. An active manual DUE row in `notice_deadlines` (slot ""), for a notice with no watch row.
        With a watch row present, manual_deadline is authoritative: an empty one means the
        manual DUE was cleared and sync_notice is about to supersede that row.
-    3. The posted response deadline (`opportunities.response_deadline`).
+    3. The posted response deadline (`opportunities.response_deadline`), with a wrong
+       year from SAM corrected (scanner/effective_deadline.py).
     """
     ids = list(opps)
     if not ids:
@@ -234,7 +236,7 @@ def _effective_due(conn, opps: dict[str, Any]) -> dict[str, tuple[Optional[datet
             notice_deadlines.c.source == "manual"))}
     out: dict[str, tuple[Optional[datetime], str]] = {}
     for nid, opp in opps.items():
-        posted = as_utc(opp.response_deadline)
+        posted = as_utc(effective_deadline.of(opp)[0])
         posted_src = "gpr" if (getattr(opp, "source", None) or "") == "gpr" else "sam"
         if watch.get(nid) is not None:
             out[nid] = (as_utc(watch[nid]), "manual")
@@ -333,7 +335,8 @@ def _item(opp, fb, state, quote_statuses: list[str], submitted: bool, ever_activ
           quick: Optional[dict] = None) -> dict:
     raw = fb.label if fb is not None else None
     status = normalize_status(raw)
-    posted = as_utc(opp.response_deadline)
+    posted, corrected = effective_deadline.of(opp)
+    posted = as_utc(posted)
     deadline, deadline_source = due if due is not None else (posted, "sam" if posted is not None else "none")
     exact = _exact_hours(deadline, now)
     archived = bool(state is not None and state.hygiene_archived)
@@ -356,6 +359,7 @@ def _item(opp, fb, state, quote_statuses: list[str], submitted: bool, ever_activ
         "deadline_source": deadline_source,
         "is_manual_deadline": deadline_source == "manual",
         "posted_response_deadline": _iso(posted),
+        **effective_deadline.api_fields(opp.response_deadline, corrected and deadline_source != "manual"),
         "deadline_et": format_et(deadline),
         "hours_to_deadline": hours_to_deadline(deadline, now),
         "countdown_label": countdown_label(deadline, now),
