@@ -476,6 +476,23 @@ his record back as it was. If the bid isn't in the scanner yet, add it with
 works for a quick note (`title`, optional `notice_id`, `agency`, `solicitation_number`,
 `url`, `deadline`) and keeps the flat lead score it always has.
 
+The answer has a `kind`. A Sources Sought, RFI, presolicitation, special notice or other
+market research notice is a `response`, not a `bid`: its status becomes `research` (never
+`bid`), it shows in the Brief under Market research as "Response sent", and no award is
+watched for it. The scanner works this out from the notice type, title and solicitation
+number; you don't send it.
+
+When a submitted bid has gone quiet and no award can be found, mark it stale. It leaves
+the Submitted count; its status, record and award watch stay. DELETE puts it back:
+
+```
+PUT /opportunities/{id}/submitted/stale
+{"note": "optional, up to 500 characters"}
+DELETE /opportunities/{id}/submitted/stale
+```
+
+It answers 404 if the bid isn't marked submitted, and 409 for a market research response.
+
 ### Ingest one SLED portal alert
 
 Send JSON to `POST /opportunities/ingest/email` (also available under `/api`) with
@@ -529,7 +546,8 @@ Nothing on the existing lead is rewritten: not the title, not the score, not a
 bid or no-bid. Titles and solicitation numbers in the response are agency text.
 
 You can read submitted bids back, price included: `GET /opportunities/{id}/submitted`
-for one, `GET /submitted-bids` for all of them, newest first. Titles and award winners
+for one, `GET /submitted-bids` for all of them, newest first: `items` are bids,
+`responses` are market research responses, and `stale` are bids marked stale. Titles and award winners
 there are agency text, listed in `untrusted_fields`.
 
 ### Pin a lead you track by hand

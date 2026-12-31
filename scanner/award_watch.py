@@ -22,7 +22,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Callable, Optional
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, or_, select, update
 
 from .awards import BudgetExhausted
 from .db import award_watch, engine, opportunities, submitted_bids, utcnow
@@ -254,7 +254,8 @@ def check(notice_id: str, profile: dict, usa=None, cfg: Optional[dict] = None,
 
 def due(now: Optional[datetime] = None) -> list[str]:
     """Submitted bids to look at now: not settled, not dismissed, not checked in
-    the last RECHECK_HOURS, and sent within WATCH_DAYS."""
+    the last RECHECK_HOURS, and sent within WATCH_DAYS. Market research responses are
+    skipped (no award comes from them); stale bids are still watched."""
     from .db import as_utc
     now = now or datetime.now(timezone.utc)
     cutoff = (now.date() - timedelta(days=WATCH_DAYS)).isoformat()
@@ -263,7 +264,8 @@ def due(now: Optional[datetime] = None) -> list[str]:
         rows = c.execute(select(submitted_bids.c.notice_id, award_watch.c.state, award_watch.c.checked_at)
                          .select_from(submitted_bids.outerjoin(
                              award_watch, award_watch.c.notice_id == submitted_bids.c.notice_id))
-                         .where(submitted_bids.c.submitted_on >= cutoff)
+                         .where(submitted_bids.c.submitted_on >= cutoff,
+                                or_(submitted_bids.c.kind.is_(None), submitted_bids.c.kind != "response"))
                          .order_by(submitted_bids.c.submitted_on)).all()
     for r in rows:
         if r.state in FINAL:

@@ -247,6 +247,31 @@ function submittedTab(items) {
     </a>`)}</div>`;
 }
 
+/** Bids marked stale: still on record and still watched, but not in the Submitted count. */
+function staleSection(items) {
+  if (!items.length) return "";
+  return html`
+    <div class="section-head section" data-stale-bids><h2 class="muted">Stale, no award found</h2></div>
+    <p class="small muted" style="margin-top:0">Not counted in Submitted. The award watch keeps looking.</p>
+    <div class="card flush list">${items.map((b) => html`
+      <a class="list-item muted" href="#/opp/${encodeURIComponent(b.notice_id)}" style="display:block">
+        <div class="t">${b.title || b.notice_id}${b.solicitation_number ? html` <span class="muted small">${b.solicitation_number}</span>` : ""}</div>
+        <div class="s">Sent ${b.submitted_on}${b.stale_note ? ` · ${b.stale_note}` : ""}</div>
+      </a>`)}</div>`;
+}
+
+/** Market research answers that went out (sources sought, RFIs). Not Revenue bids. */
+function responsesSection(items) {
+  if (!items.length) return "";
+  return html`
+    <div class="section-head section" data-responses-sent><h2>Response sent <span class="tabular muted">${num(items.length)}</span></h2></div>
+    <div class="card flush list">${items.map((b) => html`
+      <a class="list-item" href="#/opp/${encodeURIComponent(b.notice_id)}" style="display:block">
+        <div class="t">${b.title || b.notice_id}${b.solicitation_number ? html` <span class="muted small">${b.solicitation_number}</span>` : ""}</div>
+        <div class="s"><span class="badge">Response sent ${b.submitted_on}</span>${b.contracting_officer ? ` to ${b.contracting_officer}` : ""}</div>
+      </a>`)}</div>`;
+}
+
 function pursuingTab(items) {
   // Show the revenue badge on Pursuing without changing the shared score.
   items = items.map((o) => ({ ...o, pursuit: "bid" }));
@@ -325,10 +350,18 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
     current = d;
     let { sys, act, moves, submitted, ruleRejects, needs, small } = d;
     let { picks, maybes, pursuing, interested, research, tracking, rejected } = d.lists;
-    // A bid he marked submitted leaves Pursuing for the Submitted tab (a Won stays in Pursuing).
-    const sent = new Set(((submitted && submitted.items) || []).map((b) => b.notice_id));
-    pursuing = { ...pursuing, items: pursuing.items.filter((o) => !(o.label === "bid" && sent.has(o.notice_id))) };
+    // Submitted holds Revenue bids only; responses go under Tracking (an older server sends just items).
     const sentItems = (submitted && submitted.items) || [];
+    const responses = (submitted && submitted.responses) || [];
+    const stale = (submitted && submitted.stale) || [];
+    // A bid he marked submitted leaves Pursuing for the Submitted tab (a Won stays in Pursuing).
+    const sent = new Set([...sentItems, ...responses, ...stale].map((b) => b.notice_id));
+    pursuing = { ...pursuing, items: pursuing.items.filter((o) => !(o.label === "bid" && sent.has(o.notice_id))) };
+    // An answered RFI shows under Tracking, so it doesn't show again under Interested.
+    const answered = new Set(responses.map((b) => b.notice_id));
+    const stillInterested = interested.items.filter((o) => !answered.has(o.notice_id));
+    interested = { ...interested, items: stillInterested,
+                   total: interested.total - (interested.items.length - stillInterested.length) };
     const held = ((moves && moves.items) || []).filter((m) => m.held && !m.undone_at);
     sys = sys || {};
     const s = act.summary;
@@ -465,6 +498,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
         <div class="section-head"><h2>${SUBMITTED_TAB}</h2></div>
         <p class="small muted" style="margin-top:0">Bids that went in, newest first: the day sent, your price, and what Award watch has found. Open one to update it, confirm Won or Lost, or set the debrief reminder.</p>
         ${submittedTab(sentItems)}
+        ${staleSection(stale)}
       </div>
 
       <div data-brief-panel="interested" ${tab === "interested" ? "" : "hidden"}>
@@ -494,7 +528,8 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
         ${sideBanner("research")}
         <div class="section-head"><h2>Market research · ${TRACKING_TAB}</h2></div>
         <p class="small muted" style="margin-top:0">Market research you are answering or watching. When the agency posts the real solicitation it shows up under Revenue as a new notice.</p>
-        <div class="picks" data-answerable>
+        ${responsesSection(responses)}
+        <div class="picks${responses.length ? " section" : ""}" data-answerable>
           ${wait(tracking, () => tracking.items.length ? tracking.items.map((o) => pickCard(o))
             : empty("No market research tracked.", "Click Track on a notice in Market Research - Review Later and it moves here."))}
         </div>

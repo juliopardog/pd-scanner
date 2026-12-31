@@ -102,6 +102,7 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Manual ingest (bots push a lead) | `scanner/manual_ingest.py`, `POST /opportunities/ingest` |
 | Shared bid record, statuses, brief | `scanner/bidrecord.py`, `scanner/record_api.py` |
 | Contract work record, due / Q&A date overrides and the order they apply (`pick_effective`), dates read from facts | `scanner/work_record.py`, `scanner/fact_dates.py` |
+| Mark submitted, bid or market research response (`classify`), stale flag | `scanner/submitted.py` (`python -m scanner.submitted backfill`), `GET /submitted-bids` |
 | Bot holds, recap, undo | `scanner/botmoves.py` |
 | Deadlines and alerts | `scanner/deadlines.py`, `scanner/alerting.py`, `scanner/notify.py` |
 | Attachments and the document gate | `scanner/documents.py`, `scanner/gate.py` |
