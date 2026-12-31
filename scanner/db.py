@@ -1489,7 +1489,8 @@ action_events = Table(
 # worked, for the parts no other table holds (how to submit, who owns it, what's
 # drafted / done / blocking, the next step, BidSculper's full requirements list).
 # Solicitation number, agency, set-aside, due date and Q&A deadline are read
-# from the lead and the deadline tables, never copied here. Every overwrite also
+# from the lead and the deadline tables, never copied here; a due date or Q&A
+# deadline someone set by PATCH is kept apart as an override. Every overwrite also
 # writes a contract_work_record_history row, so earlier text is never lost.
 contract_work_records = Table(
     "contract_work_records", metadata,
@@ -1511,6 +1512,13 @@ contract_work_records = Table(
     Column("next_step_due", String(10), nullable=True),         # YYYY-MM-DD, Eastern calendar day
     Column("status_box_by", String(64), nullable=True),
     Column("status_box_at", DateTime(timezone=True), nullable=True),
+    # Dec 31: date overrides, with who set each and when. The notice's own dates stay as they are.
+    Column("due_override", DateTime(timezone=True), nullable=True),
+    Column("due_override_by", String(64), nullable=True),
+    Column("due_override_at", DateTime(timezone=True), nullable=True),
+    Column("qa_deadline_override", DateTime(timezone=True), nullable=True),
+    Column("qa_deadline_override_by", String(64), nullable=True),
+    Column("qa_deadline_override_at", DateTime(timezone=True), nullable=True),
     Column("updated_by", String(64), nullable=True),
     Column("created_at", DateTime(timezone=True), default=utcnow),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
@@ -1970,11 +1978,14 @@ def ensure_schema() -> None:
         # Contract work record: new tables only; leads, facts and statuses are not altered.
         contract_work_records.create(conn, checkfirst=True)
         contract_work_record_history.create(conn, checkfirst=True)
-        # Dec 27: the status box (nullable columns; nothing is rewritten).
+        # Dec 27: the status box; Dec 31: date overrides (nullable columns; nothing is rewritten).
         wr_cols = {c["name"] for c in inspect(conn).get_columns("contract_work_records")}
         for name, ddl in (("last_action", "TEXT"), ("waiting_on", "TEXT"), ("next_step_due", "VARCHAR(10)"),
                           ("status_box_by", "VARCHAR(64)"), ("status_box_at", ts),
-                          ("question_channel", "VARCHAR(16)")):
+                          ("question_channel", "VARCHAR(16)"),
+                          ("due_override", ts), ("due_override_by", "VARCHAR(64)"), ("due_override_at", ts),
+                          ("qa_deadline_override", ts), ("qa_deadline_override_by", "VARCHAR(64)"),
+                          ("qa_deadline_override_at", ts)):
             if name not in wr_cols:
                 conn.execute(text(f"ALTER TABLE contract_work_records ADD COLUMN {name} {ddl}"))
         # Blockers and drafts per contract (Dec 26): new tables only.

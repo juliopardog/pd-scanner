@@ -1,0 +1,362 @@
+[
+ {
+  "notice_id": "6a05d733a30842efa7fa316bc28c9e40",
+  "fact_id": 3138,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:21-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Fri Jan 8, 2027, 5:00 PM ET. Source: Amendment 0001 to the reposted RFQ: quotation due date extended to January 8, 2027, 5:00 PM Eastern. Scanner shows 2026 (year bug). Scanner shows Thu Jan 8, 2026 5:00 PM ET, which is year bug (scanner shows 2026)"
+ },
+ {
+  "notice_id": "erate-470-270006311",
+  "fact_id": 3139,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:24-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Wed Jan 13, 2027, 2:59 AM ET. Source: RFP per BidSculper facts #831/#1079. Scanner shows Tue Dec 29, 2026 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270005498",
+  "fact_id": 3140,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:25-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Mon Jan 4, 2027, 5:00 PM ET (3:00 PM Arizona time). Source: Amendment No. 1 (Dec 2) moved the due date to Jan 4, 2027 with no time; Bonfire public open-opportunities feed for 27Q-104 'E-Rate Eligible Services Uninterruptible Power Supplies' lists Da"
+ },
+ {
+  "notice_id": "erate-470-270006479",
+  "fact_id": 3141,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:26-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Thu Jan 14, 2027, 2:59 AM ET (Wed Jan 13, 11:59 PM PT). Source: CRW IFCB rule: all deadlines 11:59 PM Pacific; PT+3h = ET. Scanner shows Wed Dec 30, 2026 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270006641",
+  "fact_id": 3142,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:27-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Wed Jan 27, 2027, 5:00 PM ET (2:00 PM PT). Source: RFP LUSD-ERATE-2027-RFP-01 per BidSculper fact #2915; paper bid must physically arrive at the district office (closed Dec 21-31, Jan 1, Jan 18). Scanner shows Thu Dec 31, 2026 12:00 AM ET, which is "
+ },
+ {
+  "notice_id": "erate-470-270005106",
+  "fact_id": 3143,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:28-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Tue Jan 12, 2027, midnight MT (Addendum 1, Q3) = by Wed Jan 13, 2027, 2:00 AM ET; district receipt timestamp controls. Plan to send Jan 12 business hours. Scanner date: Jan 1 12:00 AM ET = allowable contract date.. Source: BidSculper scoping record "
+ },
+ {
+  "notice_id": "erate-470-270003755",
+  "fact_id": 3144,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:29-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Fri Jan 8, 2027, 5:00 PM ET (2:00 PM PST); public opening 2:30 PM PST. Source: ITB per BidSculper scoping record #2197; district offices closed Dec 24-Jan 1. Scanner shows Mon Jan 4, 2027 12:00 AM ET, which is the Form 470 allowable contract date, n"
+ },
+ {
+  "notice_id": "erate-470-270007112",
+  "fact_id": 3145,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:29-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Sat Jan 23, 2027, 11:59 PM Pacific = Sun Jan 24, 2027, 2:59 AM ET (CRW IFCB rule). Scanner date: Jan 4 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2221 (RFP/notice read Dec 25-30) Scanner"
+ },
+ {
+  "notice_id": "erate-470-270007127",
+  "fact_id": 3146,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:30-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Mon Jan 18, 2027, 11:59 PM PST = Tue Jan 19, 2027, 2:59 AM ET (Addendum 1 answer). Scanner date: Jan 4 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2201 (RFP/notice read Dec 25-30) Scanner"
+ },
+ {
+  "notice_id": "erate-470-270007143",
+  "fact_id": 3147,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:30-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Mon Jan 18, 2027; same consultant and template as GAPS CEES (#270007127), where Addendum 1 set 11:59 PM PST = Tue Jan 19, 2:59 AM ET. This RFP's addenda do not state a time; plan for Jan 18. Scanner date: Jan 4 12:00 AM ET = Form 470 allowable contr"
+ },
+ {
+  "notice_id": "erate-470-270007144",
+  "fact_id": 3148,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:31-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Jan 20, 2027, 3:00 PM CST = 4:00 PM ET. RFP says 'Friday, January 20, 2027' but Jan 20, 2027 is a Wednesday; treat Wed Jan 20 as controlling (earlier) until clarified. Scanner date: Jan 4 12:00 AM ET = Form 470 allowable contract date, not the bid d"
+ },
+ {
+  "notice_id": "erate-470-270007201",
+  "fact_id": 3149,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:31-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Mon Jan 4, 2027; no time stated in RFP or Addendum 1 (same consultant's GAPS RFPs use 11:59 PM PST = 2:59 AM ET Jan 5). Plan for Jan 4 business hours. Scanner date: Jan 4 12:00 AM ET (allowable contract date = bid date).. Source: BidSculper scoping "
+ },
+ {
+  "notice_id": "erate-470-270006039",
+  "fact_id": 3150,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:33-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Tue Jan 12, 2027, 4:00 PM PST = 7:00 PM ET. Scanner date: Jan 5 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2255 (RFP/notice read Dec 25-30) Scanner shows Tue Jan 5, 2027 12:00 AM ET, whi"
+ },
+ {
+  "notice_id": "erate-470-270006458",
+  "fact_id": 3151,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:33-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Thu Jan 7, 2027, 10:00 AM ET. Source: RFP per BidSculper fact #2802. Scanner shows Tue Jan 5, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270007296",
+  "fact_id": 3152,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:34-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Wed Jan 20, 2027, 10:00 AM EST (= 10:00 AM ET). Scanner date: Jan 5 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2252 (RFP/notice read Dec 25-30) Scanner shows Tue Jan 5, 2027 12:00 AM ET,"
+ },
+ {
+  "notice_id": "erate-470-270007313",
+  "fact_id": 3153,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:34-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Thu Jan 7, 2027, 10:00 AM ET (9:00 AM CT). Source: RFP; Addendum 1 reconfirms. Email to the RFP bid address; acknowledge Addendum 1; Pricing Form xlsx. Scanner shows Tue Jan 5, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the"
+ },
+ {
+  "notice_id": "erate-470-270006656",
+  "fact_id": 3154,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:36-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Tue Jan 19, 2027, no time stated. Source: RFP timeline (Proposal Submission Deadline 01/19/2027); no addenda. Scanner shows Thu Jan 7, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270007777",
+  "fact_id": 3155,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:36-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Thu Jan 21, 2027, 11:59 PM Pacific = Fri Jan 22, 2027, 2:59 AM ET (CRW IFCB rule). Scanner date: Jan 7 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2309 (RFP/notice read Dec 25-30) Scanner"
+ },
+ {
+  "notice_id": "erate-470-270007827",
+  "fact_id": 3156,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:38-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Thu Jan 7, 2027, 12:00 PM (noon) ET public opening; sealed bids due by then (Michigan = ET). Scanner date: Jan 7 12:00 AM ET (allowable contract date = bid date).. Source: BidSculper scoping record #2306 (RFP/notice read Dec 25-30) Scanner shows Thu"
+ },
+ {
+  "notice_id": "erate-470-270004893",
+  "fact_id": 3157,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:40-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Tue Jan 19, 2027, 3:00 PM ET (2:00 PM CT). Source: RFP timeline (BidSculper scoping #r1). Scanner shows Fri Jan 8, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270005384",
+  "fact_id": 3158,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:40-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Fri Jan 15, 2027, 3:00 PM ET (2:00 PM CST). Source: RFP and site-visit addendum; PDF via the RFP link. Scanner shows Fri Jan 8, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270005440",
+  "fact_id": 3159,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:41-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Mon Jan 11, 2027, 4:00 PM ET (3:00 PM CST). Source: Charleston FY2027 RFP Addendum #5 (all Projects A-D now due Jan 11, 3:00 PM CST); Addendum #6 reconfirms. Email to [bid email redacted]. Scanner shows Fri Jan 8, 2027 12:00 AM ET, which is "
+ },
+ {
+  "notice_id": "erate-470-270007761",
+  "fact_id": 3160,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:41-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Wed Jan 20, 2027, 2:00 PM CT = 3:00 PM ET. Scanner date: Jan 8 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2343 (RFP/notice read Dec 25-30) Scanner shows Fri Jan 8, 2027 12:00 AM ET, whic"
+ },
+ {
+  "notice_id": "erate-470-270002250",
+  "fact_id": 3161,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:44-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Thu Jan 21, 2027, 5:00 PM ET. Scanner date: Jan 11 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2350 (RFP/notice read Dec 25-30) Scanner shows Mon Jan 11, 2027 12:00 AM ET, which is the Fo"
+ },
+ {
+  "notice_id": "erate-470-270008499",
+  "fact_id": 3162,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:46-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Tue Jan 12, 2027, 11:00 AM CST = 12:00 PM ET. Scanner date: Jan 12 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2401 (RFP/notice read Dec 25-30) Scanner shows Tue Jan 12, 2027 12:00 AM ET,"
+ },
+ {
+  "notice_id": "erate-470-270008661",
+  "fact_id": 3163,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:46-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Tue Jan 12, 2027, 11:59 PM PST = Wed Jan 13, 2027, 2:59 AM ET (Q&A addendum). Scanner date: Jan 12 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2397 (RFP/notice read Dec 25-30) Scanner sho"
+ },
+ {
+  "notice_id": "erate-470-270002764",
+  "fact_id": 3164,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:48-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Fri Jan 29, 2027, 6:00 PM ET. Source: RFP (BidSculper fact #2899); scanner Jan 13 is the allowable contract date. Scanner shows Wed Jan 13, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "cbf128044f2745c89a6b8d0d3cd76956",
+  "fact_id": 3165,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:50-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Wed Jan 13, 2027, 4:00 PM MST = 6:00 PM ET.. Source: BidSculper scoping record #2417 (RFP/notice read Dec 25-30) Scanner shows Wed Jan 13, 2027 4:00 PM ET, which is an older notice or wrong time."
+ },
+ {
+  "notice_id": "erate-470-270000492",
+  "fact_id": 3166,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:51-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Fri Feb 5, 2027, 5:00 PM ET (addendum extended it from Jan 20, 2027). Scanner date: Jan 14 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2444 (RFP/notice read Dec 25-30) Scanner shows Thu J"
+ },
+ {
+  "notice_id": "erate-470-270009000",
+  "fact_id": 3168,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:51-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Fri Jan 15, 2027, 9:00 AM ET. Source: Form 470/RFP; scanner Jan 14 is the allowable contract date. Questions due Mon Jan 4. Scanner shows Thu Jan 14, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270009043",
+  "fact_id": 3169,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:52-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Thu Jan 28, 2027, 11:59 PM Pacific = Fri Jan 29, 2027, 2:59 AM ET. Scanner date: Jan 14 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2441 (RFP/notice read Dec 25-30) Scanner shows Thu Jan "
+ },
+ {
+  "notice_id": "email-2859837280d72f620ce8857b8d661bd258bbfa0e8b2743b7084d7731eb",
+  "fact_id": 3171,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:53-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): Fri Jan 15, 2027; time UNVERIFIABLE (behind NYS Contract Reporter login). NYSCR ad 2142005; cutoff time needs Julio or Partner Finder to log in."
+ },
+ {
+  "notice_id": "erate-470-270007153",
+  "fact_id": 3172,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:55-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Wed Jan 20, 2027, 1:00 PM ET. Source: RFP plus Q&A addendum. Scanner shows Mon Jan 18, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270009534",
+  "fact_id": 3173,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:56-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Tue Jan 19, 2027, 2:00 PM ET (Michigan). Source: RFP: Sealed Bids Due 2:00 PM, January 19, 2027; electronic copy on the Triple R bidder portal by the same time, paper copy in duplicate to 2368 S. Milford Rd, Highland MI. Intent to Bid form due Mon J"
+ },
+ {
+  "notice_id": "erate-470-270009614",
+  "fact_id": 3174,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:57-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Fri Mar 5, 2027, by midnight (Central) = Sat Mar 6, 1:00 AM ET. Scanner date: Jan 19 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2502 (RFP/notice read Dec 25-30) Scanner shows Tue Jan 19,"
+ },
+ {
+  "notice_id": "erate-470-270009785",
+  "fact_id": 3175,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:57-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Fri Mar 5, 2027, by midnight (Central) = Sat Mar 6, 1:00 AM ET. Scanner date: Jan 19 12:00 AM ET = Form 470 allowable contract date, not the bid deadline.. Source: BidSculper scoping record #2497 (RFP/notice read Dec 25-30) Scanner shows Tue Jan 19,"
+ },
+ {
+  "notice_id": "erate-470-270009870",
+  "fact_id": 3176,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:58-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Fri Jan 22, 2027, 1:00 PM ET. Source: RFP. Scanner shows Tue Jan 19, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270010034",
+  "fact_id": 3177,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:58-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Fri Jan 22, 2027, 3:00 PM ET. Source: RFP; Form 470 Jan 19 is the allowable contract date. Questions due Thu Jan 7, 3:00 PM ET. Scanner shows Tue Jan 19, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "gpr-PE77353NONST2027000000030",
+  "fact_id": 3178,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:30:59-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): DISPUTED: scanner GPR feed shows Tue Jan 19, 2027, 2:30 PM ET; Dec 25 scoping saw Dec 29 on GPR and Dec 16 on the RFI PDF. Needs a live GPR check before any work."
+ },
+ {
+  "notice_id": "erate-470-270005430",
+  "fact_id": 3179,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:31:00-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Wed Jan 20, 2027, 3:00 PM ET. Source: Second Addendum moved the date from Jan 15; time carried from the original RFP (3:00 PM EST). Scanner shows Wed Jan 20, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270007280",
+  "fact_id": 3180,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:31:01-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Wed Jan 20, 2027, 3:00 PM ET (2:00 PM CT). Source: Addendum 1 (Dec 23); sign and include the Addendum 1 acknowledgment. Email 1 PDF + 1 Excel to [bid email redacted]. Scanner shows Wed Jan 20, 2027 12:00 AM ET, which is the Form 470 allowable con"
+ },
+ {
+  "notice_id": "erate-470-270005371",
+  "fact_id": 3181,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:31:02-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Thu Jan 28, 2027, 3:00 PM ET. Source: Amendment 1 (posted Dec 29). Scanner shows Thu Jan 21, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "erate-470-270007181",
+  "fact_id": 3182,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:31:02-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Thu Jan 21, 2027, 5:00 PM ET (2:00 PM PST). Source: RFP bid opening time. Scanner shows Thu Jan 21, 2027 12:00 AM ET, which is the Form 470 allowable contract date, not the bid due date."
+ },
+ {
+  "notice_id": "f09c4925265a4a2ba9da622a2119595d",
+  "fact_id": 3183,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:31:03-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Thu Jan 21, 2027, 4:30 PM ET. Source: SF 30 Amendment 0002, block 14: extended to 4:30 PM local time (Mechanicsburg PA = ET) on 2027 Jan 21. SAM shows 3:30 PM; target 3:30 PM to be safe. Acknowledge Amendments 0001 and 0002. Scanner shows Thu Jan 21"
+ },
+ {
+  "notice_id": "erate-470-270007646",
+  "fact_id": 3184,
+  "author": "bidsculper",
+  "created_at": "2026-12-31T02:31:04-05:00",
+  "kind": "requirement",
+  "summary": "Due-date check (BidSculper, Dec 31 2026): real due Wed Feb 17, 2027, 3:00 PM ET (2:00 PM CST). Source: Addendum 1 (Kellogg & Sovereign). Questions due Fri Jan 15, 2027, 3:00 PM ET. Optional site visit Tue Jan 12 (Julio chose to skip). Scanner shows Mon Jan 25, 2027 12:00 AM ET, which is the Form 470"
+ }
+]
