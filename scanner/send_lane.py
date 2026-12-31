@@ -196,7 +196,7 @@ def _owner_reasons(conn, row, bot: str) -> list[dict]:
 
 
 def _co_reasons(conn, row, when: datetime) -> list[dict]:
-    from .work_record import _qa_now
+    from .work_record import _qa_now, qa_on_file
     out = []
     raw = conn.execute(select(opportunities.c.contact_email)
                        .where(opportunities.c.notice_id == row.notice_id)).scalar()
@@ -208,10 +208,12 @@ def _co_reasons(conn, row, when: datetime) -> list[dict]:
         out.append(flag("co_unknown", "the notice names more than one contact, so it isn't clear who the contracting officer is"))
     elif to != cos:
         out.append(flag("not_the_co", "it's a contract question, but not to the contracting officer named in the notice"))
-    cutoff = _qa_now(conn, row.notice_id)["qa_deadline_at"]
+    # A bot can write an override or a fact, so those can only hold an email back, never let one out.
+    cutoff = as_utc(qa_on_file(conn, row.notice_id)[0])
+    stated = _qa_now(conn, row.notice_id)["qa_deadline_at"]
     if not cutoff:
         out.append(flag("cutoff_unknown", "the question cutoff isn't on file"))
-    elif when >= datetime.fromisoformat(cutoff):
+    elif when >= cutoff or when >= datetime.fromisoformat(stated):
         out.append(flag("cutoff_passed", "the question cutoff has passed"))
     rec = conn.execute(select(contract_work_records.c.question_channel, contract_work_records.c.submission_method)
                        .where(contract_work_records.c.notice_id == row.notice_id)).first()

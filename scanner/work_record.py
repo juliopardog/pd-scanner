@@ -3,7 +3,9 @@ Julio wants to see on every bid.
 
 Read from the lead (never copied): solicitation number, agency, set-aside, the
 due date (same precedence as the deadline ladder, scanner/deadlines.py) and the
-Q&A deadline. Written by bots and Julio (contract_work_records): how to submit,
+Q&A deadline. Those two can also be overridden here (PATCH due / qa_deadline) and
+fall back to what a bot wrote as a fact (scanner/fact_dates.py); pick_effective()
+has the order. Written by bots and Julio (contract_work_records): how to submit,
 BidSculper's full requirements list, who owns it, what's drafted, what's done,
 what's blocking it and the next step. Every change also writes a
 contract_work_record_history row, so an overwrite never loses earlier text.
@@ -22,10 +24,11 @@ from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from .db import (
-    as_utc, contract_work_record_history, contract_work_records, document_gates, engine, feedback,
+    as_utc, bid_facts, contract_work_record_history, contract_work_records, document_gates, engine, feedback,
     notice_deadlines, opportunities, utcnow,
 )
 from .deadlines import ET, _due
+from .fact_dates import read as read_fact_date
 
 # The 12 fields, in Julio's order.
 FIELDS = ("solicitation_number", "agency", "due", "submission_method", "set_aside", "qa_deadline",
@@ -33,6 +36,10 @@ FIELDS = ("solicitation_number", "agency", "due", "submission_method", "set_asid
 # The ones this record stores (everything else comes from the lead).
 WORK_FIELDS = ("submission_method", "submission_detail", "question_channel", "requirements", "team_owner",
                "drafted", "done", "blocking", "next_step")
+# Dates kept here as overrides: field -> column (who and when are in <column>_by / _at).
+# The notice's own value is never touched.
+OVERRIDES = {"due": "due_override", "qa_deadline": "qa_deadline_override"}
+EDITABLE = WORK_FIELDS + tuple(OVERRIDES)
 SUBMISSION_METHODS = ("portal", "email", "hard_copy")
 QUESTION_CHANNELS = ("email", "portal")
 LIST_LABELS = ("bid", "research")
@@ -83,30 +90,72 @@ def _active_deadline(conn, notice_id: str, kind: str) -> Optional[dict]:
     return dict(r._mapping) if r else None
 
 
+def pick_effective(manual: Optional[datetime], override: Optional[datetime], fact: Optional[datetime],
+                   notice: tuple[Optional[datetime], Optional[str]]) -> tuple[Optional[datetime], Optional[str]]:
+    """(value, source) for the due date and the Q&A deadline alike: Julio's
+    hand-entered date, then the work-record override, then a bot's fact, then
+    what the notice says (`notice` carries its own source name)."""
+    for at, source in ((manual, "manual"), (override, "work_record"), (fact, "fact"), notice):
+        if at is not None:
+            return at, source
+    return None, None
+
+
+def _fact_date(conn, notice_id: str, field: str) -> dict:
+    """The newest live fact that states this date clearly, or {}. Reads only."""
+    f = bid_facts.c
+    for r in conn.execute(select(f.id, f.author, f.summary, f.subject)
+                          .where(f.notice_id == notice_id, f.superseded_by_id.is_(None))
+                          .order_by(f.created_at.desc(), f.id.desc())):
+        at = read_fact_date(field, r.summary, r.subject)
+        if at:
+            return {"id": r.id, "author": r.author, "value": at}
+    return {}
+
+
+def _effective(conn, notice_id: str, field: str, manual: Optional[datetime],
+               notice: tuple[Optional[datetime], Optional[str]]) -> dict:
+    """The response block for one date: the value in force, its source, and the
+    override and fact behind it (shown even when something above them wins)."""
+    rec, col, fact = _row(conn, notice_id), OVERRIDES[field], _fact_date(conn, notice_id, field)
+    at, source = pick_effective(manual, rec.get(col), fact.get("value"), notice)
+    return {**_time_block(field, at), f"{field}_source": source,
+            f"{field}_override": _iso(rec.get(col)), f"{field}_override_by": rec.get(f"{col}_by"),
+            f"{field}_override_at": _iso(rec.get(f"{col}_at")),
+            f"{field}_fact": _iso(fact.get("value")), f"{field}_fact_id": fact.get("id"),
+            f"{field}_fact_author": fact.get("author")}
+
+
 def _due_now(conn, opp: dict) -> dict:
-    """The latest-amendment due instant, read-only, with the ladder's precedence:
-    a hand-entered date wins, then the watcher's latest SAM.gov snapshot when the
-    ladder would prefer it, then the lead's stored response deadline."""
+    """The due instant, read-only (order: pick_effective). The notice's own value is
+    the watcher's latest SAM.gov snapshot when the ladder would prefer it, else the
+    lead's stored response deadline."""
     d = _due(conn, opp)                       # selects only
     at, source = (d["at"], d["source"]) if d else (None, None)
     amendment = d.get("amendment") if d else None
-    if d and d.get("manual_at"):
-        at, source = d["manual_at"], "manual"
-    else:
+    manual = d.get("manual_at") if d else None
+    if not manual:
         row = _active_deadline(conn, opp["notice_id"], "DUE")
         if row and row.get("source") == "manual" and row.get("at"):
-            at, source = row["at"], "manual"
-    return {**_time_block("due", at), "due_source": source if at else None, "amendment_number": amendment}
+            manual = row["at"]
+    return {**_effective(conn, opp["notice_id"], "due", manual, (at, source)), "amendment_number": amendment}
 
 
-def _qa_now(conn, notice_id: str) -> dict:
+def qa_on_file(conn, notice_id: str) -> tuple[Optional[datetime], Optional[str]]:
+    """(cutoff, source) from the deadline ladder or the document gate, without
+    overrides or facts."""
     row = _active_deadline(conn, notice_id, "QUESTIONS")
     at, source = (row["at"], row.get("source")) if row and row.get("at") else (None, None)
     if at is None:
         at = conn.execute(select(document_gates.c.questions_deadline)
                           .where(document_gates.c.notice_id == notice_id)).scalar()
         source = "gate" if at else None
-    return {**_time_block("qa_deadline", at), "qa_deadline_source": source}
+    return at, source
+
+
+def _qa_now(conn, notice_id: str) -> dict:
+    at, source = qa_on_file(conn, notice_id)
+    return _effective(conn, notice_id, "qa_deadline", at if source == "manual" else None, (at, source))
 
 
 def _row(conn, notice_id: str, lock: bool = False) -> dict:
@@ -159,8 +208,8 @@ def get(notice_id: str) -> dict:
 
 
 def patch(notice_id: str, changes: dict, author: str) -> dict:
-    """Set or clear (None) the given work fields; history keeps the old text."""
-    bad = set(changes) - set(WORK_FIELDS)
+    """Set or clear (None) the given work fields and date overrides; history keeps the old value."""
+    bad = set(changes) - set(EDITABLE)
     if bad:
         raise WorkRecordError(422, f"not editable here: {', '.join(sorted(bad))}")
     try:
@@ -174,6 +223,14 @@ def patch(notice_id: str, changes: dict, author: str) -> dict:
     return out
 
 
+def _columns(field: str, value, author: Optional[str], at: Optional[datetime]) -> dict:
+    """What to store for one field; an override also keeps who set it and when."""
+    if field not in OVERRIDES:
+        return {field: value}
+    col = OVERRIDES[field]
+    return {col: value, f"{col}_by": author if value else None, f"{col}_at": at if value else None}
+
+
 def _write(notice_id: str, changes: dict, author: str) -> dict:
     now = utcnow()
     with engine.begin() as conn:
@@ -181,17 +238,19 @@ def _write(notice_id: str, changes: dict, author: str) -> dict:
                         .where(opportunities.c.notice_id == notice_id)).first() is None:
             raise WorkRecordError(404, "notice not found")
         cur = _row(conn, notice_id, lock=True)
-        diff = {f: v for f, v in changes.items() if cur.get(f) != v}
+        old = {**cur, **{f: as_utc(cur.get(col)) for f, col in OVERRIDES.items()}}
+        diff = {f: v for f, v in changes.items() if old.get(f) != v}
+        values = {c: x for f, v in diff.items() for c, x in _columns(f, v, author, now).items()}
         if not cur:
             conn.execute(insert(contract_work_records).values(
-                notice_id=notice_id, updated_by=author, created_at=now, updated_at=now, **diff))
+                notice_id=notice_id, updated_by=author, created_at=now, updated_at=now, **values))
         elif diff:
             conn.execute(update(contract_work_records).where(contract_work_records.c.notice_id == notice_id)
-                         .values(updated_by=author, updated_at=now, **diff))
+                         .values(updated_by=author, updated_at=now, **values))
         for f, v in diff.items():
             conn.execute(insert(contract_work_record_history).values(
-                notice_id=notice_id, field=f, old_value=cur.get(f), new_value=v, changed_by=author,
-                changed_at=now))
+                notice_id=notice_id, field=f, old_value=_iso(old[f]) if f in OVERRIDES else old.get(f),
+                new_value=_iso(v) if f in OVERRIDES else v, changed_by=author, changed_at=now))
     return diff
 
 
@@ -246,6 +305,15 @@ def move_on_merge(conn, dup_id: str, canonical_id: str) -> None:
         conn.execute(insert(contract_work_record_history).values(
             notice_id=canonical_id, field=f, old_value=dup[f], new_value=fill.get(f, kept.get(f)),
             changed_by="merge", changed_at=now))
+    for f, col in OVERRIDES.items():
+        theirs, ours = as_utc(dup.get(col)), as_utc(kept.get(col))
+        if theirs is None or theirs == ours:
+            continue
+        if ours is None:
+            fill.update(_columns(f, theirs, dup.get(f"{col}_by"), dup.get(f"{col}_at")))
+        conn.execute(insert(contract_work_record_history).values(
+            notice_id=canonical_id, field=f, old_value=_iso(theirs), new_value=_iso(ours or theirs),
+            changed_by="merge", changed_at=now))
     if fill:
         conn.execute(update(contract_work_records).where(contract_work_records.c.notice_id == canonical_id)
                      .values(updated_by="merge", updated_at=now, **fill))
@@ -257,9 +325,15 @@ def move_on_merge(conn, dup_id: str, canonical_id: str) -> None:
 
 class WorkRecordPatch(BaseModel):
     """Send only what changes. null clears a field (history keeps the old text).
-    Solicitation number, agency, set-aside, due date, Q&A deadline, status and
-    label come from the lead and can't be set here."""
+    due and qa_deadline are overrides kept on this record: the notice's own dates
+    don't change, null goes back to them, and Julio's hand-entered date still wins.
+    Solicitation number, agency, set-aside, status and label come from the lead
+    and can't be set here."""
     model_config = ConfigDict(extra="forbid")
+    due: Optional[datetime] = Field(default=None, description="due date override: ISO 8601 with a UTC offset, "
+                                                              "like 2027-01-08T17:00:00-05:00")
+    qa_deadline: Optional[datetime] = Field(default=None, description="Q&A deadline override: ISO 8601 with a "
+                                                                      "UTC offset, like 2027-01-04T20:00:00Z")
     submission_method: Optional[str] = Field(default=None, description="portal | email | hard_copy")
     submission_detail: Optional[str] = Field(default=None, max_length=1000,
                                              description="portal name or URL, email address, or mailing address")
@@ -277,7 +351,7 @@ class WorkRecordPatch(BaseModel):
     @classmethod
     def _only_work_fields(cls, data):
         if isinstance(data, dict):
-            extra = sorted(set(data) - set(WORK_FIELDS))
+            extra = sorted(set(data) - set(EDITABLE))
             box = [f for f in extra if f in ("last_action", "waiting_on", "next_step_due")]
             if box:
                 raise ValueError(
@@ -285,11 +359,26 @@ class WorkRecordPatch(BaseModel):
                     "/opportunities/{notice_id}/status-box (last_action, waiting_on, next_step, next_step_due)")
             if extra:
                 raise ValueError(
-                    f"not editable here: {', '.join(extra)}. Solicitation number, agency, set-aside, due date, "
-                    "Q&A deadline, status and label come from the lead (propose a status with POST "
-                    "/opportunities/{notice_id}/status-proposals; enter a due date on the watcher form). "
-                    f"Send only: {', '.join(WORK_FIELDS)}")
+                    f"not editable here: {', '.join(extra)}. Solicitation number, agency, set-aside, status "
+                    "and label come from the lead (propose a status with POST "
+                    "/opportunities/{notice_id}/status-proposals; override a date with due or qa_deadline). "
+                    f"Send only: {', '.join(EDITABLE)}")
         return data
+
+    @field_validator("due", "qa_deadline", mode="before")
+    @classmethod
+    def _when(cls, v):
+        """A time without an offset is refused, never guessed to be Eastern."""
+        if v is None:
+            return None
+        try:
+            at = datetime.fromisoformat(v.strip())
+        except (AttributeError, ValueError):
+            at = None
+        if at is None or at.tzinfo is None or not 2000 <= at.year < 2100:
+            raise ValueError("must be an ISO 8601 date and time with a UTC offset, like "
+                             "2027-01-08T17:00:00-05:00 or 2027-01-08T22:00:00Z (null clears it)")
+        return as_utc(at)
 
     @field_validator("submission_method")
     @classmethod
