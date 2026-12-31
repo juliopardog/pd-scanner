@@ -134,11 +134,6 @@ date), `submission_method`, `set_aside`, `qa_deadline` (`qa_deadline_at` / `_et`
 `_et_display`), `requirements`, `team_owner`, `drafted`, `done`, `blocking`, `next_step`.
 `missing` lists the ones still empty.
 
-Wherever the API returns a lead's `response_deadline` (or `due`), it is the date to work to.
-SAM.gov sometimes carries the wrong year around New Year; the scanner then moves the date one
-year later and says so: `deadline_year_corrected` is `true` and `raw_response_deadline` is
-SAM.gov's own value. Confirm a corrected date in the solicitation before relying on it.
-
 - **You can write** `question_channel` (`email` or `portal`: where the solicitation says
   questions go), `submission_method` (`portal`, `email` or `hard_copy`),
   `submission_detail` (portal name or URL, email address, mailing address; up to 1000

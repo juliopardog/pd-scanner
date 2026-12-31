@@ -25,7 +25,6 @@ from .db import (
     as_utc, contract_work_record_history, contract_work_records, document_gates, engine, feedback,
     notice_deadlines, opportunities, utcnow,
 )
-from .effective_deadline import api_fields
 from .deadlines import ET, _due
 
 # The 12 fields, in Julio's order.
@@ -91,16 +90,13 @@ def _due_now(conn, opp: dict) -> dict:
     d = _due(conn, opp)                       # selects only
     at, source = (d["at"], d["source"]) if d else (None, None)
     amendment = d.get("amendment") if d else None
-    corrected = bool(d and d["year_corrected"])
     if d and d.get("manual_at"):
-        at, source, corrected = d["manual_at"], "manual", False
+        at, source = d["manual_at"], "manual"
     else:
         row = _active_deadline(conn, opp["notice_id"], "DUE")
         if row and row.get("source") == "manual" and row.get("at"):
-            at, source, corrected = row["at"], "manual", False
-    return {**_time_block("due", at), "due_source": source if at else None, "amendment_number": amendment,
-            # corrected: the due date shown is SAM's with its wrong year fixed (never a hand-entered one)
-            **api_fields(d["raw_at"] if d else None, corrected)}
+            at, source = row["at"], "manual"
+    return {**_time_block("due", at), "due_source": source if at else None, "amendment_number": amendment}
 
 
 def _qa_now(conn, notice_id: str) -> dict:
