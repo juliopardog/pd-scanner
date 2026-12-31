@@ -2706,6 +2706,8 @@ from .mailbox_drafts import make_router as _mailbox_router  # noqa: E402
 app.include_router(_mailbox_router(auth, auth_readonly))      # /drafts/ready before /drafts/{id}
 from .send_approve import make_router as _send_router  # noqa: E402
 app.include_router(_send_router(auth, auth_readonly))         # /drafts/send-queue before /drafts/{id}
+from .send_digest import make_router as _digest_router  # noqa: E402
+app.include_router(_digest_router(auth_readonly))
 from .send_lane import make_router as _lane_router  # noqa: E402
 app.include_router(_lane_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
 from .contract_items import make_router as _items_router  # noqa: E402

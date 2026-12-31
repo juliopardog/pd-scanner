@@ -12,3 +12,4 @@ logs/
 backups/
 scanner/BUILD_INFO.json
 .auto-update/
+config/email_footer.html

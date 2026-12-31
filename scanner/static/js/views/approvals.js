@@ -3,6 +3,7 @@
 // is sent from here. The bot that owns the item does the send and marks it done.
 import { apiUrl, get, patch, post } from "../api.js";
 import { due, empty, errorBox, fmtWhen, html, mount, skeleton, toast } from "../ui.js";
+import { bindSendQueue, loadSendQueue, sendQueueBlock } from "./sendqueue.js";
 
 export const ACTION_TYPES = {
   supplier_rfq: "Supplier RFQ", buyer_qa: "Buyer Q&A", rfi_response: "RFI response", oem_outreach: "OEM outreach",
@@ -134,11 +135,11 @@ export async function render(el, { params, ctx, isCurrent }) {
   const showDone = params.view === "decided";
 
   async function draw() {
-    let data, bulk = null;
+    let data, bulk = null, sendq = null;
     try {
       data = await get("/actions", showDone ? { status: ["approved", "held", "skipped", "completed"] }
                                             : { status: ["pending"] });
-      if (!showDone) bulk = await get("/actions/bulk");
+      if (!showDone) [bulk, sendq] = await Promise.all([get("/actions/bulk"), loadSendQueue()]);
     } catch (err) { if (isCurrent()) mount(el, errorBox(err)); return; }
     if (!isCurrent()) return;
     ctx.setApprovals && ctx.setApprovals(data.pending_count);
@@ -154,6 +155,7 @@ export async function render(el, { params, ctx, isCurrent }) {
           <a class="btn sm ${showDone ? "primary" : "ghost"}" href="#/approvals?view=decided">Decided</a>
         </div>
       </section>
+      ${showDone ? "" : sendQueueBlock(sendq)}
       ${showDone ? "" : bulkBlock(bulk)}
       <div class="needs-list section">
         ${data.items.length ? data.items.map((a) => html`<article class="card needs-card">${actionBlock(a)}</article>`)
@@ -162,6 +164,7 @@ export async function render(el, { params, ctx, isCurrent }) {
       </div>`);
     bindActionButtons(el.querySelector(".needs-list"), draw);
     bindBulk(el.querySelector(".rundown"), bulk);
+    bindSendQueue(el.querySelector("#send-queue"), sendq, draw);
   }
 
   function bindBulk(top, b) {

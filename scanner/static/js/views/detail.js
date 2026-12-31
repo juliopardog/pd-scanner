@@ -630,7 +630,8 @@ function fold(title, body, { open = false } = {}) {
     <span class="small muted">${open ? "" : "Show"}</span></summary><div class="stack fold-body" style="gap:24px">${body}</div></details>`;
 }
 
-const DRAFT_STATE = { draft: "drafting", ready: "ready for your mailbox", in_mailbox: "in your mailbox", skipped: "skipped" };
+const DRAFT_STATE = { draft: "drafting", ready: "ready for your mailbox", in_mailbox: "in your mailbox", skipped: "skipped",
+  approved: "approved, waiting to send", small_reply: "small reply, waiting to send", sending: "sending", sent: "sent", send_failed: "send failed" };
 
 function daysLeft(iso) {
   if (!iso) return "";
@@ -675,7 +676,7 @@ function summaryBox(wr, value) {
       <li><span class="label">Next step</span>
         <span>${wr.next_step ? firstLine(wr.next_step) : html`<span class="muted">Not set</span>`}${wr.team_owner ? html` <span class="muted">· ${wr.team_owner}</span>` : ""}</span></li>
       <li><span class="label">Drafts</span>
-        <span>${c.draft || 0} drafting · ${c.ready || 0} ready · ${c.in_mailbox || 0} in your mailbox${c.skipped ? ` · ${c.skipped} skipped` : ""}</span></li>
+        <span>${c.draft || 0} drafting · ${c.ready || 0} ready · ${c.in_mailbox || 0} in your mailbox${c.approved ? ` · ${c.approved} approved` : ""}${c.small_reply ? ` · ${c.small_reply} small repl${c.small_reply === 1 ? "y" : "ies"} waiting` : ""}${c.sent ? ` · ${c.sent} sent` : ""}${c.send_failed ? ` · ${c.send_failed} failed to send` : ""}${c.skipped ? ` · ${c.skipped} skipped` : ""}</span></li>
     </ol>`;
 }
 
@@ -689,9 +690,13 @@ function draftsList(items) {
         <strong>${x.subject || "(no subject yet)"}</strong>
         <div class="small"><span class="muted">To:</span> ${(x.to_addrs || []).join(", ") || "not set"}${(x.cc_addrs || []).length ? html` · <span class="muted">Cc:</span> ${x.cc_addrs.join(", ")}` : ""}</div>
         <div class="label">${x.created_by} wrote it · ${fmtWhen(x.created_at)}${x.mailbox_error ? html` · <span class="warn">couldn't go in: ${x.mailbox_error}</span>` : ""}</div>
+        ${x.needs_work ? html`<div class="small warn">Needs work: ${x.needs_work}</div>` : ""}
+        ${(x.lane_reasons || []).length ? html`<div class="small warn">Needs your OK: ${x.lane_reasons.map((r) => r.reason).join("; ")}</div>` : ""}
       </div>`)}</div>` : html`<p class="small muted" style="margin:0">No drafts yet.</p>`}
     <p class="small muted" style="margin:10px 0 0">Bots write drafts here and mark one ready when it's complete. Every day at 4 AM
-      Eastern the ready ones go into the drafts folder of julio@pardodigital.com, never your personal Gmail. Nothing is sent for you.</p>`;
+      Eastern the ready ones go into the drafts folder of julio@pardodigital.com, never your personal Gmail. An email goes out
+      from the scanner only while sending is switched on, after you approve it under Approvals (or tell Geoffrey to), or when it's
+      a small reply your rules let a bot send. Those are listed on the Brief.</p>`;
 }
 
 async function contractSummary(el, noticeId, value) {
