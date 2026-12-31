@@ -38,6 +38,7 @@ from .db import (
     as_utc, document_checks, engine, feedback, jev_assessments, lead_attachments, notice_documents,
     opportunities, scores, utcnow,
 )
+from .effective_deadline import API_COLUMNS, DUE, effective, row_fields
 from .scoring import rescue_worthy
 
 PRICE_PER_M_INPUT = 0.042            # USD, TypeSafe list price; output tokens are free
@@ -275,7 +276,7 @@ def _doc_excerpts(conn, notice_id: str, total: int = DOC_CHARS_TOTAL,
 
 def build_state(opp: dict, docs: str, description_chars: int = DESCRIPTION_CHARS) -> str:
     place = ", ".join(x for x in (opp.get("pop_city"), opp.get("pop_state")) if x) or "not stated"
-    dl = as_utc(opp.get("response_deadline"))
+    dl = as_utc(effective(opp.get("response_deadline"), opp.get("posted_at"))[0])
     lines = [
         f"TITLE: {opp.get('title') or ''}",
         f"AGENCY: {' / '.join(x for x in (opp.get('department'), opp.get('subtier'), opp.get('office')) if x)}",
@@ -370,8 +371,8 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
             .where(scores.c.profile_id.in_(list(active)),
                    or_(scores.c.rejected_by.is_(None),
                        scores.c.rejected_by.in_(["not_relevant", "geography", "jev"])),
-                   or_(opportunities.c.response_deadline.is_(None),
-                       opportunities.c.response_deadline >= now))
+                   or_(DUE.is_(None),
+                       DUE >= now))
             .order_by(opportunities.c.posted_at.desc())).all()
     for r in rest:
         if r.notice_id in seen:
@@ -471,7 +472,7 @@ def report(profile_id: str, now: Optional[datetime] = None) -> dict:
         rows = conn.execute(
             select(j.c.notice_id, j.c.fit, j.c.flooring_main, j.c.it_remote, j.c.line, j.c.assessed_at,
                    j.c.error, j.c.lane, j.c.lane_confidence, j.c.lane_margin, s.c.bucket, s.c.score, s.c.track, s.c.rejected_by, o.c.title,
-                   o.c.set_aside_code, o.c.response_deadline, o.c.pop_state)
+                   o.c.set_aside_code, *API_COLUMNS, o.c.pop_state)
             .join(s, (s.c.notice_id == j.c.notice_id) & (s.c.profile_id == profile_id))
             .join(o, o.c.notice_id == j.c.notice_id)).all()
         tokens_30d = conn.execute(select(func.coalesce(func.sum(j.c.input_tokens), 0))
@@ -488,7 +489,7 @@ def report(profile_id: str, now: Optional[datetime] = None) -> dict:
                 "flooring_main": r.flooring_main, "it_remote": r.it_remote, "bucket": r.bucket,
                 "score": r.score, "rejected_by": r.rejected_by, "set_aside_code": r.set_aside_code,
                 "pop_state": r.pop_state, "response_deadline": r.response_deadline.isoformat()
-                if r.response_deadline else None, "label": labels.get(r.notice_id),
+                if r.response_deadline else None, **row_fields(r), "label": labels.get(r.notice_id),
                 "lane": r.lane, "lane_confidence": r.lane_confidence, "lane_margin": r.lane_margin}
 
     ok = [r for r in rows if r.fit is not None]

@@ -29,6 +29,7 @@ from sqlalchemy import and_, func, insert, select, true, update
 from sqlalchemy.exc import IntegrityError
 
 from .db import action_events, action_items, as_utc, engine, opportunities, utcnow
+from .effective_deadline import API_COLUMNS, row_fields
 
 TYPES = ("supplier_rfq", "buyer_qa", "rfi_response", "oem_outreach", "bid_submission", "vendor_admin", "other",
          "status_proposal")
@@ -223,6 +224,8 @@ def item(row, titles: Optional[dict] = None) -> dict:
         d["notice_solicitation_number"] = lead.get("solicitation_number")
         d["notice_agency"] = lead.get("agency")
         d["notice_due_at"] = lead.get("due_at")
+        d["deadline_year_corrected"] = lead.get("deadline_year_corrected", False)     # about notice_due_at
+        d["raw_response_deadline"] = lead.get("raw_response_deadline")
     return d
 
 
@@ -233,11 +236,12 @@ def _titles(conn, rows: Iterable) -> dict:
     o = opportunities.c
     out = {}
     for r in conn.execute(select(o.notice_id, o.title, o.solicitation_number, o.department, o.subtier,
-                                 o.response_deadline).where(o.notice_id.in_(ids))):
+                                 *API_COLUMNS).where(o.notice_id.in_(ids))):
         agency = r.subtier if r.subtier and r.subtier != r.department else r.department
         out[r.notice_id] = {"title": r.title, "solicitation_number": r.solicitation_number or None,
                             "agency": agency or None,
-                            "due_at": as_utc(r.response_deadline).isoformat() if r.response_deadline else None}
+                            "due_at": as_utc(r.response_deadline).isoformat() if r.response_deadline else None,
+                            **row_fields(r)}
     return out
 
 

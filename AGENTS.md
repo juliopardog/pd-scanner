@@ -104,6 +104,7 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Contract work record, due / Q&A date overrides and the order they apply (`pick_effective`), dates read from facts | `scanner/work_record.py`, `scanner/fact_dates.py` |
 | Mark submitted, bid or market research response (`classify`), stale flag | `scanner/submitted.py` (`python -m scanner.submitted backfill`), `GET /submitted-bids` |
 | Bot holds, recap, undo | `scanner/botmoves.py` |
+| Wrong-year SAM deadlines: the effective deadline (use `DUE` / `effective()`, never the raw column, to filter, sort or show a due date) | `scanner/effective_deadline.py` |
 | Deadlines and alerts | `scanner/deadlines.py`, `scanner/alerting.py`, `scanner/notify.py` |
 | Attachments and the document gate | `scanner/documents.py`, `scanner/gate.py` |
 | Bot webhooks and subscriptions (status.decided batching) | `scanner/subscriptions.py` |

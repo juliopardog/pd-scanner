@@ -133,7 +133,7 @@ function deadlinesCard(dl, noticeId) {
     return html`<li style="margin:0 0 10px"><span class="label">${d.kind}</span> <strong class="${soon ? "danger" : ""}">${fmtFull(d.at)}</strong> · ${leftText(d.at)}
       <div class="small">${d.label || ""}${d.version > 1 ? html` <span class="warn">(changed · v${d.version})</span>` : ""}
         <span class="muted"> · ${DL_SOURCE[d.source] || d.source}${d.confidence === "LOW" ? "" : ` · ${d.confidence}`}</span>
-        ${d.confidence === "LOW" && d.note ? html` <span class="warn">${d.note}</span>` : ""}
+        ${(d.confidence === "LOW" || /year corrected/.test(d.note || "")) && d.note ? html` <span class="warn">${d.note}</span>` : ""}
         ${(d.alerts || []).length ? html`<span class="muted"> · alerted ${d.alerts.map((a) => a.threshold).join(", ")}</span>` : ""}
         ${d.source === "manual" ? html` <button class="btn ghost sm" type="button" data-dl-clear="${d.kind}" data-dl-slot="${d.slot || ""}">Clear mine</button>` : ""}</div></li>`;
   };
@@ -750,7 +750,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
         <div class="row" style="margin-top:12px">
           ${fastWinBadge(o)} ${sourceBadge(o)} ${o.source === "gpr" ? "" : originBadge(o)} ${setAsideBadge(o.set_aside_code)} <span class="badge track">${trackName(s.track)}</span>
           ${laneBadge(s.lane)} ${captureBadge(s.pursuit)}
-          ${bucketBadge(s.bucket)} ${due(o.response_deadline, { long: true })}
+          ${bucketBadge(s.bucket)} ${due(o.response_deadline, { long: true, of: o })}
         </div>
         ${o.erate_bom?.summary ? html`<p class="small"><strong>E-Rate equipment</strong> ${o.erate_bom.summary}</p>` : ""}
         ${(s.flags || []).length ? html`<div class="row" style="margin-top:8px">${flagBadges(s.flags)}</div>` : ""}
@@ -866,7 +866,7 @@ export async function render(el, { arg, ctx, isCurrent }) {
 
         <section class="card"><h2 style="margin-bottom:14px">Key facts</h2>
           <dl class="facts">
-            <div><dt>Deadline</dt><dd>${o.response_deadline ? html`${fmtFull(o.response_deadline)} ET<br>${due(o.response_deadline)}` : "Not listed"}</dd></div>
+            <div><dt>Deadline</dt><dd>${o.response_deadline ? html`${fmtFull(o.response_deadline)} ET<br>${due(o.response_deadline, { of: o })}` : "Not listed"}</dd></div>
             <div><dt>Posted</dt><dd>${fmtFull(o.posted_at)}</dd></div>
             <div><dt>Place of performance</dt><dd>${placeTxt}<br><span class="small muted">${BASIS[s.location_basis] || s.location_basis || ""}${s.location_confidence ? ` · ${s.location_confidence.toLowerCase()} confidence${s.location_note ? `: ${s.location_note}` : ""}` : ""}</span></dd></div>
             <div><dt>Set-aside</dt><dd>${o.set_aside || o.set_aside_code || "—"}</dd></div>

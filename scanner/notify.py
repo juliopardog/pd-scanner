@@ -15,6 +15,7 @@ import httpx
 from sqlalchemy import and_, func, insert, or_, select
 from sqlalchemy.exc import IntegrityError
 
+from . import effective_deadline
 from .config import settings
 from .db import engine, notification_failures, notifications, opportunities, scores, utcnow
 
@@ -69,7 +70,7 @@ def _pending(conn, profile_id: str, channel: str, buckets: tuple[str, ...], min_
                 # second SAM.gov match. A blank source is an older SAM row.
                 or_(opportunities.c.source.is_(None), opportunities.c.source != "gpr"))
          .order_by(scores.c.score.desc()))
-    return [dict(r._mapping) for r in conn.execute(q)]
+    return [effective_deadline.apply(dict(r._mapping)) for r in conn.execute(q)]
 
 
 def _wanted(buckets: tuple[str, ...], min_score: float, marked_ids: Iterable[str]):
@@ -169,6 +170,7 @@ def payload(row: dict, profile_id: str) -> dict:
 
 
 def _payload(row: dict, profile_id: str) -> dict:
+    row = effective_deadline.apply(row)
     deadline = row.get("response_deadline")
     if deadline is not None and deadline.tzinfo is None:   # stored as UTC
         deadline = deadline.replace(tzinfo=timezone.utc)
@@ -192,6 +194,7 @@ def _payload(row: dict, profile_id: str) -> dict:
         "state": row["resolved_state"],
         "location_basis": row["location_basis"],
         "response_deadline": deadline.isoformat() if deadline else None,
+        **effective_deadline.api_fields(row["raw_response_deadline"], row["deadline_year_corrected"]),
         "score": row["score"],
         "bucket": row["bucket"],
         "track": row["track"],
@@ -271,7 +274,9 @@ def send_webhook(body: dict) -> tuple[bool, str]:
 
 
 def _due(row: dict) -> str:
-    d = row.get("response_deadline")
+    d, corrected = effective_deadline.effective(row.get("response_deadline"), row.get("posted_at"))
+    if row.get("deadline_year_corrected") or corrected:
+        return f"due {d:%Y-%m-%d} ({effective_deadline.NOTE})"
     return f"due {d:%Y-%m-%d}" if d else "no deadline listed"
 
 

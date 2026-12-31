@@ -27,6 +27,7 @@ from .db import (
     as_utc, bid_facts, contract_work_record_history, contract_work_records, document_gates, engine, feedback,
     notice_deadlines, opportunities, utcnow,
 )
+from .effective_deadline import api_fields
 from .deadlines import ET, _due
 from .fact_dates import read as read_fact_date
 
@@ -138,7 +139,12 @@ def _due_now(conn, opp: dict) -> dict:
         row = _active_deadline(conn, opp["notice_id"], "DUE")
         if row and row.get("source") == "manual" and row.get("at"):
             manual = row["at"]
-    return {**_effective(conn, opp["notice_id"], "due", manual, (at, source)), "amendment_number": amendment}
+    # The notice's value is SAM's date with a wrong year fixed (scanner/effective_deadline.py);
+    # it comes last in pick_effective(). "Year corrected" only when that value is the one shown.
+    block = _effective(conn, opp["notice_id"], "due", manual, (at, source))
+    corrected = bool(d and d["year_corrected"] and at is not None
+                     and block["due_source"] not in ("manual", "work_record", "fact"))
+    return {**block, "amendment_number": amendment, **api_fields(d["raw_at"] if d else None, corrected)}
 
 
 def qa_on_file(conn, notice_id: str) -> tuple[Optional[datetime], Optional[str]]:

@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from . import ingest, samcalls, watcher
 from .config import SAM_API_URL, load_profiles, settings
 from .db import engine, notice_aliases, opportunities, scores, utcnow
+from .effective_deadline import api_fields, apply
 from .identity import solicitation_number_key
 from .merge import remember_alias
 from .scoring import normalize_set_aside, score_notice, store_score
@@ -448,6 +449,7 @@ def _flag(value) -> bool | None:
 
 
 def _notice_view(row: dict) -> dict:
+    row = apply(row)
     return {
         "notice_id": row.get("notice_id"),
         "solicitation_number": row.get("solicitation_number"),
@@ -459,6 +461,7 @@ def _notice_view(row: dict) -> dict:
         "naics": row.get("naics"),
         "set_aside_code": row.get("set_aside_code"),
         "response_deadline": _iso(row.get("response_deadline")),
+        **api_fields(row["raw_response_deadline"], row["deadline_year_corrected"]),
         "ingest_origin": row.get("ingest_origin"),
         "ingest_portal": row.get("ingest_portal"),
         "manual_ingest": _flag(row.get("manual_ingest")),

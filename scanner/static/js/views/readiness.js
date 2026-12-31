@@ -3,7 +3,7 @@
 // clears a bid from this queue; the lead, its status and Opportunities stay
 // exactly as they are, and Restore brings it back.
 import { get, patch, post } from "../api.js";
-import { empty, errorBox, html, labelBadge, mount, plural, skeleton, toast } from "../ui.js";
+import { empty, errorBox, html, labelBadge, mount, plural, skeleton, toast, yearNote } from "../ui.js";
 
 const FILTERS = [
   ["active", "All active"],
@@ -77,7 +77,7 @@ function head(i) {
       <a class="rd-title" href="${i.link}">${i.title || i.notice_id}</a>
       <div class="small muted">${i.agency || "Agency not listed"}${i.solicitation_number ? html` · ${i.solicitation_number}` : ""}</div>
     </div>
-    <div class="rd-when">${countdown(i)}${i.deadline_et ? html`<div class="small muted">${i.deadline_et}</div>` : ""}</div>
+    <div class="rd-when">${countdown(i)}${i.deadline_et ? html`<div class="small muted">${i.deadline_et}${yearNote(i)}</div>` : ""}</div>
   </div>
   <div class="rd-badges">${statusPill(i)} ${i.submitted ? html`<span class="badge okb">Marked submitted</span> ` : ""}${badges(i)}</div>`;
 }

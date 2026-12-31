@@ -40,6 +40,7 @@ from .db import (
     as_utc, contract_drafts, draft_send_events, draft_sends, engine, opportunities, outreach_contacts,
     outreach_messages, send_stop_list, send_switch, submitted_bids, utcnow,
 )
+from .effective_deadline import DUE
 
 MODES = ("off", "dry_run", "live")
 ACTIVE = ("queued", "sending", "sent", "dry_run")      # counts toward caps and one-a-day
@@ -192,7 +193,7 @@ def stopped(conn, addrs: list[str]) -> Optional[str]:
 def notice_problem(conn, row, now: datetime, approved_version: Optional[int] = None) -> Optional[str]:
     from .bidrecord import live_label
     opp = conn.execute(select(opportunities.c.sam_cancelled_at, opportunities.c.amended_at,
-                              opportunities.c.version, opportunities.c.response_deadline)
+                              opportunities.c.version, DUE)
                        .where(opportunities.c.notice_id == row.notice_id)).first()
     if opp is None:
         return "its contract is not in the scanner"

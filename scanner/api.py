@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import auth as authlib
-from . import audit, buildinfo, timing
+from . import audit, buildinfo, effective_deadline, timing
 from .bidcall import apply_annotation, apply_opportunity
 from . import samcalls
 from .config import load_profiles, settings
@@ -358,6 +358,12 @@ def _row(r) -> dict:
     return d
 
 
+def _opp_row(r) -> dict:
+    """A whole opportunities row for the API: the effective deadline, SAM's own next to it."""
+    d = effective_deadline.apply(dict(r._mapping))
+    return {k: _iso(v) if isinstance(v, datetime) else v for k, v in d.items()}
+
+
 def _utc_param(dt: Optional[datetime]) -> Optional[datetime]:
     """Query params without an offset are taken as UTC."""
     return as_utc(dt) if dt else None
@@ -373,7 +379,7 @@ SUMMARY_COLS = [
     opportunities.c.source,
     opportunities.c.department, opportunities.c.subtier, opportunities.c.office,
     opportunities.c.type, opportunities.c.set_aside_code, opportunities.c.naics, opportunities.c.psc,
-    opportunities.c.posted_at, opportunities.c.response_deadline, opportunities.c.pop_city,
+    opportunities.c.posted_at, *effective_deadline.API_COLUMNS, opportunities.c.pop_city,
     opportunities.c.link, opportunities.c.version, opportunities.c.updated_at,
     scores.c.score, scores.c.bucket, scores.c.track, scores.c.resolved_state,
     scores.c.location_basis, scores.c.reasons, scores.c.rejected_by,
@@ -723,6 +729,8 @@ def _snapshot_of(opp: dict) -> dict:
     out = {}
     for f in HASH_FIELDS:
         v = opp.get(f)
+        if f == "response_deadline" and "raw_response_deadline" in opp:
+            v = opp["raw_response_deadline"]     # history compares what SAM said, not the corrected year
         out[f] = _iso(v) if isinstance(v, datetime) else v
     return out
 
@@ -814,7 +822,7 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
             item["change_summary"] = summary
             amended.append(item)
         dropped_rows = conn.execute(
-            select(score_history, opportunities.c.title, opportunities.c.response_deadline,
+            select(score_history, opportunities.c.title, *effective_deadline.API_COLUMNS,
                    scores.c.pursuit)
             .join(opportunities, opportunities.c.notice_id == score_history.c.notice_id)
             .join(scores, and_(scores.c.notice_id == score_history.c.notice_id,
@@ -870,8 +878,8 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
             due_soon = conn.execute(select(func.count()).select_from(join).where(
                 scores.c.profile_id == pid, bids_only, opportunities.c.notice_id.in_(chosen),
                 opportunities.c.sam_cancelled_at.is_(None),
-                opportunities.c.response_deadline >= now,
-                opportunities.c.response_deadline <= now + timedelta(days=7))).scalar() or 0
+                effective_deadline.DUE >= now,
+                effective_deadline.DUE <= now + timedelta(days=7))).scalar() or 0
 
     cycles = [_row(r) for r in cyc]
     new_items = [_row(r) for r in new]
@@ -1105,14 +1113,14 @@ def list_opportunities(
     if updated_since:
         conds.append(opportunities.c.updated_at >= _utc_param(updated_since))
     if open_only:
-        conds.append(or_(opportunities.c.response_deadline.is_(None),
-                         opportunities.c.response_deadline >= func.now(),
+        conds.append(or_(effective_deadline.DUE.is_(None),
+                         effective_deadline.DUE >= func.now(),
                          *((pinned,) if pinned is not None else ())))
     if set_aside:
         conds.append(opportunities.c.set_aside_code.in_([s.upper() for s in set_aside]))
     if due_within_days is not None:
-        conds.append(opportunities.c.response_deadline <= datetime.now(timezone.utc) + timedelta(days=due_within_days))
-        conds.append(opportunities.c.response_deadline >= datetime.now(timezone.utc))
+        conds.append(effective_deadline.DUE <= datetime.now(timezone.utc) + timedelta(days=due_within_days))
+        conds.append(effective_deadline.DUE >= datetime.now(timezone.utc))
     if labels:
         conds.append(fbl.c.label.in_(labels))
     if exclude_labels:
@@ -1137,7 +1145,7 @@ def list_opportunities(
               .outerjoin(latest_rej, latest_rej.c.notice_id == scores.c.notice_id)
               .outerjoin(rej, rej.c.id == latest_rej.c.rid)
               .outerjoin(jev_assessments, jev_assessments.c.notice_id == scores.c.notice_id))
-    dl = opportunities.c.response_deadline
+    dl = effective_deadline.DUE
     order = {
         "score": [scores.c.score.desc(), dl.is_(None), dl],
         "deadline": [dl.is_(None), dl, scores.c.score.desc()],
@@ -1241,7 +1249,8 @@ def _safe_comps(build):
 
 ALL_BUCKETS = ["interested", "maybe", "not_useful"]
 BID_FIELDS = ("notice_id", "title", "solicitation_number", "source", "type", "set_aside_code", "naics",
-              "response_deadline", "link", "score", "bucket", "track", "lane", "resolved_state",
+              "response_deadline", "deadline_year_corrected", "raw_response_deadline", "link", "score", "bucket",
+              "track", "lane", "resolved_state",
               "label", "label_at", "label_author", "fit_score", "fit_author", "fit_bid_call",
               "sam_cancelled", "sam_cancelled_at", "fit_stale")
 
@@ -1319,7 +1328,7 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
     notes = _notes_stale([apply_annotation(_row(r)) for r in an])
     fit = next((n for n in reversed(notes) if n.get("kind") == "fit_assessment"), None)
     from .fast_win import enrich
-    return label({"opportunity": enrich(_row(opp), sc.flags if sc else None), "score": _row(sc) if sc else None,
+    return label({"opportunity": enrich(_opp_row(opp), sc.flags if sc else None), "score": _row(sc) if sc else None,
             "feedback": [{**_row(r), "held": is_held(r)} for r in fb],
             # What counts now: undone rows and a bot's rejection on hold are left out.
             "status_now": status_now,

@@ -34,6 +34,7 @@ from .samcalls import KEYLESS, CallCounter
 from .db import (
     as_utc, document_checks, engine, notice_documents, opportunities, scores, utcnow,
 )
+from .effective_deadline import DUE
 
 RESOURCES_URL = "https://sam.gov/api/prod/opps/v3/opportunities/{notice_id}/resources"
 DOWNLOAD_URL = "https://sam.gov/api/prod/opps/v3/opportunities/resources/files/{resource_id}/download"
@@ -319,7 +320,7 @@ def eligible(profiles: dict[str, dict], now: Optional[datetime] = None) -> list[
         rows = conn.execute(
             select(scores.c.notice_id, scores.c.profile_id, scores.c.bucket, scores.c.score,
                    scores.c.rejected_by, scores.c.reasons, scores.c.track, scores.c.resolved_state,
-                   scores.c.location_basis, opportunities.c.version, opportunities.c.response_deadline,
+                   scores.c.location_basis, opportunities.c.version, DUE,
                    opportunities.c.posted_at, opportunities.c.set_aside_code, opportunities.c.source)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)))
@@ -465,7 +466,7 @@ def purge_old(now: Optional[datetime] = None) -> int:
     from datetime import timedelta
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=KEEP_DAYS_AFTER_DEADLINE)
     with engine.begin() as conn:
-        old = select(opportunities.c.notice_id).where(opportunities.c.response_deadline < cutoff)
+        old = select(opportunities.c.notice_id).where(DUE < cutoff)
         res = conn.execute(update(notice_documents)
                            .where(notice_documents.c.notice_id.in_(old), notice_documents.c.text.is_not(None))
                            .values(text=None))

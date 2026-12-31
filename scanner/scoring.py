@@ -29,7 +29,7 @@ from functools import lru_cache
 
 from sqlalchemy import insert, select, update
 
-from . import geo, nmr
+from . import effective_deadline, geo, nmr
 from .db import document_checks, engine, jev_assessments, opportunities, score_history, scores, utcnow, value_estimates
 
 MAX_KEYWORD_POINTS = 40
@@ -1121,7 +1121,8 @@ def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, do
     if loc.get("overseas"):
         return reject("overseas", "place of performance is outside the US "
                                   f"({loc.get('overseas_note') or opp.get('pop_country')})")
-    deadline = opp.get("response_deadline")
+    # SAM's year typo is corrected here (raw values in, whatever the caller).
+    deadline, year_corrected = effective_deadline.effective(opp.get("response_deadline"), opp.get("posted_at"))
     days_left = None
     if deadline is not None:
         if deadline.tzinfo is None:
@@ -1129,6 +1130,8 @@ def _score_notice_core(opp: dict, profile: dict, now: datetime | None = None, do
         days_left = (deadline - now).total_seconds() / 86400
         if days_left < 0:
             return reject("deadline_passed", f"response deadline {deadline:%Y-%m-%d} passed")
+    if year_corrected:
+        reasons.append(f"deadline read as {deadline:%Y-%m-%d}: {effective_deadline.NOTE}")
     excluded_naics = {str(n) for n in intake.get("excluded_naics") or []}
     naics = (opp.get("naics") or "").strip()
 
@@ -1435,6 +1438,15 @@ def with_distributor_brands(profiles: dict[str, dict]) -> dict[str, dict]:
     return out
 
 
+def _wrongly_expired(opp: dict, rejected_by: str | None) -> bool:
+    """Rejected as past its deadline, but with SAM's year typo corrected it is still
+    open: score it again. Stops matching once the new score is stored."""
+    if rejected_by != "deadline_passed":
+        return False
+    due, corrected = effective_deadline.effective(opp.get("response_deadline"), opp.get("posted_at"))
+    return corrected and due >= utcnow()
+
+
 def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
     """Score every stored notice for every profile; skip ones already current."""
     profiles = with_distributor_brands(profiles)
@@ -1515,9 +1527,10 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
             phash = profile_hash(profile)
             labels = _latest_labels(conn, pid)
             current = {
-                r.notice_id: (r.id, r.notice_version, r.profile_hash, r.bucket, r.score)
+                r.notice_id: (r.id, r.notice_version, r.profile_hash, r.bucket, r.score, r.rejected_by)
                 for r in conn.execute(select(scores.c.id, scores.c.notice_id, scores.c.notice_version,
-                                             scores.c.profile_hash, scores.c.bucket, scores.c.score)
+                                             scores.c.profile_hash, scores.c.bucket, scores.c.score,
+                                             scores.c.rejected_by)
                                       .where(scores.c.profile_id == pid))
             }
             counts = {"interested": 0, "maybe": 0, "not_useful": 0, "skipped": 0}
@@ -1535,7 +1548,8 @@ def score_all(profiles: dict[str, dict], rescore: bool = False) -> dict:
                 # you labelled one since: the label can bring it back.
                 label = labels.get(opp["notice_id"])
                 if (not rescore and prev and prev[1] == opp["version"] and prev[2] == phash
-                        and prev[3] == "not_useful" and label not in KEEP_LABELS):
+                        and prev[3] == "not_useful" and label not in KEEP_LABELS
+                        and not _wrongly_expired(opp, prev[5])):
                     counts["skipped"] += 1
                     continue
                 s = score_notice(opp, profile, doc_text=docs_for(opp["notice_id"])

@@ -36,6 +36,7 @@ import httpx
 from sqlalchemy import delete, insert, or_, select
 
 from .db import as_utc, award_lookups, engine, feedback, opportunities, scores, utcnow
+from .effective_deadline import DUE
 
 API = "https://api.usaspending.gov/api/v2"
 SITE = "https://www.usaspending.gov"
@@ -462,7 +463,7 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
     cols = (opportunities.c.version, opportunities.c.source, opportunities.c.department,
             opportunities.c.solicitation_number)
     with engine.connect() as conn:
-        open_ = or_(opportunities.c.response_deadline.is_(None), opportunities.c.response_deadline >= now)
+        open_ = or_(DUE.is_(None), DUE >= now)
         rows = conn.execute(
             select(scores.c.notice_id, *cols)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)

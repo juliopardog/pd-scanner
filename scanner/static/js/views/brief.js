@@ -180,7 +180,7 @@ const LEAN_RX = /\blean[\s\-_]*bids?\b/i;
 function leanBids(needs) {
   const rows = ((needs && needs.items) || []).flatMap((i) => (i.proposals || [])
     .filter((p) => p.status === "bid" && LEAN_RX.test(p.reason || ""))
-    .map((p) => ({ ...p, title: i.title, due: i.due })));
+    .map((p) => ({ ...p, title: i.title, due: i.due, deadline_year_corrected: i.deadline_year_corrected })));
   if (!rows.length) return "";
   return html`
     <div class="section-head section" data-lean-bids><h2>Lean bids <span class="tabular muted">${num(rows.length)}</span></h2>
@@ -189,7 +189,7 @@ function leanBids(needs) {
     <div class="card flush list">${rows.map((p) => html`
       <a class="list-item" href="#/opp/${encodeURIComponent(p.notice_id)}" style="display:block">
         <div class="t">${p.title || p.notice_id}</div>
-        <div class="s">Proposed by ${p.author} · ${ago(p.created_at)}${p.due ? html` · ${due(p.due)}` : ""}</div>
+        <div class="s">Proposed by ${p.author} · ${ago(p.created_at)}${p.due ? html` · ${due(p.due, { of: p })}` : ""}</div>
         <div class="s muted">${(p.reason || "").length > 200 ? p.reason.slice(0, 200) + "…" : p.reason}</div>
       </a>`)}</div>`;
 }
@@ -220,7 +220,7 @@ function pursuingStrip(items) {
   return html`<a class="pursuing-strip" href="#/brief?tab=pursuing" data-goto-tab="pursuing">
     <span class="label">${PURSUING_TAB}</span>
     <strong class="tabular">${num(open.length)}</strong> open bid${open.length === 1 ? "" : "s"}
-    ${next ? html`<span class="muted">· next due</span> <span class="grow">${next.title}</span> ${due(next.response_deadline)}` : html`<span class="grow"></span>`}
+    ${next ? html`<span class="muted">· next due</span> <span class="grow">${next.title}</span> ${due(next.response_deadline, { of: next })}` : html`<span class="grow"></span>`}
     <span class="small">Open →</span></a>`;
 }
 
@@ -547,7 +547,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
             <div class="grow"><div class="t">${o.title}</div>
               <div class="s">${labelBadge(o.rejection_reason)} ${captureBadge(o.pursuit)} <span class="badge">${o.rejection_notice_type || o.type || "Notice"}</span></div>
               ${o.rejection_note ? html`<div class="s">${o.rejection_note}</div>` : ""}</div>
-            ${due(o.response_deadline)}
+            ${due(o.response_deadline, { of: o })}
           </a>`)}</div>` : html`<div class="card" style="padding:16px">${empty("You have not rejected anything.", "Reject a notice and say why. Not interested, no-bid, lost, and not useful all stay on this list.")}</div>`}
       </div>
 

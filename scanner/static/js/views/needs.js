@@ -154,7 +154,7 @@ export async function render(el, { ctx, isCurrent }) {
           <article class="card needs-card">
             <a class="title" href="#/opp/${encodeURIComponent(i.notice_id)}">${i.title}</a>
             <div class="meta">${i.solicitation_number ? html`<span class="badge">${i.solicitation_number}</span>` : ""}
-              ${due(i.due)}
+              ${due(i.due, { of: i })}
               ${i.status ? html`<span class="badge">Now: ${LABELS[i.status.status] || i.status.status}</span>` : html`<span class="badge">Not decided</span>`}
               ${samCancelledBadge(i)}</div>
             ${i.shown.map(proposalBlock)}

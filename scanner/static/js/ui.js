@@ -69,7 +69,11 @@ export function greeting() {
 export const todayLong = () => F.weekdayLong.format(new Date());
 
 /** Deadline countdown: red < 7 days, amber < 14. */
-export function due(deadline, { long = false } = {}) {
+/** The note next to a due date whose wrong year on SAM.gov the scanner corrected. */
+export const yearNote = (o) => (o && o.deadline_year_corrected ? html` <span class="small muted">year corrected from SAM</span>` : "");
+
+/** `of`: the item the deadline came from, for the "year corrected" note. */
+export function due(deadline, { long = false, of = null } = {}) {
   const d = toDate(deadline);
   if (!d) return html`<span class="due later">no deadline listed</span>`;
   const ms = d - Date.now();
@@ -83,7 +87,7 @@ export function due(deadline, { long = false } = {}) {
     txt = `due in ${n} days`; cls = n < 7 ? "urgent" : n < 14 ? "soon" : "later";
     if (long) txt += ` · ${fmtDate(d)}`;
   }
-  return html`<span class="due ${cls}" title="${fmtFull(d)} Eastern">${txt}</span>`;
+  return html`<span class="due ${cls}" title="${fmtFull(d)} Eastern">${txt}</span>${yearNote(of)}`;
 }
 
 // ---------------------------------------------------------- vocabulary ---

@@ -39,6 +39,7 @@ from sqlalchemy import insert, or_, select, update
 from .db import (
     as_utc, award_lookups, document_gates, engine, opportunities, scores, utcnow, value_estimates,
 )
+from .effective_deadline import DUE
 
 DEFAULTS: dict[str, Any] = {
     "enabled": True,
@@ -295,8 +296,8 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
     now = now or datetime.now(timezone.utc)
     out: list[str] = []
     with engine.connect() as conn:
-        open_ = or_(opportunities.c.response_deadline.is_(None),
-                    opportunities.c.response_deadline >= now - timedelta(days=1))
+        open_ = or_(DUE.is_(None),
+                    DUE >= now - timedelta(days=1))
         for pid in profiles:
             labels = _latest_labels(conn, pid)
             for r in conn.execute(select(scores.c.notice_id, scores.c.bucket, scores.c.rejected_by)

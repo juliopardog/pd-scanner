@@ -24,6 +24,7 @@ from typing import Optional
 from sqlalchemy import delete, insert, or_, select, update
 
 from .db import engine, opportunities, submitted_bids, utcnow
+from .effective_deadline import API_COLUMNS, row_fields
 
 
 BID, RESPONSE = "bid", "response"
@@ -182,7 +183,7 @@ def bot_marks(since, profile_id: Optional[str] = None) -> list[dict]:
     o = opportunities
     q = (select(submitted_bids.c.notice_id, submitted_bids.c.submitted_on, submitted_bids.c.contracting_officer,
                 submitted_bids.c.marked_by, submitted_bids.c.before_bot, submitted_bids.c.updated_at, o.c.title, o.c.solicitation_number,
-                o.c.response_deadline)
+                *API_COLUMNS)
          .join(o, o.c.notice_id == submitted_bids.c.notice_id)
          .where(submitted_bids.c.marked_by.isnot(None), submitted_bids.c.marked_by.notin_(_owners()),
                 submitted_bids.c.updated_at >= since))
@@ -197,6 +198,7 @@ def bot_marks(since, profile_id: Optional[str] = None) -> list[dict]:
             "kind": "submitted", "id": None, "notice_id": r.notice_id, "title": r.title,
             "solicitation_number": r.solicitation_number,
             "response_deadline": as_utc(r.response_deadline).isoformat() if r.response_deadline else None,
+            **row_fields(r),
             "status": "submitted", "by": r.marked_by,
             "restores": r.before_bot is not None,
             "note": ("Updated your submitted record" if r.before_bot is not None else "Marked submitted")
@@ -266,7 +268,7 @@ def list_stale() -> list[dict]:
 def _list(*where) -> list[dict]:
     o = opportunities
     with engine.connect() as c:
-        rows = c.execute(select(submitted_bids, o.c.title, o.c.solicitation_number, o.c.response_deadline)
+        rows = c.execute(select(submitted_bids, o.c.title, o.c.solicitation_number, *API_COLUMNS)
                          .join(o, o.c.notice_id == submitted_bids.c.notice_id)
                          .where(*where)
                          .order_by(submitted_bids.c.submitted_on.desc())).all()
@@ -278,6 +280,7 @@ def _list(*where) -> list[dict]:
     for r in rows:
         d = _row(r)
         d["response_deadline"] = r.response_deadline.isoformat() if r.response_deadline else None
+        d.update(row_fields(r))
         w = watch.get(r.notice_id)
         d["award_watch"] = ({"state": w.state, "winner": w.winner, "suggestion": w.suggestion} if w else None)
         out.append(d)
