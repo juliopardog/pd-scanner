@@ -35,10 +35,14 @@ function proposalBlock(p) {
   </div>`;
 }
 
+/** The note without its own "Partner Finder tried" opening, which the label already says. */
+const triedNote = (t) => t.replace(/^partner[\s_-]*finder\s+tried[\s:,.]*/i, "") || t;
+
 function questionBlock(q) {
   return html`<form class="needs-item" data-question="${q.id}">
     <div class="label">${q.by} asks · ${fmtWhen(q.at)}</div>
     <p class="needs-text">${q.q}</p>
+    ${q.partner_finder_tried ? html`<p class="small muted">Partner Finder tried: ${triedNote(q.partner_finder_tried)}</p>` : ""}
     ${q.source_url ? html`<a class="small" href="${q.source_url}" target="_blank" rel="noopener">Source</a>` : ""}
     <textarea class="input" name="answer" required maxlength="4000" rows="2" placeholder="Your answer" aria-label="Answer"></textarea>
     <div class="needs-actions"><button class="btn primary" type="submit">Answer</button></div>

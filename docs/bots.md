@@ -100,6 +100,15 @@ POST /opportunities/{id}/facts
 - **To ask Julio something**, use kind `question_for_julio`. It shows on the dashboard's Needs the team
   page. His answer comes back as the `question.answered` event, and it also appears in
   the brief's `answered_questions`.
+- **Logins and downloads go to Partner Finder first** (Dec 31). Partner Finder owns all outside
+  logins and portal accounts, including the NYS Contract Reporter. A `question_for_julio` that asks
+  for a login, sign-in, credentials, password, portal access or a download must say what Partner
+  Finder tried: put it in `partner_finder_tried` (up to 1000 characters; preferred), or write
+  "Partner Finder tried ..." in the summary. Julio sees the note with the question. Without it you
+  get `422` and nothing is stored: "Ask Partner Finder first: Partner Finder owns outside logins.
+  Re-submit noting what Partner Finder tried." Questions from `partner-finder` itself, other
+  questions and other fact kinds are not affected. Optional `question_topic` (`login`,
+  `credentials`, `portal_access` or `download`) marks a login question whatever its wording.
 - **Only Julio answers it, or Geoffrey for him.** `POST /facts/{fact_id}/answer {"answer": "..."}`
   is open to Julio and to the bots in `SCANNER_BOT_ANSWERERS` (default: the `geoffrey`
   credential, not `partner-finder`); any other bot gets `403`. Geoffrey sends only what Julio

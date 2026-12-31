@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from . import audit
 from . import bidrecord as rec
+from . import needs_login_gate as login_gate
 from . import subscriptions as subs
 from .config import settings
 
@@ -34,6 +35,13 @@ class FactIn(BaseModel):
                                           description="text copied from the notice or an attachment, at most "
                                                       "2000 characters; kept apart from summary and always "
                                                       "fenced as untrusted when read")
+    question_topic: Optional[str] = Field(default=None, max_length=200,
+                                          description="question_for_julio only: login | credentials | "
+                                                      "portal_access | download marks it as a login question")
+    partner_finder_tried: Optional[str] = Field(default=None, max_length=login_gate.NOTE_MAX,
+                                                description="question_for_julio only: what Partner Finder tried; "
+                                                            "required when asking for a login, credentials, "
+                                                            "portal access or a download")
 
 
 class AnswerIn(BaseModel):
@@ -89,7 +97,7 @@ def make_router(auth: Callable, owner: Callable, answerer: Callable,
     def fail(e: Exception):
         if isinstance(e, rec.RecordError):
             raise HTTPException(e.status, e.message) from None
-        if isinstance(e, subs.SubscriptionError):
+        if isinstance(e, (subs.SubscriptionError, login_gate.LoginGateError)):
             raise HTTPException(422, str(e)) from None
         raise e
 
@@ -124,10 +132,14 @@ def make_router(auth: Callable, owner: Callable, answerer: Callable,
 
     @r.post("/opportunities/{notice_id}/facts", status_code=201)
     def add_fact(notice_id: str, body: FactIn, tasks: BackgroundTasks, who=Depends(auth)) -> dict:
-        """Add a short fact. To correct one, post a new fact with `supersedes`."""
+        """Add a short fact. To correct one, post a new fact with `supersedes`.
+        A bot's login or download question needs `partner_finder_tried` (422 without it)."""
         try:
+            tried = login_gate.check(body.kind, body.summary, who.name, is_owner=who.is_owner,
+                                     topic=body.question_topic, tried=body.partner_finder_tried)
             row = rec.add_fact(canonical(notice_id), who.name, body.kind, body.summary, body.source_url,
-                               body.supersedes, subject=body.subject, agency_excerpt=body.agency_excerpt)
+                               body.supersedes, subject=body.subject, agency_excerpt=body.agency_excerpt,
+                               partner_finder_tried=tried)
         except Exception as e:
             fail(e)
         tasks.add_task(_deliver)
