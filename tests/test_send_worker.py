@@ -150,8 +150,10 @@ def test_nothing_goes_before_the_undo_hold_ends_then_it_sends(client, julio):
             ["approved", "sent"]
     # It never goes twice.
     assert send_worker.tick(now=after + timedelta(minutes=5), gmail=g.client()) == [] and len(g.sent) == 1
-    day = client.get("/drafts/sends", headers=julio, params={"day": after.astimezone(
-        send_approve.ZoneInfo(settings.tz)).date().isoformat()}).json()
+    # The day it went out (finished_at, the real clock), not send_after: after 5 PM ET or on a
+    # weekend/holiday, send_after is the next business morning, which is a different day.
+    went_out = send_approve.as_utc(s.finished_at).astimezone(send_approve.ET).date().isoformat()
+    day = client.get("/drafts/sends", headers=julio, params={"day": went_out}).json()
     assert day["by_state"] == {"sent": 1}
 
 
