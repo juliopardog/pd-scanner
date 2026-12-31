@@ -112,11 +112,12 @@ def fact_row(r) -> dict:
 def add_fact(notice_id: str, author: str, kind: str, summary: str, source_url: Optional[str] = None,
              supersedes: Optional[int] = None, created_at: Optional[datetime] = None, conn=None,
              emit_events: bool = True, clip: bool = False, subject: Optional[str] = None,
-             agency_excerpt: Optional[str] = None) -> dict:
+             agency_excerpt: Optional[str] = None, partner_finder_tried: Optional[str] = None) -> dict:
     """Add one fact. With `supersedes`, the older fact is marked replaced (kept).
     `subject` (company:/office:/agency:/contract:/naics:) lets other notices reuse
     it; `agency_excerpt` holds text copied from the agency (always fenced on read).
-    The notice's current version is recorded so amendments can mark it stale."""
+    The notice's current version is recorded so amendments can mark it stale.
+    `partner_finder_tried` is the note needs_login_gate.check() passed."""
     from .research import ResearchError, clean_excerpt, normalize_subject
     try:
         subject = normalize_subject(subject)
@@ -152,7 +153,8 @@ def add_fact(notice_id: str, author: str, kind: str, summary: str, source_url: O
         fid = c.execute(insert(bid_facts).values(
             notice_id=notice_id, author=author, kind=kind, summary=summary, source_url=source_url,
             created_at=created_at or now, supersedes_id=supersedes, notice_version=version or 1,
-            subject=subject, agency_excerpt=agency_excerpt)).inserted_primary_key[0]
+            subject=subject, agency_excerpt=agency_excerpt,
+            partner_finder_tried=partner_finder_tried)).inserted_primary_key[0]
         if old is not None:
             c.execute(update(bid_facts).where(bid_facts.c.id == supersedes)
                       .values(superseded_by_id=fid, superseded_at=now))
@@ -937,7 +939,8 @@ def needs_julio(limit: int = 200, rundown: bool = False) -> dict:
                 "status": julio_status(conn, nid),
                 "proposals": [p for p in props if p["notice_id"] == nid],
                 "questions": [{"id": q["id"], "q": q["summary"], "by": q["author"], "at": q["created_at"],
-                               "source_url": q["source_url"]} for q in qs if q["notice_id"] == nid],
+                               "source_url": q["source_url"],
+                               "partner_finder_tried": q["partner_finder_tried"]} for q in qs if q["notice_id"] == nid],
             })
     items.sort(key=lambda i: (i["due"] is None, i["due"] or ""))
     out = {"counts": {"proposals": len(props), "questions": len(qs), "bids": len(items)}}

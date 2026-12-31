@@ -877,6 +877,8 @@ bid_facts = Table(
     Column("notice_version", Integer, nullable=True),
     Column("subject", String(160), nullable=True, index=True),
     Column("agency_excerpt", Text, nullable=True),
+    # On a login or download question: what Partner Finder tried first (scanner/needs_login_gate.py).
+    Column("partner_finder_tried", Text, nullable=True),
 )
 
 # A bot's suggested status for a bid. Only Julio turns one into the real status.
@@ -1834,6 +1836,8 @@ def ensure_schema() -> None:
                 conn.execute(text("ALTER TABLE bid_facts ADD COLUMN agency_excerpt TEXT"))
             if "resolved_on_behalf_of" not in bf_cols:
                 conn.execute(text("ALTER TABLE bid_facts ADD COLUMN resolved_on_behalf_of VARCHAR(64)"))
+            if "partner_finder_tried" not in bf_cols:
+                conn.execute(text("ALTER TABLE bid_facts ADD COLUMN partner_finder_tried TEXT"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_bid_facts_subject ON bid_facts (subject)"))
         # Subscriptions: a bot's own signing secret and opt-in Bearer header (additive).
         if "bot_subscriptions" in inspect(conn).get_table_names():
