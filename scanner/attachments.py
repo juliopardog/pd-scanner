@@ -1,4 +1,184 @@
-[... earlier output omitted: 181 lines, 8536 characters dropped from the start ...]
+"""Download SAM.gov and GPR attachments of promising leads and pre-parse their PDFs for traps.
+
+`python -m scanner fetch-attachments` (and POST /api/attachments/fetch):
+
+1. picks leads: one --notice-id, or SAM.gov / GPR leads filtered by best score,
+   current status and "still open" (--active-only), up to --limit: leads no
+   run has looked at yet first (best score first), then those looked at
+   longest ago (`opportunities.pdf_checked_at`), so successive runs move
+   through every matching lead;
+2. finds each lead's attachment URLs from what is already stored:
+   SAM.gov: `notice_documents` (resource list read by scanner.documents) and a
+   raw SAM payload when one is stored; if none, SAM.gov's public resources
+   endpoint (keyless: it does not use the shared API key quota).
+   GPR: `gpr_events.attachments` of the event behind a `gpr-...` board lead;
+3. downloads each file under SCANNER_ATTACHMENTS_DIR with strict guards
+   (http/https only, every host and redirect resolved and refused when private,
+   loopback, link-local, metadata ...; each socket is pinned to an address
+   validated at connect time, so DNS rebinding cannot reach a private address;
+   size cap on Content-Length and while
+   streaming; timeouts; bounded retries; file names that cannot leave the dir);
+4. extracts the text (scanner.pdf_traps: pypdf, pdftotext fallback, page and
+   character caps) and records trap badges and TD SYNNEX brand tiers per file
+   (`lead_attachments`) and aggregated on the lead (`opportunities.pdf_*`).
+
+Idempotent: a (notice, URL) already parsed is not downloaded again unless
+--force; a file whose sha256 matches an already-parsed file reuses that parse.
+A parse cut short by --max-pages or the character cap is redone (never reused)
+when a later run allows more than it read.
+One bad file is recorded (`failed`, `skipped_*`) and never stops the batch.
+Nothing here deletes, hides or rewrites a lead: only the nullable pdf_* columns
+are written. Attachment text is agency text: untrusted data, not instructions.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import ipaddress
+import json
+import logging
+import re
+import socket
+import time
+import unicodedata
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
+
+import httpcore
+import httpx
+from sqlalchemy import and_, case, func, insert, or_, select, update
+from sqlalchemy.exc import IntegrityError
+
+from . import pdf_traps
+from .config import settings
+from .db import (
+    as_utc, attachment_sync_runs, engine, feedback, gpr_events, lead_attachments, notice_aliases,
+    notice_documents, opportunities, scores, utcnow,
+)
+from .effective_deadline import DUE
+
+log = logging.getLogger(__name__)
+
+RESOURCES_URL = "https://sam.gov/api/prod/opps/v3/opportunities/{notice_id}/resources"
+DOWNLOAD_URL = "https://sam.gov/api/prod/opps/v3/opportunities/resources/files/{resource_id}/download"
+USER_AGENT = "pardo-opportunity-scanner/1.0 (attachment pre-parser)"
+
+STATUSES = ("downloaded", "parsed", "skipped_too_large", "skipped_unsupported", "failed")
+SOURCES = ("all", "sam", "gpr")
+SAM_SOURCES = ("bulk_csv", "api", "sam")
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 1000
+MAX_ATTACHMENTS_PER_NOTICE = 25
+MAX_REDIRECTS = 5
+MAX_URL_LENGTH = 2048           # also keeps the (notice_id, source_url) unique index happy on Postgres
+RETRIES = 2                      # extra attempts after the first, for timeouts / 429 / 5xx
+RETRY_BACKOFF_SECONDS = 1.5
+PAUSE_SECONDS = 0.3              # between downloads; be polite
+TIME_BUDGET_SECONDS = 15 * 60
+TIMEOUT = httpx.Timeout(30.0, connect=10.0)
+STORED_TEXT_CHARS = pdf_traps.DEFAULT_MAX_CHARS
+RETRY_STATUS = {429, 500, 502, 503, 504}
+REDIRECT_STATUS = {301, 302, 303, 307, 308}
+
+# Content types refused before the body is read (unless the name says a supported
+# type). Excel and CSV are read since Dec 22: bills of materials and price sheets
+# on Georgia and hand-added leads are often spreadsheets.
+_UNSUPPORTED_TYPES = ("image/", "video/", "audio/", "application/zip", "application/x-zip",
+                      "application/x-rar", "application/x-7z",
+                      "application/vnd.openxmlformats-officedocument.presentationml",
+                      "application/vnd.ms-powerpoint", "application/msword", "text/html",
+                      "application/xhtml", "application/x-msdownload", "application/javascript")
+_SUPPORTED_EXT = (".pdf", ".txt", ".docx", ".xlsx", ".xls", ".csv")
+_OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"     # old Office binary (.xls / .doc)
+
+
+# =============================================================== URL safety ===
+
+class UnsafeURL(ValueError):
+    """The URL may not be fetched (scheme, credentials, or a non-public address)."""
+
+
+BLOCKED_HOSTNAMES = frozenset({
+    "localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback", "metadata",
+    "metadata.google.internal", "metadata.goog", "instance-data", "instance-data.ec2.internal",
+})
+BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".localdomain", ".home.arpa")
+# Explicit extras on top of ipaddress' own flags (cloud metadata, CGNAT, benchmarks, docs).
+BLOCKED_NETWORKS = tuple(ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+    "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15",
+    "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4", "255.255.255.255/32",
+    "::/128", "::1/128", "::ffff:0:0/96", "64:ff9b::/96", "100::/64", "2001:db8::/32", "fc00::/7",
+    "fe80::/10", "fec0::/10", "ff00::/8", "fd00:ec2::254/128",
+))
+
+
+def resolve_host(host: str) -> list[str]:
+    """Every address the host resolves to (tests replace this)."""
+    infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    return sorted({info[4][0] for info in infos})
+
+
+def is_public_ip(addr: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        return is_public_ip(str(mapped))
+    if (ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved
+            or ip.is_unspecified or not ip.is_global):
+        return False
+    return not any(ip in net for net in BLOCKED_NETWORKS if net.version == ip.version)
+
+
+def public_addresses(host: str, resolver: Optional[Callable[[str], list[str]]] = None) -> list[str]:
+    """The host's addresses, all of them public; raises UnsafeURL otherwise.
+
+    No blocked host names, and every address the host resolves to must be
+    public (no private, loopback, link-local, multicast, reserved, unspecified
+    or cloud-metadata address). Used by validate_url and again at connect time
+    by the pinned network backend, which connects to exactly these addresses.
+    """
+    host = (host or "").strip().strip("[]").rstrip(".").lower()
+    if not host:
+        raise UnsafeURL("URL has no host")
+    if host in BLOCKED_HOSTNAMES or host.endswith(BLOCKED_SUFFIXES):
+        raise UnsafeURL(f"host '{host}' is not allowed")
+    try:
+        literal = ipaddress.ip_address(host.split("%", 1)[0])
+    except ValueError:
+        literal = None
+    if literal is not None:
+        addrs = [str(literal)]
+    else:
+        try:
+            addrs = list((resolver or resolve_host)(host))
+        except (OSError, UnicodeError) as e:
+            raise UnsafeURL(f"cannot resolve host '{host}': {type(e).__name__}") from None
+        if not addrs:
+            raise UnsafeURL(f"host '{host}' did not resolve")
+    bad = [a for a in addrs if not is_public_ip(a)]
+    if bad:
+        raise UnsafeURL(f"host '{host}' resolves to a non-public address ({bad[0]})")
+    return addrs
+
+
+def validate_url(url: str, resolver: Optional[Callable[[str], list[str]]] = None) -> str:
+    """Return the URL if it may be fetched, else raise UnsafeURL.
+
+    http/https only, no user:password@, and the host must pass
+    public_addresses(). Called again for every redirect hop. This is an early
+    check only: the real connection is pinned to addresses validated at
+    connect time (PinnedBackend), so a DNS answer that changes between this
+    lookup and the connection cannot reach a private address.
+    """
+    if not isinstance(url, str) or not url.strip():
+        raise UnsafeURL("empty URL")
     url = url.strip()
     if len(url) > MAX_URL_LENGTH:
         raise UnsafeURL(f"URL longer than {MAX_URL_LENGTH} characters")
