@@ -2704,6 +2704,10 @@ def team_remove(username: str, who: Who = Depends(root)) -> dict:
 # ---- Blockers and drafts per contract (scanner/contract_items.py, scanner/mailbox_drafts.py) ----
 from .mailbox_drafts import make_router as _mailbox_router  # noqa: E402
 app.include_router(_mailbox_router(auth, auth_readonly))      # /drafts/ready before /drafts/{id}
+from .send_approve import make_router as _send_router  # noqa: E402
+app.include_router(_send_router(auth, auth_readonly))         # /drafts/send-queue before /drafts/{id}
+from .send_lane import make_router as _lane_router  # noqa: E402
+app.include_router(_lane_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
 from .contract_items import make_router as _items_router  # noqa: E402
 app.include_router(_items_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
 

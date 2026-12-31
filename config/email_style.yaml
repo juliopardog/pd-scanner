@@ -1,0 +1,43 @@
+# What a contract draft must pass before it can be marked ready (scanner/send_rules.py).
+# Taken from the "How Julio writes" style guide (Dec 30, 2026): habits that only show
+# up in his AI-era mail. Matching ignores case and curly quotes. A single word matches
+# as a whole word only ("ensure" does not match "ensured").
+# Edit this file to change the rules; the scanner reads it again when it changes.
+version: 1
+cold_email_max_words: 120
+banned_phrases:
+  - I wanted to reach out
+  - I'm reaching out because
+  - I am reaching out because
+  - I came across
+  - caught my attention
+  - I hope you're doing well
+  - I hope you are doing well
+  - I'm really sorry to bother you
+  - sorry to bother you
+  - sorry to add even more
+  - I know how busy you are
+  - please let me know if you need anything else
+  - I'd love to
+  - makes total sense
+  - happy to jump on a call
+  - whenever it's convenient
+  - on your end
+  - for your convenience
+  - "Quick update:"
+  - Best regards
+  - Kind regards
+  - Respectfully,
+  - leverage
+  - streamline
+  - robust
+  - seamless
+  - synergy
+  - delve
+  - excited to
+  - thrilled
+  - ensure
+  - align
+# Only at the start of a sentence:
+banned_openers:
+  - "Honestly,"

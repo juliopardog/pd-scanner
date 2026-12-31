@@ -31,9 +31,10 @@ from .deadlines import ET, _due
 FIELDS = ("solicitation_number", "agency", "due", "submission_method", "set_aside", "qa_deadline",
           "requirements", "team_owner", "drafted", "done", "blocking", "next_step")
 # The ones this record stores (everything else comes from the lead).
-WORK_FIELDS = ("submission_method", "submission_detail", "requirements", "team_owner",
+WORK_FIELDS = ("submission_method", "submission_detail", "question_channel", "requirements", "team_owner",
                "drafted", "done", "blocking", "next_step")
 SUBMISSION_METHODS = ("portal", "email", "hard_copy")
+QUESTION_CHANNELS = ("email", "portal")
 LIST_LABELS = ("bid", "research")
 
 
@@ -262,6 +263,8 @@ class WorkRecordPatch(BaseModel):
     submission_method: Optional[str] = Field(default=None, description="portal | email | hard_copy")
     submission_detail: Optional[str] = Field(default=None, max_length=1000,
                                              description="portal name or URL, email address, or mailing address")
+    question_channel: Optional[str] = Field(default=None, description="email | portal: where the solicitation "
+                                                                      "says questions go")
     requirements: Optional[str] = Field(default=None, max_length=20000,
                                         description="BidSculper's full requirements list")
     team_owner: Optional[str] = Field(default=None, max_length=120)
@@ -292,6 +295,14 @@ class WorkRecordPatch(BaseModel):
     @classmethod
     def _method(cls, v):
         return normalize_method(v)
+
+    @field_validator("question_channel")
+    @classmethod
+    def _channel(cls, v):
+        v = (v or "").strip().lower() or None
+        if v is not None and v not in QUESTION_CHANNELS:
+            raise ValueError("question_channel must be email or portal")
+        return v
 
     @field_validator("submission_detail", "requirements", "team_owner", "drafted", "done", "blocking", "next_step")
     @classmethod

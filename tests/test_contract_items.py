@@ -45,6 +45,7 @@ def add_notice(nid="N1", **kw):
     now = utcnow()
     row = {"notice_id": nid, "sam_notice_id": nid, "solicitation_number": f"SOL-{nid}", "title": "Switches",
            "department": "VETERANS AFFAIRS", "posted_at": now - timedelta(days=1), "type": "Solicitation",
+           "contact_email": "co@va.gov",
            "response_deadline": now + timedelta(days=10), "active": "Yes", "source": "bulk_csv",
            "first_seen_at": now - timedelta(days=1), "updated_at": now, "version": 1}
     row.update(kw)
