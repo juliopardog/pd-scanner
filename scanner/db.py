@@ -3,6 +3,7 @@ only SCANNER_DATABASE_URL changes."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 import time
 
 from sqlalchemy import (
@@ -940,6 +941,10 @@ submitted_bids = Table(
     Column("created_by", String(64)),
     Column("marked_by", String(64), nullable=True),    # who made the latest mark (Julio or a bot)
     Column("before_bot", JSON, nullable=True),         # Julio's record as it was before a bot changed it (owner only)
+    Column("kind", String(16), nullable=True),         # bid (Revenue) or response (market research); NULL = bid
+    Column("stale_at", DateTime(timezone=True), nullable=True),   # stale, no award found: out of the Submitted count
+    Column("stale_by", String(64), nullable=True),
+    Column("stale_note", Text, nullable=True),
     Column("created_at", DateTime(timezone=True), default=utcnow),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
 )
@@ -1929,6 +1934,12 @@ def ensure_schema() -> None:
                 c["name"] for c in inspect(conn).get_columns("submitted_bids")}:
             conn.execute(text("ALTER TABLE submitted_bids ADD COLUMN before_bot " +
                               ("JSONB" if conn.dialect.name == "postgresql" else "JSON")))
+        if "submitted_bids" in inspect(conn).get_table_names():
+            have = {c["name"] for c in inspect(conn).get_columns("submitted_bids")}
+            for name, ddl in (("kind", "VARCHAR(16)"), ("stale_at", ts), ("stale_by", "VARCHAR(64)"),
+                              ("stale_note", "TEXT")):
+                if name not in have:
+                    conn.execute(text(f"ALTER TABLE submitted_bids ADD COLUMN {name} {ddl}"))
         # SAM.gov cancellation & amendment sync, fit-note staleness (additive, nullable).
         sync_cols = {
             "opportunities": (("sam_cancelled_at", ts), ("sam_archived_at", ts),
@@ -2052,6 +2063,16 @@ def _wait_for_postgres(db, timeout: float = 180) -> None:
             time.sleep(min(5, remaining))
 
 
+def _backfill_submitted_kinds() -> None:
+    """Sort submitted rows into bids and market research responses. One small query
+    when there is nothing to do, and a failure never stops a start."""
+    try:
+        from .submitted import backfill_kinds
+        backfill_kinds()
+    except Exception:
+        logging.getLogger(__name__).exception("sorting submitted bids into bids and responses failed")
+
+
 def init_db() -> None:
     _wait_for_postgres(engine)
     # The api and worker containers start together; if both try to create the
@@ -2064,6 +2085,7 @@ def init_db() -> None:
             seed_lines()
             from .merge import merge_duplicate_solicitations
             merge_duplicate_solicitations()
+            _backfill_submitted_kinds()
             return
         except Exception:
             if attempt == 4:

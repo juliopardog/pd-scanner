@@ -2347,7 +2347,8 @@ def _submit_reader(who: Who = Depends(auth)) -> Who:
 def mark_submitted(notice_id: str, body: SubmittedIn, background: BackgroundTasks, request: Request,
                    who: Who = Depends(_submit_reader)) -> dict:
     """Mark submitted (bid tracking part 1). Records the day sent, the total price,
-    the proposal file and the contracting officer; sets the status to bid. Julio,
+    the proposal file and the contracting officer; sets the status to bid (or to
+    research when the notice is market research: `kind` is then "response"). Julio,
     or one of his bots (SCANNER_BOT_SUBMIT_MARKERS) on his behalf: a bot's mark
     shows in his Brief's "Bots changed" card with Undo. The audit log keeps the
     record as it was before."""
@@ -2402,6 +2403,41 @@ def undo_bot_submitted(notice_id: str, background: BackgroundTasks, request: Req
     return {"ok": True, "result": done, "submitted": submitted.get(nid)}
 
 
+class StaleIn(BaseModel):
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+@app.put("/opportunities/{notice_id}/submitted/stale")
+def mark_submitted_stale(notice_id: str, background: BackgroundTasks, request: Request,
+                         body: Optional[StaleIn] = None, who: Who = Depends(_submit_reader)) -> dict:
+    """Stale, no award found: the bid leaves the Submitted count. Its status, its record
+    and its award watch stay."""
+    from . import submitted
+    return _change_stale(notice_id, background, request, who,
+                         lambda nid: submitted.mark_stale(nid, who.name, body.note if body else None))
+
+
+@app.delete("/opportunities/{notice_id}/submitted/stale")
+def clear_submitted_stale(notice_id: str, background: BackgroundTasks, request: Request,
+                          who: Who = Depends(_submit_reader)) -> dict:
+    """Not stale after all: the bid goes back in the Submitted list."""
+    from . import submitted
+    return _change_stale(notice_id, background, request, who, lambda nid: submitted.clear_stale(nid, who.name))
+
+
+def _change_stale(notice_id: str, background: BackgroundTasks, request: Request, who: Who, change) -> dict:
+    from . import submitted
+    from .record_api import _deliver
+    nid = _require_notice(notice_id)
+    audit.set_before(request, {"submitted": submitted.get(nid)})
+    try:
+        out = change(nid)
+    except submitted.SubmitError as e:
+        raise HTTPException(e.status, e.message)
+    background.add_task(_deliver)
+    return out if who.is_owner else submitted.for_bot(out)
+
+
 @app.get("/audit-log")
 def audit_log_list(since: Optional[datetime] = None, until: Optional[datetime] = None,
                    actor: Optional[str] = Query(default=None, max_length=64),
@@ -2415,10 +2451,12 @@ def audit_log_list(since: Optional[datetime] = None, until: Optional[datetime] =
 
 @app.get("/submitted-bids")
 def submitted_bids_list(who: Who = Depends(_submit_reader)) -> dict:
-    """Every bid marked submitted, newest first, prices included (Julio and his bots)."""
+    """Everything marked submitted, newest first, prices included (Julio and his bots):
+    `items` are Revenue bids, `responses` market research responses, and `stale` bids
+    marked stale with no award found."""
     from . import submitted
-    items = submitted.list_all()
-    return {"items": items if who.is_owner else [submitted.for_bot(i) for i in items]}
+    lists = {"items": submitted.list_all(), "responses": submitted.list_responses(), "stale": submitted.list_stale()}
+    return lists if who.is_owner else {k: [submitted.for_bot(i) for i in v] for k, v in lists.items()}
 
 
 class DebriefIn(BaseModel):
