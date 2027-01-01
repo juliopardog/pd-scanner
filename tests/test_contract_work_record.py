@@ -175,6 +175,46 @@ def test_length_limits(client):
                         json={"requirements": "x" * 20000}).status_code == 200
 
 
+def test_long_team_owner_says_what_to_send(client):
+    add_notice()
+    r = client.patch("/opportunities/N1/work-record", headers=BOT, json={"team_owner": "x" * 121})
+    assert r.status_code == 422 and "one owner name" in r.text and "next_step" in r.text
+    assert counts()["contract_work_records"] == 0
+    assert client.patch("/opportunities/N1/work-record", headers=BOT,
+                        json={"team_owner": "x" * 120}).status_code == 200
+
+
+@pytest.mark.parametrize("owner", ["Bid Writer (drafts); Partner Finder (quotes)", "bid-writer, partner-finder",
+                                   "bid-writer/partner-finder", "bid-writer + partner-finder",
+                                   "Bid Writer AND BidSculper", "Bid Writer & BidSculper"])
+def test_compound_team_owner_warns(client, owner):
+    add_notice()
+    r = client.patch("/opportunities/N1/work-record", headers=BOT, json={"team_owner": owner})
+    assert r.status_code == 200, r.text
+    assert r.json()["team_owner"] == owner and "more than one owner" in r.json()["team_owner_warning"]
+    g = client.get("/opportunities/N1/work-record", headers=BOT).json()
+    assert g["team_owner_warning"] == r.json()["team_owner_warning"]
+    assert "team_owner" not in g["missing"]
+
+
+@pytest.mark.parametrize("owner", ["bid-writer", "Bid Writer", "Sandy", None])
+def test_single_team_owner_has_no_warning(client, owner):
+    add_notice()
+    r = client.patch("/opportunities/N1/work-record", headers=BOT, json={"team_owner": owner})
+    assert r.status_code == 200 and r.json()["team_owner_warning"] is None
+    g = client.get("/opportunities/N1/work-record", headers=BOT).json()
+    assert g["team_owner_warning"] is None and "team_owner_warning" not in g["missing"]
+
+
+def test_list_items_carry_team_owner_warning(client):
+    for nid, owner in (("N1", "bid-writer"), ("N2", "bid-writer; partner-finder")):
+        add_notice(nid)
+        assert client.post(f"/opportunities/{nid}/status", headers=OWNER, json={"status": "bid"}).status_code == 201
+        client.patch(f"/opportunities/{nid}/work-record", headers=BOT, json={"team_owner": owner})
+    items = {i["notice_id"]: i for i in client.get("/work-records", headers=BOT).json()["items"]}
+    assert items["N1"]["team_owner_warning"] is None and items["N2"]["team_owner_warning"]
+
+
 @pytest.mark.parametrize("sent,stored", [("portal", "portal"), ("Email", "email"), ("hard copy", "hard_copy"),
                                          ("Hard-Copy", "hard_copy"), ("hard_copy", "hard_copy"),
                                          ("hardcopy", "hard_copy")])

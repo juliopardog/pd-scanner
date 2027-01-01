@@ -44,6 +44,8 @@ EDITABLE = WORK_FIELDS + tuple(OVERRIDES)
 SUBMISSION_METHODS = ("portal", "email", "hard_copy")
 QUESTION_CHANNELS = ("email", "portal")
 LIST_LABELS = ("bid", "research")
+TEAM_OWNER_MAX = 120                    # contract_work_records.team_owner is VARCHAR(120)
+SEVERAL_OWNERS = (";", ",", "(", "/", "+", " and ", " & ")
 
 
 class WorkRecordError(Exception):
@@ -81,6 +83,15 @@ def normalize_method(v: Optional[str]) -> Optional[str]:
     if m not in SUBMISSION_METHODS:
         raise ValueError("submission_method must be portal, email or hard_copy")
     return m
+
+
+def team_owner_warning(owner: Optional[str]) -> Optional[str]:
+    """Plain words when team_owner reads like a list, which the send lane
+    (scanner/send_lane.py, an exact match) never takes as a bot's name."""
+    if not any(s in (owner or "").lower() for s in SEVERAL_OWNERS):
+        return None
+    return ("team_owner names more than one owner or lists roles. The send lane only treats an exact bot name "
+            "as the owner, so set team_owner to one name and put who does what in next_step.")
 
 
 def _active_deadline(conn, notice_id: str, kind: str) -> Optional[dict]:
@@ -187,6 +198,7 @@ def _build(conn, opp: dict) -> dict:
     }
     for f in WORK_FIELDS:
         out[f] = rec.get(f)
+    out["team_owner_warning"] = team_owner_warning(rec.get("team_owner"))
     filled = {**out, "due": out["due_at"], "qa_deadline": out["qa_deadline_at"]}
     out["missing"] = [f for f in FIELDS if filled.get(f) in (None, "")]
     # One row each (scanner/contract_items.py): open blockers with their owner, and drafts by state.
@@ -347,7 +359,8 @@ class WorkRecordPatch(BaseModel):
                                                                       "says questions go")
     requirements: Optional[str] = Field(default=None, max_length=20000,
                                         description="BidSculper's full requirements list")
-    team_owner: Optional[str] = Field(default=None, max_length=120)
+    team_owner: Optional[str] = Field(default=None, description="one owner name, up to 120 characters, "
+                                                                "like bid-writer")
     drafted: Optional[str] = Field(default=None, max_length=4000)
     done: Optional[str] = Field(default=None, max_length=4000)
     blocking: Optional[str] = Field(default=None, max_length=4000)
@@ -406,6 +419,16 @@ class WorkRecordPatch(BaseModel):
             return None
         v = v.strip()
         return v or None
+
+    @field_validator("team_owner")
+    @classmethod
+    def _one_owner(cls, v):
+        if v and len(v) > TEAM_OWNER_MAX:
+            raise ValueError(
+                f"team_owner is one owner name, up to {TEAM_OWNER_MAX} characters: the bot or person who runs this "
+                "contract, like bid-writer or BidSculper. The send lane matches it exactly. Put who does what in "
+                "next_step or drafted.")
+        return v
 
 
 def make_router(auth: Callable, auth_readonly: Callable, canonical: Callable[[str], str]) -> APIRouter:
