@@ -1,5 +1,6 @@
 """Additive board sync for E-Rate Form 470s. Fill-only on existing leads.
 
+New leads from the one-time catch-up are tagged and hidden (backfill.py).
 Nothing here deletes a lead, overwrites a non-empty column, or touches labels,
 statuses, notes or an existing score. Each run is logged in `runs` (job "erate").
 """
@@ -17,13 +18,13 @@ from .. import gpr_scraper as gpr, ingest, linecard, traps
 from ..config import load_profiles
 from ..db import engine, opportunities as opp, utcnow
 from ..untrusted import label
-from . import FORM_TYPE, SOURCE
+from . import FORM_TYPE, SOURCE, backfill
 from .client import UsacClient
 from .filters import ET, build_lead, form_open, group_services, latest_forms, superseded, text
 
 JOB = "erate"
 COUNTS = ("fetched_services", "fetched_forms", "matched", "inserted", "updated", "unchanged",
-          "skipped", "errors")
+          "skipped", "errors", "backfill", "backfill_promoted")
 UNTRUSTED = ("title", "description", "department", "contact_name", "contact_email", "contact_phone",
              "erate_bom", "basic", "services", "rfp_urls", "f470_pdf")
 
@@ -51,17 +52,22 @@ def _raw(lead: dict, basic: dict, services: list[dict], year: str, profiles: dic
     return json.dumps(raw, default=str)
 
 
-def _insert(conn, nid: str, fields: dict, profiles: dict, now: datetime) -> None:
-    """A new lead and its first score."""
+def _insert(conn, nid: str, fields: dict, profiles: dict, now: datetime,
+            backfill_reason: Optional[str] = None) -> None:
+    """A new lead and its first score. `backfill_reason` (the sync only) makes it a catch-up lead."""
     row = dict(fields, source=SOURCE, ingest_portal=SOURCE, ingest_origin="other", active="Yes",
                type=FORM_TYPE, base_type="Solicitation", first_seen_at=now, updated_at=now)
     row["content_hash"] = gpr._content_hash(row)
-    conn.execute(opp.insert().values(notice_id=nid, sam_notice_id=nid, **row))
+    tag = {"backfill": True, "backfill_reason": backfill_reason} if backfill_reason else {}
+    conn.execute(opp.insert().values(notice_id=nid, sam_notice_id=nid, **row, **tag))
     gpr._write_score(conn, nid, row, now, profiles, refresh=False)
 
 
-def _save(conn, nid: str, fields: dict, profiles: dict, now: datetime, dry_run: bool) -> str:
-    """Insert a new lead or fill blank columns of the existing one. Returns the outcome."""
+def _save(conn, nid: str, fields: dict, profiles: dict, now: datetime, dry_run: bool,
+          backfill_reason: Optional[str] = None, past_due: bool = False) -> str:
+    """Insert a new lead or fill blank columns of the existing one. Returns the outcome.
+    `backfill_reason` and `past_due` only matter for a new lead: an existing one is never
+    tagged, and a catch-up lead that is past due is never added."""
     old = conn.execute(select(opp).where(opp.c.notice_id == nid)).mappings().first()
     if old is not None:
         additions = {k: v for k, v in fields.items() if v and not old[k]}
@@ -80,9 +86,11 @@ def _save(conn, nid: str, fields: dict, profiles: dict, now: datetime, dry_run: 
                 merged[key] = gpr._when(merged[key])
         gpr._write_score(conn, nid, merged, now, profiles, refresh=False)
         return "updated" if additions else "unchanged"
+    if backfill_reason and past_due:
+        return "past_due"
     if dry_run:
         return "inserted"
-    _insert(conn, nid, fields, profiles, now)
+    _insert(conn, nid, fields, profiles, now, backfill_reason)
     return "inserted"
 
 
@@ -105,6 +113,8 @@ def sync(*, funding_year: Optional[str] = None, state: Optional[str] = None, lim
         forms = client.basic_info(groups, year, state) if groups else []
         stats["fetched_forms"] = len(forms)
         profiles = load_profiles()
+        cutover = backfill.cutover(now, dry_run)
+        stats["backfill_cutover"] = cutover.isoformat()
         for app, basic in latest_forms(forms).items():
             if app not in groups or superseded(basic, groups[app]):
                 continue
@@ -119,14 +129,22 @@ def sync(*, funding_year: Optional[str] = None, state: Optional[str] = None, lim
             try:
                 lead = build_lead(basic, groups[app], year)
                 fields = dict(lead["fields"], raw_json=_raw(lead, basic, groups[app], year, profiles, now))
+                reason = backfill.reason_for(basic, groups[app], cutover)
                 with engine.begin() as conn:
-                    outcome = _save(conn, nid, fields, profiles, now, dry_run)
+                    outcome = _save(conn, nid, fields, profiles, now, dry_run, reason,
+                                    backfill.past_due(basic, fields, now))
             except Exception as exc:
                 stats["errors"] += 1
                 stats.update(status="partial", error=f"Form 470 {app} failed ({type(exc).__name__})")
                 continue
+            if outcome == "past_due":
+                stats["matched"] -= 1
+                stats["skipped"] += 1
+                continue
             stats[outcome] += 1
             stats["notice_ids"].append(nid)
+            if outcome == "inserted" and reason:
+                stats["backfill"] += 1
             if outcome in ("inserted", "updated") and not dry_run:
                 try:
                     linecard.refresh(nid)
@@ -136,6 +154,11 @@ def sync(*, funding_year: Optional[str] = None, state: Optional[str] = None, lim
         stats.update(status="failed", error=f"USAC Open Data answered HTTP {exc.response.status_code}")
     except Exception as exc:
         stats.update(status="failed", error=f"USAC Open Data unavailable ({type(exc).__name__})")
+    try:            # the leads already stored are checked again even when USAC was down
+        stats["backfill_promoted"] = len(backfill.promote(now, dry_run))
+    except Exception as exc:
+        if stats["status"] == "ok":
+            stats.update(status="partial", error=f"Backfill promotion failed ({type(exc).__name__})")
     if not dry_run:
         summary = dict(stats, notice_ids=stats["notice_ids"][:100])
         try:

@@ -11,6 +11,7 @@ const SET_ASIDES = { sdvosb: ["SDVOSBC", "SDVOSBS"], va: ["VSA", "VSS"], sb: ["S
 const PAGE = 50;
 const RESEARCH_TAB = "Market Research - Review Later";
 const REJECTED_TAB = "Rejected Notices";
+const BACKFILL_TAB = "E-Rate Backfill";      // older Form 470s held off the lists (scanner/erate/backfill.py)
 const PASSED = ["no_bid", "not_interested", "lost", "not_useful", "cancelled"];
 
 
@@ -28,7 +29,7 @@ function readFilters(params) {
     due: params.due || "", label: params.label || "", sort: params.sort || "score",
     lane: params.lane || "", samc: params.samc || "", lc: params.lc || "", cfit: params.cfit || "",
     tier: params.tier || "", fast_win: params.fast_win === "1", nmr: params.nmr === "1", traps: params.traps || "",
-    view: params.tab === "rejected" ? "rejected" : (params.pursuit === "capture" ? "capture" : "bid"),
+    view: ["rejected", "backfill"].includes(params.tab) ? params.tab : (params.pursuit === "capture" ? "capture" : "bid"),
   };
 }
 
@@ -40,7 +41,7 @@ function toHash(f) {
   for (const k of ["track", "state", "sa", "due", "label", "lane", "samc", "lc", "cfit", "tier", "traps"]) if (f[k]) p.set(k, f[k]);
   if (f.fast_win) p.set("fast_win", "1");
   if (f.nmr) p.set("nmr", "1");
-  if (f.view === "rejected") p.set("tab", "rejected");
+  if (f.view === "rejected" || f.view === "backfill") p.set("tab", f.view);
   else if (f.view === "capture") p.set("pursuit", "capture");
   if (f.nu) p.set("nu", "1");
   if (f.passed) p.set("passed", "1");
@@ -68,6 +69,13 @@ function apiParams(f, offset) {
       set_aside: f.sa ? SET_ASIDES[f.sa] : undefined, sort: f.sort, limit: PAGE, offset,
       sam_cancelled: f.samc ? f.samc === "1" : undefined,
       ...signalParams(f),
+    };
+  }
+  if (f.view === "backfill") {
+    return {
+      backfill: "only", bucket: ["interested", "maybe", "not_useful"], open_only: false,
+      q: f.q, track: f.track, state: f.state, lane: f.lane ? [f.lane] : undefined, due_within_days: f.due,
+      ...signalParams(f), sort: f.sort, limit: PAGE, offset,
     };
   }
   return {
@@ -144,6 +152,7 @@ export async function render(el, { params, ctx, isCurrent }) {
       <button type="button" role="tab" data-view="bid" aria-selected="${f.view === "bid"}">$ Revenue · Bids</button>
       <button type="button" role="tab" data-view="capture" aria-selected="${f.view === "capture"}">${RESEARCH_TAB} <span class="tabular" id="research-count"></span></button>
       <button type="button" role="tab" data-view="rejected" aria-selected="${f.view === "rejected"}">${REJECTED_TAB} <span class="tabular" id="rejected-count"></span></button>
+      <button type="button" role="tab" data-view="backfill" aria-selected="${f.view === "backfill"}" title="Older E-Rate forms added in one catch-up. One moves to the normal lists when it scores 55 or more and is due in 7 days or more.">${BACKFILL_TAB} <span class="tabular" id="backfill-count"></span></button>
     </div>
     <form class="card" id="filters" role="search">
       <div class="filters">
@@ -184,6 +193,7 @@ export async function render(el, { params, ctx, isCurrent }) {
   let offset = 0, loadToken = 0;
 
   const rejectedCountEl = el.querySelector("#rejected-count");
+  const backfillCountEl = el.querySelector("#backfill-count");
 
   function paintTabs() {
     el.querySelectorAll("[data-view]").forEach((b) => {
@@ -198,17 +208,21 @@ export async function render(el, { params, ctx, isCurrent }) {
     countParams.limit = 1;
     const rejectedParams = apiParams({ ...f, view: "rejected" }, 0);
     rejectedParams.limit = 1;
-    let data, research, rejectedList;
+    const backfillParams = apiParams({ ...f, view: "backfill" }, 0);
+    backfillParams.limit = 1;
+    let data, research, rejectedList, backfillList;
     try {
-      [data, research, rejectedList] = await Promise.all([
+      [data, research, rejectedList, backfillList] = await Promise.all([
         get("/opportunities", apiParams(f, offset)),
         reset ? get("/opportunities", countParams) : null,
         reset ? get("/opportunities", rejectedParams) : null,
+        reset ? get("/opportunities", backfillParams) : null,
       ]);
     }
     catch (err) { if (token === loadToken) mount(rowsEl, html`<div style="padding:16px">${errorBox(err)}</div>`); return; }
     if (token !== loadToken || !isCurrent()) return;
     if (research) countEl.textContent = `(${num(research.total)})`;
+    if (backfillList) backfillCountEl.textContent = `(${num(backfillList.total)})`;
     if (rejectedList) rejectedCountEl.textContent = `(${num(rejectedList.total)})`;
     const items = data.items.map(row).join("");
     if (reset) rowsEl.innerHTML = items; else rowsEl.insertAdjacentHTML("beforeend", items);

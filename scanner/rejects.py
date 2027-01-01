@@ -18,6 +18,7 @@ from typing import Optional
 from sqlalchemy import or_, select
 
 from .db import as_utc, engine, opportunities, scores
+from .erate.backfill import visible_clause
 from .effective_deadline import API_COLUMNS, DUE, row_fields
 from .untrusted import label
 
@@ -53,7 +54,7 @@ def recent(profile_id: str, limit: int = 20, now: Optional[datetime] = None) -> 
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id == profile_id,
                    scores.c.rejected_by.in_(["out_of_capability", "restricted_vehicle", "finalist"]),
-                   or_(DUE.is_(None), DUE >= now))
+                   or_(DUE.is_(None), DUE >= now), visible_clause())
         ).all()
     counts = {k: 0 for k in KINDS}
     items = []

@@ -20,6 +20,7 @@ from typing import Any, Iterable, Optional
 from sqlalchemy import select
 
 from .db import engine, opportunities, scores, value_estimates
+from .erate.backfill import visible_clause
 from .linecard import parse_amount
 
 SAT = 350_000.0
@@ -242,5 +243,5 @@ def for_notice(notice_id: str) -> dict:
 
 def count_for_profile(profile_id: str) -> int:
     with engine.connect() as conn:
-        rows = conn.execute(_query(profile_id=profile_id)).all()
+        rows = conn.execute(_query(profile_id=profile_id).where(visible_clause())).all()
     return sum(1 for r in rows if _from_row(r)["nmr_exempt_sweet_spot"])

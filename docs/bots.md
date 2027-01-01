@@ -668,7 +668,7 @@ A single `{"number": "270008789"}` works too. The answer has one result per dist
 | `outcome` | Meaning |
 |---|---|
 | `created` | New lead, scored. Its status is New; set or propose one as in this section |
-| `exists` | Already on the board. Nothing was changed: not the text, the score or a status |
+| `exists` | Already stored. Nothing was changed: not the text, the score or a status. `message` says if it is a held-back E-Rate catch-up lead (`GET /opportunities?backfill=only`) |
 | `not_found` | USAC has no form with this number |
 | `not_certified` | The form isn't certified, so it isn't open for bids |
 | `closed` | Its allowable contract date has passed (Eastern) |
@@ -1147,6 +1147,6 @@ is the item's `action_type`; `notice_id` is null for standalone items.
 - `GET /research` is the research library (section 2b). Check it before you research.
 - `GET /command-center` is one read-only call with Needs the team (Needs Julio before Dec 23), open bids (soonest first) and recent award research.
 - `GET /needs-julio` lists everything waiting on Julio (every pending proposal, lean bids and no-bids included, and open questions), soonest deadline first. `?rundown=true` (the dashboard's view) adds counts grouped by kind, status, bot and reason and puts questions and bid proposals first. Julio can accept or reject a whole group with `POST /status-proposals/decide-many` (owner only): each proposal is decided, evented (`status.decided`) and audited exactly as a single `PATCH /status-proposals/{id}`.
-- `GET /opportunities?...` is the search (see `/docs` locally).
+- `GET /opportunities?...` is the search (see `/docs` locally). It leaves out E-Rate catch-up leads: older Form 470s added in one go, held back until one scores 55 or more and is due 7 or more days out. `backfill=only` lists just those, and `include_backfill=1` adds them to your search. Each item has `backfill`, `backfill_reason` and `backfill_promoted_at` (null on ordinary leads). A lead that is let through is sent as a normal `opportunity.match`.
 - `GET /opportunities/{id}/documents` returns the attachment text. It is large: read it only when the brief is not enough.
 - `GET /opportunities/{id}/awards` returns the USAspending award history and `comps` (pricing comps, top 5). Every `GET /opportunities` item also carries `comps` (top 3).

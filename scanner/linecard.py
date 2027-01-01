@@ -58,6 +58,7 @@ from .db import (
     as_utc, award_lookups, engine, notice_documents, notice_linecard_tags, opportunities, utcnow,
     value_estimates,
 )
+from .erate.backfill import hidden_select
 
 LINECARD_PATH = ROOT / "config" / "td_synnex_linecard.json"
 MATCHER_VERSION = 3          # bump when the matching rules change, so every notice is re-tagged
@@ -1240,11 +1241,12 @@ def info() -> dict:
 
 def stats() -> dict:
     tiers = {t: 0 for t in TIERS}
+    shown = notice_linecard_tags.c.notice_id.notin_(hidden_select())
     with engine.connect() as conn:
-        n = conn.execute(select(func.count()).select_from(notice_linecard_tags)).scalar() or 0
+        n = conn.execute(select(func.count()).select_from(notice_linecard_tags).where(shown)).scalar() or 0
         m = conn.execute(select(func.count()).select_from(notice_linecard_tags)
-                         .where(notice_linecard_tags.c.linecard_match.is_(True))).scalar() or 0
-        for t, c in conn.execute(select(notice_linecard_tags.c.line_card_tier, func.count())
+                         .where(notice_linecard_tags.c.linecard_match.is_(True), shown)).scalar() or 0
+        for t, c in conn.execute(select(notice_linecard_tags.c.line_card_tier, func.count()).where(shown)
                                  .group_by(notice_linecard_tags.c.line_card_tier)):
             if t in tiers:
                 tiers[t] = c

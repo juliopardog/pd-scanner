@@ -46,6 +46,11 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
                 step("ingest_api", f"error: {e}")
         profiles = load_profiles()
         step("score", scoring.score_all(profiles))
+        try:   # E-Rate catch-up leads good enough to show now; before the readers and notify
+            from .erate import backfill
+            step("erate_backfill", {"promoted": len(backfill.promote(dry_run=dry_run))})
+        except Exception as e:  # never block alerts
+            step("erate_backfill", f"error: {type(e).__name__}: {e}"[:500])
         if read_documents:
             try:
                 docs = documents.run(profiles)

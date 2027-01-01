@@ -30,6 +30,7 @@ from .db import (
     opportunity_hygiene_audit, opportunity_readiness, scores, submitted_bids, utcnow,
 )
 from . import effective_deadline
+from .erate import backfill
 from .untrusted import label as label_untrusted
 
 ET = ZoneInfo("America/New_York")
@@ -475,6 +476,9 @@ def board(profile_id: Optional[str] = None, now: Optional[datetime] = None, urge
         labels = _latest_labels(conn, pid, now)
         archived_ids = set(conn.execute(select(opportunity_readiness.c.notice_id)
                                         .where(opportunity_readiness.c.hygiene_archived.is_(True))).scalars())
+        hidden = backfill.hidden_ids(conn)          # E-Rate catch-up leads not shown yet
+        labels = {n: r for n, r in labels.items() if n not in hidden}
+        archived_ids -= hidden
         active_words = set(_match_words(ACTIVE_STATUSES))
         closed_words = set(_match_words(CLOSED_STATUSES))
         active_ids, closed_ids = [], []

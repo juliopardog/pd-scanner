@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from .. import effective_deadline, ingest, linecard
 from ..config import load_profiles
 from ..db import as_utc, engine, opportunities as opp, utcnow
-from . import runner
+from . import backfill, runner
 from .client import UsacClient
 from .filters import ET, build_lead, latest_rows, norm, parse_when, text
 
@@ -59,7 +59,11 @@ def _existing(number: str) -> Optional[dict]:
     except ValueError:
         raw = {}
     verified = raw.get("due_time_verified") if isinstance(raw, dict) else None
-    return _result(number, "exists", "Already in the scanner. Nothing was changed.",
+    message = "Already in the scanner. Nothing was changed."
+    if backfill.is_hidden_backfill(row):
+        message += (" It is an E-Rate catch-up lead, so it is left out of the default lists and alerts: "
+                    "GET /opportunities?backfill=only shows it.")
+    return _result(number, "exists", message,
                    effective_deadline.apply(dict(row)), verified)
 
 

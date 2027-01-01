@@ -156,7 +156,7 @@ def erate_tick(now: datetime | None = None) -> None:
         from .erate.runner import sync as erate_sync
         res = erate_sync(trigger="worker")
         print("  erate:", {k: res.get(k) for k in (
-            "status", "matched", "inserted", "updated", "unchanged", "error")}, flush=True)
+            "status", "matched", "inserted", "updated", "unchanged", "backfill", "backfill_promoted", "error")}, flush=True)
     except Exception:
         traceback.print_exc()
 

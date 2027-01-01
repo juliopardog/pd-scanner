@@ -40,6 +40,7 @@ from .db import (
     as_utc, document_checks, engine, notice_summaries, opportunities, scores, utcnow,
 )
 from .effective_deadline import DUE
+from .erate.backfill import visible_clause
 from .jev import _doc_excerpts, build_state, doc_chars_for, lead_doc_chars
 from .leads import LEAD_SOURCES
 
@@ -252,7 +253,7 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
                    DUE, opportunities.c.source)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)), scores.c.bucket.in_(["interested", "maybe"]),
-                   or_(DUE.is_(None), DUE >= now))
+                   or_(DUE.is_(None), DUE >= now), visible_clause())
         ).all()
         checks = {r.notice_id: (r.notice_version, r.chars or 0) for r in conn.execute(select(document_checks))}
         lead_chars = lead_doc_chars(conn)
