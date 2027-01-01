@@ -15,6 +15,7 @@ Nothing here changes a lead, its facts, proposals, approvals or status.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime
 from typing import Callable, Optional
 
@@ -31,16 +32,22 @@ from .effective_deadline import api_fields
 from .deadlines import ET, _due
 from .fact_dates import read as read_fact_date
 
+log = logging.getLogger(__name__)
+
 # The 12 fields, in Julio's order.
 FIELDS = ("solicitation_number", "agency", "due", "submission_method", "set_aside", "qa_deadline",
           "requirements", "team_owner", "drafted", "done", "blocking", "next_step")
 # The ones this record stores (everything else comes from the lead).
 WORK_FIELDS = ("submission_method", "submission_detail", "question_channel", "requirements", "team_owner",
-               "drafted", "done", "blocking", "next_step")
+               "drafted", "done", "blocking", "next_step", "portal_name", "portal_url", "portal_login_note")
 # Dates kept here as overrides: field -> column (who and when are in <column>_by / _at).
 # The notice's own value is never touched.
 OVERRIDES = {"due": "due_override", "qa_deadline": "qa_deadline_override"}
-EDITABLE = WORK_FIELDS + tuple(OVERRIDES)
+# Sent as a yes/no; the server stores the time and the caller's name (scanner/portal_guard.py).
+CONFIRM, CONFIRMED_AT, CONFIRMED_BY = ("portal_login_confirmed", "portal_login_confirmed_at",
+                                       "portal_login_confirmed_by")
+EDITABLE = WORK_FIELDS + tuple(OVERRIDES) + (CONFIRM,)
+GUARD_FIELDS = {CONFIRMED_AT, "portal_name", "portal_url", "submission_method", "submission_detail", "due"}
 SUBMISSION_METHODS = ("portal", "email", "hard_copy")
 QUESTION_CHANNELS = ("email", "portal")
 LIST_LABELS = ("bid", "research")
@@ -187,6 +194,9 @@ def _build(conn, opp: dict) -> dict:
     }
     for f in WORK_FIELDS:
         out[f] = rec.get(f)
+    out[CONFIRMED_AT], out[CONFIRMED_BY] = _iso(rec.get(CONFIRMED_AT)), rec.get(CONFIRMED_BY)
+    from .portal_guard import block
+    out["portal_guard"] = block(conn, opp, rec)
     filled = {**out, "due": out["due_at"], "qa_deadline": out["qa_deadline_at"]}
     out["missing"] = [f for f in FIELDS if filled.get(f) in (None, "")]
     # One row each (scanner/contract_items.py): open blockers with their owner, and drafts by state.
@@ -224,6 +234,12 @@ def patch(notice_id: str, changes: dict, author: str) -> dict:
         # Two bots started this record at the same moment: the other insert won,
         # so this write becomes an update of the row it made (Dec 26).
         diff = _write(notice_id, changes, author)
+    if GUARD_FIELDS & set(diff):
+        from .portal_guard import settle
+        try:                                # close a settled alert now; the worker's check is the backstop
+            settle(notice_id)
+        except Exception:
+            log.exception("closing portal login alerts failed on %s", notice_id)
     out = get(notice_id)
     out["changed"] = sorted(diff)
     return out
@@ -231,6 +247,8 @@ def patch(notice_id: str, changes: dict, author: str) -> dict:
 
 def _columns(field: str, value, author: Optional[str], at: Optional[datetime]) -> dict:
     """What to store for one field; an override also keeps who set it and when."""
+    if field == CONFIRMED_AT:
+        return {field: value, CONFIRMED_BY: author if value else None}
     if field not in OVERRIDES:
         return {field: value}
     col = OVERRIDES[field]
@@ -238,13 +256,17 @@ def _columns(field: str, value, author: Optional[str], at: Optional[datetime]) -
 
 
 def _write(notice_id: str, changes: dict, author: str) -> dict:
-    now = utcnow()
+    now, changes = utcnow(), dict(changes)
+    if CONFIRM in changes:
+        changes[CONFIRMED_AT] = now if changes.pop(CONFIRM) else None
+    dates = {*OVERRIDES, CONFIRMED_AT}
     with engine.begin() as conn:
         if conn.execute(select(opportunities.c.notice_id)
                         .where(opportunities.c.notice_id == notice_id)).first() is None:
             raise WorkRecordError(404, "notice not found")
         cur = _row(conn, notice_id, lock=True)
-        old = {**cur, **{f: as_utc(cur.get(col)) for f, col in OVERRIDES.items()}}
+        old = {**cur, **{f: as_utc(cur.get(col)) for f, col in OVERRIDES.items()},
+               CONFIRMED_AT: as_utc(cur.get(CONFIRMED_AT))}
         diff = {f: v for f, v in changes.items() if old.get(f) != v}
         values = {c: x for f, v in diff.items() for c, x in _columns(f, v, author, now).items()}
         if not cur:
@@ -255,8 +277,8 @@ def _write(notice_id: str, changes: dict, author: str) -> dict:
                          .values(updated_by=author, updated_at=now, **values))
         for f, v in diff.items():
             conn.execute(insert(contract_work_record_history).values(
-                notice_id=notice_id, field=f, old_value=_iso(old[f]) if f in OVERRIDES else old.get(f),
-                new_value=_iso(v) if f in OVERRIDES else v, changed_by=author, changed_at=now))
+                notice_id=notice_id, field=f, old_value=_iso(old[f]) if f in dates else old.get(f),
+                new_value=_iso(v) if f in dates else v, changed_by=author, changed_at=now))
     return diff
 
 
@@ -320,6 +342,13 @@ def move_on_merge(conn, dup_id: str, canonical_id: str) -> None:
         conn.execute(insert(contract_work_record_history).values(
             notice_id=canonical_id, field=f, old_value=_iso(theirs), new_value=_iso(ours or theirs),
             changed_by="merge", changed_at=now))
+    theirs, ours = as_utc(dup.get(CONFIRMED_AT)), as_utc(kept.get(CONFIRMED_AT))
+    if theirs and theirs != ours:               # the newest time the login was seen working
+        if ours is None or theirs > ours:
+            fill.update(_columns(CONFIRMED_AT, theirs, dup.get(CONFIRMED_BY), None))
+        conn.execute(insert(contract_work_record_history).values(
+            notice_id=canonical_id, field=CONFIRMED_AT, old_value=_iso(theirs),
+            new_value=_iso(fill.get(CONFIRMED_AT, ours)), changed_by="merge", changed_at=now))
     if fill:
         conn.execute(update(contract_work_records).where(contract_work_records.c.notice_id == canonical_id)
                      .values(updated_by="merge", updated_at=now, **fill))
@@ -352,6 +381,13 @@ class WorkRecordPatch(BaseModel):
     done: Optional[str] = Field(default=None, max_length=4000)
     blocking: Optional[str] = Field(default=None, max_length=4000)
     next_step: Optional[str] = Field(default=None, max_length=4000)
+    portal_login_confirmed: Optional[bool] = Field(
+        default=None, description="true: you just checked that the saved portal login works. The server records "
+                                  "the time and your name. false or null clears it")
+    portal_login_note: Optional[str] = Field(default=None, max_length=500,
+                                             description="what you saw when you checked; never a password or code")
+    portal_name: Optional[str] = Field(default=None, max_length=200, description="corrects the detected portal")
+    portal_url: Optional[str] = Field(default=None, max_length=2048, description="corrects the portal's address")
 
     @model_validator(mode="before")
     @classmethod
@@ -363,6 +399,10 @@ class WorkRecordPatch(BaseModel):
                 raise ValueError(
                     f"{', '.join(box)} belong to the status box: send them with PUT "
                     "/opportunities/{notice_id}/status-box (last_action, waiting_on, next_step, next_step_due)")
+            stamped = [f for f in extra if f in (CONFIRMED_AT, CONFIRMED_BY)]
+            if stamped:
+                raise ValueError(f"{', '.join(stamped)} can't be sent: the server records them. After checking "
+                                 "the login works, send portal_login_confirmed: true (false clears it)")
             if extra:
                 raise ValueError(
                     f"not editable here: {', '.join(extra)}. Solicitation number, agency, set-aside, status "
@@ -399,13 +439,30 @@ class WorkRecordPatch(BaseModel):
             raise ValueError("question_channel must be email or portal")
         return v
 
-    @field_validator("submission_detail", "requirements", "team_owner", "drafted", "done", "blocking", "next_step")
+    @field_validator("submission_detail", "requirements", "team_owner", "drafted", "done", "blocking", "next_step",
+                     "portal_login_note", "portal_name", "portal_url")
     @classmethod
     def _text(cls, v):
         if v is None:
             return None
         v = v.strip()
         return v or None
+
+    @field_validator("portal_login_note", "portal_name", "portal_url")
+    @classmethod
+    def _no_secrets(cls, v):
+        from .sensitive import contains_secret
+        if v and contains_secret(v):
+            raise ValueError("never put a password, sign-in code or key here; it stays in Julio's vault")
+        return v
+
+    @field_validator("portal_url")
+    @classmethod
+    def _url(cls, v):
+        if v:
+            from .portals import validate_url
+            validate_url(v)
+        return v
 
 
 def make_router(auth: Callable, auth_readonly: Callable, canonical: Callable[[str], str]) -> APIRouter:

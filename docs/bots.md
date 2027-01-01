@@ -173,7 +173,7 @@ override is better than a fact: send one with PATCH.
   `submission_detail` (portal name or URL, email address, mailing address; up to 1000
   characters), `requirements` (BidSculper's full requirements list, up to 20000
   characters), `team_owner` (up to 120), and `drafted`, `done`, `blocking`, `next_step`
-  (up to 4000 each).
+  (up to 4000 each), and the portal login fields below.
 - Send only the fields that change. `null` clears one. Every change is signed with your
   name and the earlier text is kept in the record's history.
 - Solicitation number, agency and set-aside come from the lead; sending them (or `status`
@@ -184,6 +184,58 @@ override is better than a fact: send one with PATCH.
 - Never put a password, PIN, sign-in code or API key in any field, `submission_detail`
   included. Name the portal and the account it uses ("PIEE, Julio's account"); the
   sign-in itself stays with Julio.
+
+### Portal logins: confirm before the deadline
+
+A bid that is uploaded to a portal (PIEE, GSA eBuy, Bonfire, eMMA, Team Georgia Marketplace...)
+needs a saved login that works. The work record has these fields; all of them can be left out:
+
+| Field | You send | What it is |
+|---|---|---|
+| `portal_login_confirmed` | `true`, `false` or `null` | `true` only after checking that the saved login works. `false` or `null` clears it. |
+| `portal_login_confirmed_at` | never (`422`) | When it was confirmed, recorded by the server. |
+| `portal_login_confirmed_by` | never (`422`) | Who confirmed it, taken from your token. |
+| `portal_login_note` | text, up to 500 | What you saw. Never a password, code or key (`422`). |
+| `portal_name`, `portal_url` | text | Correct the portal when the scanner has it wrong or couldn't tell. |
+
+`GET /opportunities/{id}/work-record` also returns a computed `portal_guard` block:
+`needs_portal_upload`, `portal_name`, `portal_url`, `detection_source` (`work_record` or
+`notice_text`), `detection_reason`, `login_confirmed`, `confirmed_at`, `confirmed_by`,
+`expires_at` and `status`: `ok`, `unconfirmed`, `expired` or `not_needed`.
+
+**Partner Finder's job.** For every bid on the list below: sign in with the saved login, see
+that it works, then send
+
+```
+PATCH /opportunities/{id}/work-record
+{"portal_login_confirmed": true, "portal_login_note": "Signed in to PIEE, Solicitation Module opens"}
+```
+
+One confirmation counts for 48 hours (`SCANNER_PORTAL_LOGIN_VALID_HOURS`). Confirm again after
+that, and again on the due day. Never confirm a login you didn't just check.
+
+**The alerts.** For bids labelled bid that aren't submitted, cancelled or archived, the scanner
+checks every 15 minutes. With no confirmation that still counts 72 hours before the due time
+(`SCANNER_PORTAL_GUARD_EARLY_HOURS`), and again 24 hours before (`SCANNER_PORTAL_GUARD_HOURS`),
+it puts a question for Geoffrey and Partner Finder on Needs the team. It is a
+`question_for_julio` fact by `scanner:portal-guard`, so subscribe to `fact.added` with kind
+`question_for_julio` to be woken. `GET /needs-julio` marks it
+`"addressed_to": ["geoffrey", "partner-finder"]`. There is one alert per bid and threshold; it
+closes itself when the login is confirmed, the bid is submitted or dropped, no portal is needed,
+or the due time passes. The due time is the work record's `due`.
+
+```
+GET /api/portal-guard
+```
+
+lists the bids being pursued that need a portal upload and aren't past due, soonest first, with
+`due_et_display`, `hours_left`, everything in `portal_guard`, `would_alert_now`, `threshold` and
+`alert_open`. It writes nothing.
+
+**How a portal is detected.** The work record wins: `submission_method` `portal` means yes, and
+`email` or `hard_copy` means no (unless `submission_detail` also asks for a portal upload). With
+none set, the scanner looks for submission wording in the notice and its attachments. It can miss
+one, so always set `submission_method`.
 
 ### The status box (every time you work on a contract)
 

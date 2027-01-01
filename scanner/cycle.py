@@ -131,6 +131,11 @@ def run_cycle(digest: bool = False, use_api: bool = True, dry_run: bool = False,
             step("deadlines", deadlines.run(profiles, dry_run=dry_run))
         except Exception as e:
             step("deadlines", f"error: {type(e).__name__}: {e}"[:500])
+        try:   # portal login guard: pursued bids that need a portal upload (Needs the team, no email)
+            from . import portal_guard
+            step("portal_guard", portal_guard.run(profiles, dry_run=dry_run))
+        except Exception as e:
+            step("portal_guard", f"error: {type(e).__name__}: {e}"[:500])
         try:   # auto-close: archive past-deadline unsubmitted bids from Readiness (local only, reversible)
             from . import autoclose
             if autoclose.enabled():
