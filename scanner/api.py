@@ -42,6 +42,7 @@ from .db import (
     opportunities, opportunity_versions, proposal_reviews, proposals, runs, score_history,
     rejections, scores, user_visits, utcnow, notice_watch, watch_events,
 )
+from .erate import backfill as erate_backfill
 
 # Julio's pass. Distinct from scores.rejected_by, which is the scorer's automatic drop.
 MANUAL_REJECTIONS = ("not_interested", "no_bid", "lost", "not_useful")
@@ -390,7 +391,9 @@ EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportun
                opportunities.c.manual_ingest, opportunities.c.ingested_by,
                # SAM.gov cancellation & amendment sync (watcher.py); added, bots can ignore
                opportunities.c.amendment_status, opportunities.c.sam_cancelled_at, opportunities.c.sam_archived_at,
-               opportunities.c.sam_cancel_reason, opportunities.c.amended_at]
+               opportunities.c.sam_cancel_reason, opportunities.c.amended_at,
+               # E-Rate catch-up leads (erate/backfill.py); null on every other lead
+               opportunities.c.backfill, opportunities.c.backfill_reason, opportunities.c.backfill_promoted_at]
 
 
 # Labels that close a lead for the board (hide_decided). Bid, research and
@@ -522,18 +525,22 @@ def _system(now: Optional[datetime] = None) -> dict:
             runs.c.started_at >= local_midnight.astimezone(timezone.utc))
             .order_by(runs.c.id.desc()).limit(1)).first()
         buckets = dict(conn.execute(select(scores.c.bucket, func.count())
-                                    .where(scores.c.profile_id == pid).group_by(scores.c.bucket)).all())
+                                    .where(scores.c.profile_id == pid,
+                                           scores.c.notice_id.notin_(erate_backfill.hidden_select()))
+                                    .group_by(scores.c.bucket)).all())
         sent_24h = dict(conn.execute(select(notifications.c.channel, func.count())
                                      .where(notifications.c.sent_at >= day_ago, notifications.c.status == "sent")
                                      .group_by(notifications.c.channel)).all())
         failed_24h = dict(conn.execute(select(notification_failures.c.channel, func.count())
                                        .where(notification_failures.c.failed_at >= day_ago)
                                        .group_by(notification_failures.c.channel)).all())
-        total = conn.execute(select(func.count()).select_from(opportunities)).scalar() or 0
+        total = conn.execute(select(func.count()).select_from(opportunities)
+                             .where(erate_backfill.visible_clause())).scalar() or 0
+        backfill_counts = erate_backfill.counts(conn)
         best_week = conn.execute(
             select(opportunities.c.notice_id, opportunities.c.title, scores.c.score, scores.c.bucket)
             .join(scores, and_(scores.c.notice_id == opportunities.c.notice_id, scores.c.profile_id == pid))
-            .where(opportunities.c.first_seen_at >= now - timedelta(days=7))
+            .where(erate_backfill.NEW_SINCE >= now - timedelta(days=7), erate_backfill.visible_clause())
             .order_by(scores.c.score.desc()).limit(1)).first()
 
     # Before cycle logging existed only the ingest runs were recorded; use them
@@ -663,6 +670,8 @@ def _system(now: Optional[datetime] = None) -> dict:
         "timezone": settings.tz,
         "buckets": {b: buckets.get(b, 0) for b in ("interested", "maybe", "not_useful")},
         "total_notices": total,
+        # E-Rate catch-up leads: waiting (left out of every count here) and promoted
+        "erate_backfill": backfill_counts,
         "best_this_week": _row(best_week) if best_week else None,
         "health_events": health_open,
         "backup": {"last": last_backup, "last_ok": last_backup_ok, "last_restore_test": last_restore_test},
@@ -807,10 +816,12 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
         join = scores.join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
         new = conn.execute(select(*cols).select_from(join).where(
             scores.c.profile_id == pid, scores.c.bucket.in_(USEFUL),
-            opportunities.c.first_seen_at >= since).order_by(scores.c.score.desc()).limit(200)).all()
+            erate_backfill.visible_clause(), erate_backfill.NEW_SINCE >= since)
+            .order_by(scores.c.score.desc()).limit(200)).all()
         amended_rows = conn.execute(select(*cols, opportunities.c.description, opportunities.c.active).select_from(join).where(
             scores.c.profile_id == pid, scores.c.bucket.in_(USEFUL), opportunities.c.version > 1,
-            opportunities.c.updated_at >= since, opportunities.c.first_seen_at < since)
+            opportunities.c.updated_at >= since, erate_backfill.NEW_SINCE < since,
+            erate_backfill.visible_clause())
             .order_by(scores.c.score.desc()).limit(200)).all()
         amended = []
         for r in amended_rows:
@@ -829,7 +840,8 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
             .join(scores, and_(scores.c.notice_id == score_history.c.notice_id,
                                scores.c.profile_id == score_history.c.profile_id))
             .where(score_history.c.profile_id == pid, score_history.c.scored_at >= since,
-                   score_history.c.prev_bucket.in_(USEFUL), score_history.c.bucket == "not_useful")
+                   score_history.c.prev_bucket.in_(USEFUL), score_history.c.bucket == "not_useful",
+                   erate_backfill.visible_clause())
             .order_by(score_history.c.id.desc()).limit(200)).all()
         seen, dropped = set(), []
         for r in dropped_rows:
@@ -864,7 +876,8 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
         # Pursuing and Interested tabs (live label bid, interested or research),
         # not every scored match. It was 68 when you had 27 chosen leads in all.
         from .gate import _latest_labels
-        chosen = [n for n, lab in _latest_labels(conn, pid).items() if lab in DUE_LABELS]
+        hidden = erate_backfill.hidden_ids(conn)
+        chosen = [n for n, lab in _latest_labels(conn, pid).items() if lab in DUE_LABELS and n not in hidden]
         # Dec 24: Amended and "dropped off" count only those chosen leads too. An
         # amendment matters on a bid you are chasing, whatever its score bucket.
         amended_mine = 0
@@ -1045,6 +1058,8 @@ def list_opportunities(
         default=None, max_length=64,
         description="exact notice id (or an amendment alias). Returns only that notice, never other leads. "
                     "Unknown ids return an empty list. One lead is GET /opportunities/{notice_id}."),
+    include_backfill: bool = False,         # true: also list E-Rate catch-up leads not shown yet
+    backfill: Optional[Literal["only"]] = None,     # "only": just those leads
 ) -> dict:
     pid = _profile_id(profile)
     keep = keep_pinned is True
@@ -1088,6 +1103,10 @@ def list_opportunities(
         # An exact id lookup is not a board filter: keep the notice even if its
         # bucket or deadline would hide it from the default list.
         conds = [c for c in conds if c is not in_bucket]
+    elif backfill == "only":
+        conds.append(erate_backfill.hidden_clause())
+    elif not include_backfill:
+        conds.append(erate_backfill.visible_clause())
     if track:
         conds.append(scores.c.track == track)
     if lane:
@@ -1124,7 +1143,9 @@ def list_opportunities(
                          opportunities.c.notice_id == q.strip(),
                          opportunities.c.notice_id.in_(alias_of)))
     if updated_since:
-        conds.append(opportunities.c.updated_at >= _utc_param(updated_since))
+        # A promoted catch-up lead is new to whoever polls, though its text did not change.
+        conds.append(or_(opportunities.c.updated_at >= _utc_param(updated_since),
+                         opportunities.c.backfill_promoted_at >= _utc_param(updated_since)))
     if open_only and not (isinstance(notice_id, str) and notice_id.strip()):
         conds.append(or_(effective_deadline.DUE.is_(None),
                          effective_deadline.DUE >= func.now(),
@@ -2287,7 +2308,9 @@ def stats(profile: Optional[str] = None, who: str = Depends(caller)) -> dict:
     with engine.connect() as conn:
         def group(col):
             return {str(k): v for k, v in conn.execute(
-                select(col, func.count()).where(scores.c.profile_id == pid).group_by(col)).all()}
+                select(col, func.count()).where(scores.c.profile_id == pid,
+                                                scores.c.notice_id.notin_(erate_backfill.hidden_select()))
+                .group_by(col)).all()}
         base = {"profile": pid, "by_bucket": group(scores.c.bucket), "by_track": group(scores.c.track),
                 "by_lane": group(scores.c.lane), "by_pursuit": group(scores.c.pursuit),
                 "by_state": group(scores.c.resolved_state), "rejected_by": group(scores.c.rejected_by),

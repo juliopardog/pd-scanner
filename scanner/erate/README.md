@@ -11,6 +11,7 @@ network Form 470s to the board. The worker runs the same check once a day after
 | `client.py` | GET-only reader for two public USAC datasets: Services Requested (`39tn-hjzv`) and Basic Information (`jp7a-89nd`). |
 | `intake.py` | Adds named Form 470s on request (`POST /opportunities/erate-470`, `runs` job `erate-intake`). |
 | `filters.py` | Which rows count, and how one Form 470 becomes one lead. The rules are in its docstring. |
+| `backfill.py` | The backfill guard: which leads are hidden, tagging, promotion (see below). |
 | `runner.py` | Fill-only save, first score, line-card tags, and the `runs` row (job `erate`). |
 
 What gets on the board:
@@ -56,8 +57,32 @@ The daily sync also:
 
 Before this fix the sync dropped every never-amended form, so the first run after it goes
 live adds many leads at once (on Dec 31, 2026, FY2027 had 8,295 forms with an "Original" row
-and 1,784 with a "Current" one, before the other filters). Forms already on the board,
-including those added by number, are matched by notice id and not added again.
+and 1,784 with a "Current" one, before the other filters). The backfill guard keeps that
+catch-up off the board. Forms already on the board, including those added by number, are
+matched by notice id and not added again.
+
+## Backfill guard
+
+The catch-up leads are stored but hidden, so they don't flood New, the counts, the alerts or
+the digest.
+
+- **Cutover.** The first real sync with this code records the time once in `app_settings`
+  (`erate_backfill_cutover`). It never moves. A dry run only reports what it would tag.
+- **Tagged:** a lead the sync adds whose form was certified before the cutover (or has no
+  certified date) and that the sync before PR 130 would have missed. It gets
+  `opportunities.backfill` and `backfill_reason`. Leads already stored and leads added by
+  number are never tagged.
+- **Never added:** a catch-up form whose contract date or due date is before today (Eastern).
+  It counts as skipped.
+- **Hidden:** while `backfill` is true and `backfill_promoted_at` is empty. A label does not
+  unhide a lead. Code that lists, counts or alerts on leads uses `backfill.visible_clause()`,
+  `hidden_select()` or `hidden_ids()`; a new surface must too.
+- **Shown:** each sync and each scan sets `backfill_promoted_at` on hidden leads that score 55
+  or more and are due 7 or more days out (Eastern). Such a lead is then an ordinary new match:
+  one webhook each, and one email for all of them at the next scan. The rest stay hidden.
+- **To see them:** Opportunities, E-Rate Backfill tab, or `GET /opportunities?backfill=only`.
+  `?include_backfill=1` adds them to a normal list. `GET /system` has the counts
+  (`erate_backfill`).
 
 ## Other notes
 

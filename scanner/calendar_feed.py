@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 
 from .config import settings
 from .db import as_utc, engine, feedback, notice_deadlines, opportunities
+from .erate.backfill import visible_clause
 
 KIND_TEXT = {
     "DUE": "Offer due", "QUESTIONS": "Questions due", "SITE_VISIT": "Site visit", "ORAL": "Oral presentation",
@@ -60,7 +61,7 @@ def events(now: Optional[datetime] = None) -> list[dict]:
                    opportunities.c.link)
             .join(opportunities, opportunities.c.notice_id == notice_deadlines.c.notice_id)
             .where(notice_deadlines.c.active.is_(True), notice_deadlines.c.notice_id.in_(sorted(wanted)),
-                   notice_deadlines.c.at >= now - timedelta(days=PAST_DAYS))
+                   notice_deadlines.c.at >= now - timedelta(days=PAST_DAYS), visible_clause())
             .order_by(notice_deadlines.c.at)).all()
     out = []
     for r in rows:

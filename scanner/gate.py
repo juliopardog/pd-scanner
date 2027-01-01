@@ -53,6 +53,7 @@ from .db import (
     site_visit_alerts as sv_table, utcnow,
 )
 from .effective_deadline import DUE, NOTE, effective
+from .erate import backfill
 
 ET = ZoneInfo("America/New_York")
 CAPTURE_TYPES_DEFAULT = ("Sources Sought", "Presolicitation", "Special Notice")
@@ -556,6 +557,8 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None,
                  .where(scores.c.profile_id == pid))
             if notice_ids is not None:
                 q = q.where(scores.c.notice_id.in_(notice_ids))
+            else:
+                q = q.where(backfill.visible_clause())
             for r in conn.execute(q):
                 if notice_ids is None:
                     label = labels.get(r.notice_id)
@@ -685,6 +688,7 @@ def upcoming_site_visits(profiles: dict[str, dict], today: Optional[date] = None
                                 ["mandatory", "optional", "CONFLICT", "multiple", "mentioned"]))).all()
         from .db import sam_cancelled_ids
         cancelled = sam_cancelled_ids(conn)
+        hidden = backfill.hidden_ids(conn)
         for r in rows:
             profile = profiles.get(r.profile_id)
             acfg = _alert_cfg(profile) if profile else None
@@ -695,6 +699,8 @@ def upcoming_site_visits(profiles: dict[str, dict], today: Optional[date] = None
                 continue
             if r.notice_id in cancelled:
                 continue          # cancelled on SAM.gov: no site visit to go to
+            if r.notice_id in hidden:
+                continue          # E-Rate catch-up lead not shown yet
             sv = r.site_visit or {}
             end = business_days.window_end(today, acfg["business_days"])
             in_win = [d for d in sv.get("dates") or [] if today <= date.fromisoformat(d) <= end]

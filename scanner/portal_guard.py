@@ -38,6 +38,7 @@ from .db import (
     as_utc, bid_facts, contract_work_records, engine, opportunities, opportunity_readiness, portal_login_alerts,
     portals, sam_cancelled_ids, submitted_bids, utcnow,
 )
+from .erate import backfill
 
 log = logging.getLogger(__name__)
 
@@ -360,7 +361,7 @@ def _pursued(conn, profiles: dict, now: datetime, only: Optional[str] = None) ->
     ids -= set(conn.execute(select(submitted_bids.c.notice_id)).scalars())
     ids -= set(conn.execute(select(opportunity_readiness.c.notice_id)
                             .where(opportunity_readiness.c.hygiene_archived.is_(True))).scalars())
-    return sorted(ids - sam_cancelled_ids(conn))
+    return sorted(ids - sam_cancelled_ids(conn) - backfill.hidden_ids(conn))
 
 
 def _evaluate(conn, notice_ids: list[str], now: datetime) -> dict[str, dict]:

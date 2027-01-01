@@ -37,6 +37,7 @@ from .db import (
     status_proposals, utcnow,
 )
 from .effective_deadline import DUE
+from .erate.backfill import visible_clause
 from .jev import doc_chars_for, lead_doc_chars
 from .leads import LEAD_SOURCES
 
@@ -301,7 +302,7 @@ def candidates(profiles: dict, now: Optional[datetime] = None) -> list[str]:
             select(scores.c.notice_id, scores.c.profile_id, DUE)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)), scores.c.bucket.in_(["interested", "maybe"]),
-                   or_(DUE.is_(None), DUE >= now))
+                   or_(DUE.is_(None), DUE >= now), visible_clause())
         ).all()
         marks = set()
         for pid in profiles:

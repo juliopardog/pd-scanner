@@ -33,6 +33,7 @@ from sqlalchemy import select
 
 from .db import as_utc, distributor_lines, engine, notice_summaries, opportunities, scores
 from .effective_deadline import DUE, apply, effective
+from .erate.backfill import visible_clause
 
 STATUSES = ("all_sourceable", "needs_second_distributor", "locked_channel", "unknown")
 LABELS = {"all_sourceable": "All sourceable", "needs_second_distributor": "Needs second distributor",
@@ -227,7 +228,7 @@ def stage_quote_requests(profiles: Optional[dict] = None, now: Optional[datetime
             .join(notice_summaries, notice_summaries.c.notice_id == opportunities.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)), scores.c.bucket == "interested",
                    scores.c.track.in_(QUOTE_TRACKS),
-                   DUE.is_not(None), DUE >= now)
+                   DUE.is_not(None), DUE >= now, visible_clause())
             .order_by(DUE)).all()
         reps = {r.name: r.rep_email for r in conn.execute(
             select(distributor_lines.c.name, distributor_lines.c.rep_email)
@@ -344,7 +345,7 @@ def stage_sources_sought(profiles: Optional[dict] = None, now: Optional[datetime
             .join(scores, scores.c.notice_id == opportunities.c.notice_id)
             .where(scores.c.profile_id.in_(list(profiles)), scores.c.pursuit == "capture",
                    scores.c.bucket.in_(["interested", "maybe"]), scores.c.track.in_(RESEARCH_TRACKS),
-                   DUE.is_not(None), DUE >= now)
+                   DUE.is_not(None), DUE >= now, visible_clause())
             .order_by(DUE)).all()
         labels = {pid: _latest_labels(conn, pid) for pid in profiles}
     seen: set[str] = set()

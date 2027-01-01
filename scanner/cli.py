@@ -46,6 +46,7 @@ from sqlalchemy import select
 from . import ingest, notify, scoring
 from .config import load_profiles
 from .db import engine, init_db, opportunities, scores
+from .erate.backfill import visible_clause
 from .effective_deadline import DUE
 
 
@@ -62,7 +63,7 @@ def cmd_top(profile: str | None, n: int, bucket: str) -> None:
                    opportunities.c.title, opportunities.c.set_aside_code, opportunities.c.naics,
                    DUE, opportunities.c.notice_id, opportunities.c.type)
             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
-            .where(scores.c.profile_id == pid, scores.c.bucket == bucket)
+            .where(scores.c.profile_id == pid, scores.c.bucket == bucket, visible_clause())
             .order_by(scores.c.score.desc()).limit(n)).all()
     for r in rows:
         due = r.response_deadline.strftime("%Y-%m-%d") if r.response_deadline else "—"

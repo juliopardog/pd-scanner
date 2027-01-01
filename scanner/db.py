@@ -104,6 +104,19 @@ opportunities = Table(
     Column("pdf_checked_at", DateTime(timezone=True)),
     Column("first_seen_at", DateTime(timezone=True), default=utcnow),
     Column("updated_at", DateTime(timezone=True), default=utcnow, index=True),
+    # E-Rate catch-up leads (scanner/erate/backfill.py): hidden while backfill is true and
+    # backfill_promoted_at is null. Null on every other lead.
+    Column("backfill", Boolean, nullable=True),
+    Column("backfill_reason", Text, nullable=True),
+    Column("backfill_promoted_at", DateTime(timezone=True), nullable=True),
+)
+
+# One-time facts the scanner records about itself (e.g. erate_backfill_cutover). Never secrets.
+app_settings = Table(
+    "app_settings", metadata,
+    Column("key", String(64), primary_key=True),
+    Column("value", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
 )
 
 # Email identities and commodity codes, including alerts matched to older leads.
@@ -1820,6 +1833,9 @@ def ensure_schema() -> None:
             ("pdf_attachments_parsed", "INTEGER"),
             ("pdf_parsed_at", ts),
             ("pdf_checked_at", ts),
+            ("backfill", "BOOLEAN"),              # E-Rate catch-up leads (scanner/erate/backfill.py)
+            ("backfill_reason", "TEXT"),
+            ("backfill_promoted_at", ts),
         ):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
@@ -1838,6 +1854,7 @@ def ensure_schema() -> None:
         ):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))
+        app_settings.create(conn, checkfirst=True)
         conn.execute(text("CREATE INDEX IF NOT EXISTS ix_opportunities_amendment_status "
                           "ON opportunities (amendment_status)"))
         score_cols = {c["name"] for c in inspect(conn).get_columns("scores")}

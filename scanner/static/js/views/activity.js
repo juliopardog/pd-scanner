@@ -167,7 +167,7 @@ export async function render(el, { params, isCurrent }) {
   };
   if (tab === "matches") {
     mount(body, html`
-      ${matchList("New matches", act.new_matches.filter((o) => inRange(o.first_seen_at)), (o) => `${o.bucket} · first seen ${fmtWhen(o.first_seen_at)}`)}
+      ${matchList("New matches", act.new_matches.filter((o) => inRange(o.backfill_promoted_at || o.first_seen_at)), (o) => `${o.bucket} · ${o.backfill_promoted_at ? "E-Rate backfill, shown since" : "first seen"} ${fmtWhen(o.backfill_promoted_at || o.first_seen_at)}`)}
       ${matchList("Amended", act.amended_matches.filter((o) => inRange(o.updated_at)), (o) => `${fmtWhen(o.updated_at)} · ${o.change_summary || "changed"}`)}
       ${matchList("Dropped off the list", act.dropped_matches.filter((o) => inRange(o.scored_at)), (o) => `${fmtWhen(o.scored_at)} · was ${o.prev_bucket}, now ${o.rejected_by ? o.rejected_by.replace(/_/g, " ") : "below 35"}`)}`);
     return;

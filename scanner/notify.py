@@ -18,6 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from . import effective_deadline
 from .config import settings
 from .db import engine, notification_failures, notifications, opportunities, scores, utcnow
+from .erate.backfill import visible_clause
 
 
 def _alert_version(row: dict) -> int:
@@ -64,7 +65,7 @@ def _pending(conn, profile_id: str, channel: str, buckets: tuple[str, ...], min_
     )).exists()
     q = (select(scores, opportunities, eff.label("effective_alert_version"))
          .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
-         .where(scores.c.profile_id == profile_id,
+         .where(scores.c.profile_id == profile_id, visible_clause(),   # hidden E-Rate catch-up leads wait
                 _wanted(buckets, min_score, marked_ids), ~already, or_(eff > 1, ~prior),
                 # GPR board leads are reported by the GPR daily check, not as a
                 # second SAM.gov match. A blank source is an older SAM row.

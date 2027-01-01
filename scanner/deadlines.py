@@ -51,6 +51,7 @@ from .db import (
     utcnow,
 )
 from .effective_deadline import DUE, NOTE, effective
+from .erate import backfill
 
 ET = ZoneInfo("America/New_York")
 
@@ -373,6 +374,7 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
     with engine.connect() as conn:
         open_ = or_(DUE.is_(None),
                     DUE >= now - timedelta(days=1))
+        hidden = backfill.hidden_ids(conn)      # E-Rate catch-up leads not shown yet
         for pid, p in profiles.items():
             cfg = config(p)
             if cfg is None:
@@ -384,12 +386,12 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
                 label = labels.get(r.notice_id)
                 wanted = label in ("interested", "bid", *cfg["alert_labels"]) or (
                     label is None and r.rejected_by is None and r.bucket in ("interested", "maybe"))
-                if wanted and r.notice_id not in out:
+                if wanted and r.notice_id not in hidden and r.notice_id not in out:
                     out.append(r.notice_id)
             # labelled bid with your own later due date, even if SAM's has passed
             for (nid,) in conn.execute(select(notice_watch.c.notice_id)
                                        .where(notice_watch.c.manual_deadline >= now)):
-                if labels.get(nid) in cfg["alert_labels"] and nid not in out:
+                if labels.get(nid) in cfg["alert_labels"] and nid not in hidden and nid not in out:
                     out.append(nid)
     return out
 
@@ -489,9 +491,11 @@ def due_alerts(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
             labels = _latest_labels(conn, pid)
             from .db import sam_cancelled_ids
             cancelled = sam_cancelled_ids(conn)     # cancelled on SAM.gov: no deadline left to meet
-            nids = [n for n, label in labels.items() if label in cfg["alert_labels"] and n not in cancelled]
+            hidden = backfill.hidden_ids(conn)      # E-Rate catch-up leads not shown yet
+            nids = [n for n, label in labels.items()
+                    if label in cfg["alert_labels"] and n not in cancelled and n not in hidden]
             from .debrief import active_notice_ids
-            extra = active_notice_ids(conn, pid) - set(nids)      # debrief deadlines alert whatever the label
+            extra = active_notice_ids(conn, pid) - set(nids) - hidden      # debrief deadlines alert whatever the label
             nids += sorted(extra)
             if not nids:
                 continue

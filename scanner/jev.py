@@ -39,6 +39,7 @@ from .db import (
     opportunities, scores, utcnow,
 )
 from .effective_deadline import API_COLUMNS, DUE, effective, row_fields
+from .erate.backfill import visible_clause
 from .scoring import rescue_worthy
 
 PRICE_PER_M_INPUT = 0.042            # USD, TypeSafe list price; output tokens are free
@@ -372,7 +373,7 @@ def candidates(profiles: dict[str, dict], now: Optional[datetime] = None) -> lis
                    or_(scores.c.rejected_by.is_(None),
                        scores.c.rejected_by.in_(["not_relevant", "geography", "jev"])),
                    or_(DUE.is_(None),
-                       DUE >= now))
+                       DUE >= now), visible_clause())
             .order_by(opportunities.c.posted_at.desc())).all()
     for r in rest:
         if r.notice_id in seen:

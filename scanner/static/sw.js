@@ -1,6 +1,6 @@
 // Service worker: caches the app shell only. Data always comes from the network;
 // when offline the page itself shows the last data it loaded (see js/api.js).
-const SHELL = "pd-shell-v7";
+const SHELL = "pd-shell-v8";
 // Paths are relative to this file, so the app works at /app/ and behind a proxy
 // prefix such as /scanner/app/. APP is the folder this worker controls.
 const APP = new URL("./", self.location.href).pathname;

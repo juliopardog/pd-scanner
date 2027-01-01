@@ -41,6 +41,7 @@ from . import samcalls
 from .db import (
     as_utc, engine, health_events, notice_watch, notification_failures, opportunities, runs, scores,
 )
+from .erate.backfill import hidden_select
 
 STEPS = {"documents": "Reading attachments", "jev": "Jev second opinion",
          "summaries": "Plain-English summaries", "ingest_api": "Same-day SAM.gov API check",
@@ -330,20 +331,21 @@ def tallies(profile_id: str) -> dict:
 
     NO_DEADLINE is informational: kept bid notices with no response date (the
     CSV leaves it blank on ~3k rows; they are scored, never auto-rejected)."""
+    shown = scores.c.notice_id.notin_(hidden_select())     # without E-Rate catch-up leads not shown yet
     with engine.connect() as conn:
         kept = dict(conn.execute(
             select(scores.c.lane, func.count()).where(scores.c.profile_id == profile_id,
-                                                      scores.c.rejected_by.is_(None))
+                                                      scores.c.rejected_by.is_(None), shown)
             .group_by(scores.c.lane)).all())
         rejected = conn.execute(
             select(scores.c.rejected_by, func.count()).where(scores.c.profile_id == profile_id,
-                                                             scores.c.rejected_by.is_not(None))
+                                                             scores.c.rejected_by.is_not(None), shown)
             .group_by(scores.c.rejected_by)).all()
         no_deadline = conn.execute(
             select(func.count()).select_from(scores.join(
                 opportunities, opportunities.c.notice_id == scores.c.notice_id))
             .where(scores.c.profile_id == profile_id, scores.c.rejected_by.is_(None),
-                   scores.c.pursuit == "bid", opportunities.c.response_deadline.is_(None))).scalar() or 0
+                   scores.c.pursuit == "bid", opportunities.c.response_deadline.is_(None), shown)).scalar() or 0
     screened: dict[str, int] = {k: 0 for k in ("EXPIRED", "TYPE", "OLD_OR_SHORT", "NOT_FLOORING",
                                                "GEOGRAPHY")}
     for reason, n in rejected:
