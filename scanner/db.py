@@ -1535,9 +1535,36 @@ contract_work_records = Table(
     Column("link_manual_by", String(64), nullable=True),
     Column("link_manual_at", DateTime(timezone=True), nullable=True),
     Column("link_manual_note", Text, nullable=True),
+    # Portal login guard (scanner/portal_guard.py): when the saved login was last seen working and
+    # who said so (both set by the server), plus a correction of which portal it is.
+    Column("portal_login_confirmed_at", DateTime(timezone=True), nullable=True),
+    Column("portal_login_confirmed_by", String(64), nullable=True),
+    Column("portal_login_note", Text, nullable=True),
+    Column("portal_name", String(200), nullable=True),
+    Column("portal_url", Text, nullable=True),
     Column("updated_by", String(64), nullable=True),
     Column("created_at", DateTime(timezone=True), default=utcnow),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
+)
+
+# Portal login alerts (scanner/portal_guard.py): one row per notice and threshold, ever.
+# A repeat reopens the row; fact_id is its current question on Needs the team.
+portal_login_alerts = Table(
+    "portal_login_alerts", metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("notice_id", String(64), nullable=False, index=True),
+    Column("threshold", String(16), nullable=False),            # 72h | 24h (from the settings)
+    Column("due_at", DateTime(timezone=True), nullable=True),   # the due time when it was raised
+    Column("portal_name", Text, nullable=True),
+    Column("portal_url", Text, nullable=True),
+    Column("missing", Text, nullable=True),
+    Column("fact_id", Integer, nullable=True),
+    Column("times_opened", Integer, nullable=False, default=1),
+    Column("created_at", DateTime(timezone=True), default=utcnow),
+    Column("opened_at", DateTime(timezone=True), nullable=True),
+    Column("resolved_at", DateTime(timezone=True), nullable=True, index=True),
+    Column("resolved_reason", String(255), nullable=True),
+    UniqueConstraint("notice_id", "threshold", name="uq_portal_login_alert"),
 )
 
 contract_work_record_history = Table(
@@ -2013,9 +2040,12 @@ def ensure_schema() -> None:
                           ("link_override", "TEXT"), ("link_override_by", "VARCHAR(64)"),
                           ("link_override_at", ts), ("link_override_note", "TEXT"),
                           ("link_manual", "TEXT"), ("link_manual_by", "VARCHAR(64)"),
-                          ("link_manual_at", ts), ("link_manual_note", "TEXT")):
+                          ("link_manual_at", ts), ("link_manual_note", "TEXT"),
+                          ("portal_login_confirmed_at", ts), ("portal_login_confirmed_by", "VARCHAR(64)"),
+                          ("portal_login_note", "TEXT"), ("portal_name", "VARCHAR(200)"), ("portal_url", "TEXT")):
             if name not in wr_cols:
                 conn.execute(text(f"ALTER TABLE contract_work_records ADD COLUMN {name} {ddl}"))
+        portal_login_alerts.create(conn, checkfirst=True)      # portal login guard: new table only
         # Blockers and drafts per contract (Dec 26): new tables only.
         contract_blockers.create(conn, checkfirst=True)
         contract_drafts.create(conn, checkfirst=True)

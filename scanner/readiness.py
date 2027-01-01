@@ -405,6 +405,9 @@ def _build(conn, notice_ids: list[str], labels: dict, pid: str, now: datetime) -
         .where(scores.c.profile_id == pid, scores.c.notice_id.in_(notice_ids)))}
     hw_ids = [n for n in notice_ids if (tracks.get(n) or (None,))[0] in HARDWARE_TRACKS]
     quick = _quick(conn, hw_ids, tracks)
+    from . import portal_guard
+    guard = portal_guard.blocks(conn, [n for n in notice_ids if n in labels and n not in subm
+                                       and normalize_status(labels[n].label) in portal_guard.PURSUED], now)
     from .db import contract_blockers as cb
     blockers: dict[str, list[str]] = {}
     for r in conn.execute(select(cb.c.notice_id, cb.c.text).where(cb.c.notice_id.in_(notice_ids),
@@ -417,6 +420,7 @@ def _build(conn, notice_ids: list[str], labels: dict, pid: str, now: datetime) -
         i = _item(opps[n], labels.get(n), states.get(n), quotes.get(n, []), n in subm, n in ever, now,
                   due=dues.get(n), hardware=n in quick, quick=quick.get(n))
         i["open_blockers"] = blockers.get(n, [])     # Dec 26: blocked bids show red and sort first
+        i["portal_guard"] = guard.get(n)             # bids not sent yet: is the portal login confirmed?
         out.append(i)
     return out
 

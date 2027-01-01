@@ -2742,6 +2742,9 @@ from .work_record import make_router as _work_record_router  # noqa: E402
 app.include_router(_work_record_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
 
 # ---- Status box on Pursuing and Interested (scanner/status_box.py, Dec 27) ----
+from .portal_guard import make_router as _portal_guard_router  # noqa: E402
+app.include_router(_portal_guard_router(auth_readonly))
+
 from .status_box import make_router as _status_box_router  # noqa: E402
 app.include_router(_status_box_router(auth, auth_readonly, lambda nid: _require_notice(nid)))
 

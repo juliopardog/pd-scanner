@@ -8,6 +8,7 @@
 - every DEADLINE_TICK (15 min) between scans: deadline-ladder alerts only (Gap 7;
   database + email/webhook, no SAM calls), so the 4-hour alert is not late by a
   whole scan interval.
+- with each deadline check: the portal login guard (scanner/portal_guard.py).
 - weekdays: the Georgia GPR check (gpr_tick) and the public NC / FL / PA / VA
   listings at SCANNER_SLED_HOUR (sled_tick; scanner/sled/schedule.py). Both read
   their own run tables, so a restart never runs either twice in a day.
@@ -170,6 +171,19 @@ def deadline_tick() -> None:
         traceback.print_exc()
 
 
+def portal_guard_tick() -> None:
+    """Portal login guard between scans (each scan runs it too). Bots subscribed to
+    Needs the team questions are told at once, not at the next scan."""
+    try:
+        from . import portal_guard, subscriptions
+        st = portal_guard.run()
+        if st.get("raised") or st.get("reopened") or st.get("resolved") or st.get("errors"):
+            print("  portal login guard:", st, flush=True)
+            subscriptions.deliver_pending()
+    except Exception:
+        traceback.print_exc()
+
+
 def webhook_tick() -> None:
     """Send held (debounced) status.decided webhooks whose quiet window has passed. The API's
     own timer normally does this within seconds; this covers an API restart. Failed deliveries
@@ -256,6 +270,7 @@ def main() -> None:
                     last_deadlines = time.monotonic()
             elif time.monotonic() - last_deadlines >= DEADLINE_TICK:
                 deadline_tick()
+                portal_guard_tick()
                 last_deadlines = time.monotonic()
             gpr_tick()
             sled_tick()
