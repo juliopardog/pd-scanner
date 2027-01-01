@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -28,7 +28,7 @@ import yaml
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import auth as authlib
@@ -1932,6 +1932,50 @@ def ingest_opportunity(body: IngestIn, response: Response, who: str = Depends(ca
         raise HTTPException(e.status, e.message) from None
     response.status_code = status
     return payload
+
+
+class Erate470In(BaseModel):
+    """Form 470 application numbers: `numbers` (a list), or a single `number`."""
+    model_config = ConfigDict(extra="forbid")
+    numbers: list[Annotated[str, Field(max_length=64)] | int] = Field(default_factory=list, max_length=50)
+    number: Optional[Annotated[str, Field(max_length=64)] | int] = None
+
+    @model_validator(mode="after")
+    def _some_numbers(self):
+        if self.number is not None:
+            self.numbers = [*self.numbers, self.number]
+            self.number = None
+        if not 1 <= len(self.numbers) <= 50:
+            raise ValueError("send 1 to 50 Form 470 numbers, like {\"numbers\": [\"270008789\"]}")
+        return self
+
+
+@app.post("/opportunities/erate-470")
+def add_erate_470(body: Erate470In, request: Request, who: Who = Depends(auth)) -> dict:
+    """Add E-Rate Form 470s to the board by number (any bot, Julio, or an admin profile).
+
+        POST /opportunities/erate-470
+        {"numbers": ["270008789", "270006090"]}
+
+    The scanner reads each form from USAC, stores it as `erate-470-<number>` and scores it
+    like any other lead. A lead already stored comes back as `exists`, unchanged. Each
+    number gets its own `outcome` (docs/bots.md), so the call is 200 even when some fail.
+    """
+    from .erate import intake
+    from .untrusted import label
+    if not (who.kind == "bot" or who.is_owner):
+        raise HTTPException(403, "only a bot, Julio or an admin profile can add Form 470s; "
+                                 "ask Julio to make your profile an admin")
+    results = intake.intake(body.numbers, who.name)
+    for r in results:
+        if r["outcome"] == "created":
+            audit.write_item(request, event="POST /opportunities/erate-470 (lead added)",
+                             path=request.url.path, notice_id=r["notice_id"], status=200,
+                             sent={"number": r["number"]}, response=r)
+    created, exists = (sum(r["outcome"] == o for r in results) for o in ("created", "exists"))
+    return label({"results": results, "created": created, "exists": exists,
+                  "failed": len(results) - created - exists},
+                 ("results[].title", "results[].department", "results[].pop_state", "results[].link"))
 
 
 class ManualPin(BaseModel):
