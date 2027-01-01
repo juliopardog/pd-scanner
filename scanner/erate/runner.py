@@ -36,7 +36,8 @@ def notice_id_for(application_number: str) -> str:
     return f"erate-470-{application_number}"[:64]
 
 
-def _raw(lead: dict, basic: dict, services: list[dict], year: str, profiles: dict, now: datetime) -> str:
+def _raw(lead: dict, basic: dict, services: list[dict], year: str, profiles: dict, now: datetime,
+         extra: Optional[dict] = None) -> str:
     fields = lead["fields"]
     scan = {k: fields[k] or "" for k in ("title", "description")}
     raw = label({
@@ -45,8 +46,18 @@ def _raw(lead: dict, basic: dict, services: list[dict], year: str, profiles: dic
         "f470_pdf": lead["f470_pdf"], "spin_required": True, **fields,
         "traps": traps.detect_fields(scan, traps.today_et(now)),
         "linecard": linecard.tag_text(scan, linecard.matcher(linecard.config_from(profiles))),
+        **(extra or {}),
     }, UNTRUSTED)
     return json.dumps(raw, default=str)
+
+
+def _insert(conn, nid: str, fields: dict, profiles: dict, now: datetime) -> None:
+    """A new lead and its first score."""
+    row = dict(fields, source=SOURCE, ingest_portal=SOURCE, ingest_origin="other", active="Yes",
+               type=FORM_TYPE, base_type="Solicitation", first_seen_at=now, updated_at=now)
+    row["content_hash"] = gpr._content_hash(row)
+    conn.execute(opp.insert().values(notice_id=nid, sam_notice_id=nid, **row))
+    gpr._write_score(conn, nid, row, now, profiles, refresh=False)
 
 
 def _save(conn, nid: str, fields: dict, profiles: dict, now: datetime, dry_run: bool) -> str:
@@ -71,11 +82,7 @@ def _save(conn, nid: str, fields: dict, profiles: dict, now: datetime, dry_run: 
         return "updated" if additions else "unchanged"
     if dry_run:
         return "inserted"
-    row = dict(fields, source=SOURCE, ingest_portal=SOURCE, ingest_origin="other", active="Yes",
-               type=FORM_TYPE, base_type="Solicitation", first_seen_at=now, updated_at=now)
-    row["content_hash"] = gpr._content_hash(row)
-    conn.execute(opp.insert().values(notice_id=nid, sam_notice_id=nid, **row))
-    gpr._write_score(conn, nid, row, now, profiles, refresh=False)
+    _insert(conn, nid, fields, profiles, now)
     return "inserted"
 
 

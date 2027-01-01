@@ -6,7 +6,8 @@ Two datasets, both refreshed daily by USAC:
 - Basic Information (jp7a-89nd): one row per Form 470.
 
 We ask for the Category 2 line items of one funding year first, then read the
-Basic Information rows for just those application numbers. USAC_APP_TOKEN is
+Basic Information rows for just those application numbers. Intake (intake.py) asks
+for both datasets by application number only. USAC_APP_TOKEN is
 optional; without it Socrata applies a lower shared rate limit.
 """
 from __future__ import annotations
@@ -23,7 +24,7 @@ BASIC_URL = BASE + "jp7a-89nd.json"
 AGENT = "PardoDigital/1.0 (public E-Rate Form 470 reader)"
 PAGE = 5000
 MAX_PAGES = 40          # 200,000 rows: far above one year of Category 2 line items
-BATCH = 200             # application numbers per Basic Information request
+BATCH = 200             # application numbers per request
 
 _YEAR = re.compile(r"^\d{4}$")
 _STATE = re.compile(r"^[A-Z]{2}$")
@@ -66,17 +67,27 @@ class UsacClient:
         where = f"funding_year={_quote(funding_year)} AND service_category={_quote('Category 2')}"
         return list(self._pages(SERVICES_URL, where))
 
-    def basic_info(self, application_numbers: Iterable[str], funding_year: str,
-                   state: Optional[str] = None) -> list[dict]:
-        """Basic Information rows for these Form 470s (optionally one billed-entity state)."""
-        if state and not _STATE.match(state):
-            raise ValueError("state must be a two-letter code, e.g. GA")
+    def _by_application(self, url: str, application_numbers: Iterable[str],
+                        funding_year: Optional[str], extra: str = "") -> list[dict]:
+        if funding_year and not _YEAR.match(funding_year):
+            raise ValueError("funding year must be four digits, e.g. 2027")
+        year = f"funding_year={_quote(funding_year)} AND " if funding_year else ""
         numbers = sorted({n for n in application_numbers if _APP.match(n or "")})
         rows: list[dict] = []
         for start in range(0, len(numbers), BATCH):
             chunk = ", ".join(_quote(n) for n in numbers[start:start + BATCH])
-            where = f"funding_year={_quote(funding_year)} AND application_number in ({chunk})"
-            if state:
-                where += f" AND billed_entity_state={_quote(state)}"
-            rows.extend(self._pages(BASIC_URL, where))
+            rows.extend(self._pages(url, f"{year}application_number in ({chunk}){extra}"))
         return rows
+
+    def basic_info(self, application_numbers: Iterable[str], funding_year: Optional[str] = None,
+                   state: Optional[str] = None) -> list[dict]:
+        """Basic Information rows for these Form 470s (optionally one year, one billed-entity state)."""
+        if state and not _STATE.match(state):
+            raise ValueError("state must be a two-letter code, e.g. GA")
+        extra = f" AND billed_entity_state={_quote(state)}" if state else ""
+        return self._by_application(BASIC_URL, application_numbers, funding_year, extra)
+
+    def services_for(self, application_numbers: Iterable[str],
+                     funding_year: Optional[str] = None) -> list[dict]:
+        """Every Services Requested row, any category, for these Form 470s."""
+        return self._by_application(SERVICES_URL, application_numbers, funding_year)

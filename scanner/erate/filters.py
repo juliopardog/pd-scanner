@@ -91,6 +91,14 @@ def is_current(row: dict) -> bool:
     return norm(row.get("form_version")) in ("", "current")
 
 
+def latest_rows(rows: list[dict]) -> list[dict]:
+    """One application's rows in the version that counts now. USAC lists a form that was
+    never amended as "Original" only; an amended form has both the old "Original" rows
+    and the new "Current" ones. A blank version counts as current."""
+    current = [r for r in rows if is_current(r)]
+    return current or [r for r in rows if norm(r.get("form_version")) == "original"]
+
+
 def is_c2_row(row: dict, funding_year: str) -> bool:
     """A current Category 2 line item of a hardware/network service type."""
     return (norm(row.get("service_category")) == "category 2"
@@ -142,8 +150,12 @@ def build_lead(basic: dict, services: list[dict], funding_year: str) -> dict:
     rfp_ids = list(dict.fromkeys(filter(None, [text(basic.get("rfp_identifier")),
                                                *(text(r.get("rfp_identifier")) for r in services)])))
 
+    # Only a form a bot asked for by number (intake.py) can have no Category 2 rows or no hardware tag.
+    other = not any(norm(r.get("service_category")) == "category 2" for r in services)
+    place = f" ({entity}{', ' + state if state else ''})" if entity else ""
+
     lines = [
-        f"USAC E-Rate Form 470 (FY{funding_year} Category 2, school or library bid; "
+        f"USAC E-Rate Form 470 (FY{funding_year}{'' if other else ' Category 2'}, school or library bid; "
         "not a federal SAM.gov notice).",
         f"Applicant: {entity or '—'} (BEN {text(basic.get('ben')) or '—'}), "
         f"{text(basic.get('applicant_type')) or 'type not stated'}",
@@ -156,7 +168,7 @@ def build_lead(basic: dict, services: list[dict], funding_year: str) -> dict:
         f"Form 470 PDF: {f470_pdf or '—'}",
         "Bidding on E-Rate work needs a USAC SPIN (service provider number, Form 498).",
         "",
-        "Requested Category 2 equipment:",
+        "Requested services:" if other else "Requested Category 2 equipment:",
         *(_line(r) for r in services),
     ]
     for label_, key in (("Category 2 description", "category_two_description"),
@@ -168,8 +180,8 @@ def build_lead(basic: dict, services: list[dict], funding_year: str) -> dict:
         return text(basic.get(f"contact_{kind}")) or text(basic.get(f"technical_contact_{kind}"))
 
     fields = {
-        "title": f"E-Rate FY{funding_year} Category 2: {', '.join(names)}"
-                 + (f" ({entity}{', ' + state if state else ''})" if entity else ""),
+        "title": (f"E-Rate FY{funding_year} Category 2: {', '.join(names)}" if names and not other
+                  else f"E-Rate FY{funding_year} Form 470") + place,
         "solicitation_number": app,
         "department": entity,
         "posted_at": certified,

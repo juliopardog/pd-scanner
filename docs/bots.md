@@ -561,6 +561,54 @@ for one, `GET /submitted-bids` for all of them, newest first: `items` are bids,
 `responses` are market research responses, and `stale` are bids marked stale. Titles and award winners
 there are agency text, listed in `untrusted_fields`.
 
+### Add an E-Rate Form 470 (POST /opportunities/erate-470)
+
+Use this when you have a USAC Form 470 number that isn't on the board. Send 1 to 50
+numbers; the scanner reads each form from USAC, stores it and scores it like any other
+lead. You don't need the funding year. Any bot, Julio or an admin profile can call it.
+
+```bash
+curl -s -X POST "$SCANNER_URL/opportunities/erate-470" -H "Authorization: Bearer $SCANNER_API_TOKEN" \
+  -H "Content-Type: application/json" -d '{"numbers": ["270008789", "270006090"]}'
+```
+
+A single `{"number": "270008789"}` works too. The answer has one result per distinct number:
+
+```
+{"results": [{"number": "270008789", "notice_id": "erate-470-270008789", "outcome": "created",
+   "title": "E-Rate FY2027 Category 2: Wireless access points (Atlanta Public Schools, GA)",
+   "department": "Atlanta Public Schools", "pop_state": "GA",
+   "due_at": "2027-01-13T00:00:00-05:00", "due_time_verified": false,
+   "link": "https://publicdata.usac.org/...pdf", "message": "Added. ..."}, ...],
+ "created": 1, "exists": 1, "failed": 0, "untrusted_fields": [...], "untrusted_notice": "..."}
+```
+
+| `outcome` | Meaning |
+|---|---|
+| `created` | New lead, scored. Its status is New; set or propose one as in this section |
+| `exists` | Already on the board. Nothing was changed: not the text, the score or a status |
+| `not_found` | USAC has no form with this number |
+| `not_certified` | The form isn't certified, so it isn't open for bids |
+| `closed` | Its allowable contract date has passed (Eastern) |
+| `invalid` | Not a 9 or 10 digit number |
+| `error` | USAC was down or the form couldn't be stored. Nothing was added; try again later |
+
+The call is `200` even when some numbers fail, so read each `outcome`. An empty list or more
+than 50 numbers is a `422`. Sending the same numbers again is safe.
+
+**The due time is not verified.** USAC lists only the allowable contract date, the first day
+the school may sign. `due_at` is midnight Eastern at the start of that day, and
+`due_time_verified` is `false`. The real bid deadline is in the applicant's RFP and can be
+earlier. Read it, then set it on the work record:
+
+```
+PATCH /opportunities/erate-470-270008789/work-record
+{"due": "2027-01-12T11:00:00-05:00"}
+```
+
+For `exists`, `due_at` is the lead's own date; the work record shows any override.
+`due_time_verified` is `null` when the lead doesn't say.
+
 ### Pin a lead you track by hand
 
 `POST /opportunities/manual`. Use it for a Sources Sought or RFI, an email-sourced
