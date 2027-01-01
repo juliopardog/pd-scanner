@@ -16,7 +16,7 @@ network Form 470s to the board. The worker runs the same check once a day after
 What gets on the board:
 
 - Funding year 2027 by default (`--funding-year` or `ERATE_FUNDING_YEAR`).
-- A certified, current Form 470 whose allowable contract date is today or later
+- A certified Form 470 (latest version, see below) whose allowable contract date is today or later
   (Eastern). Forms past that date are never added.
 - At least one Category 2 line item for Internal Connections, Managed Internal
   Broadband Services, or Basic Maintenance of Internal Connections, for switches,
@@ -40,19 +40,24 @@ returned unchanged. USAC gives no time of day, so `raw_json.due_time_verified` i
 and the real deadline must come from the RFP. Request, outcomes and a curl example are in
 `docs/bots.md`.
 
-## Known gap
+## Form versions
 
-The daily sync misses most open forms, for two reasons:
+USAC lists a form that was never amended with `form_version` "Original" only. Once it is
+amended it has both "Original" and "Current" rows. The daily sync and intake both use a
+form's Current (or blank) rows when it has any, and its Original rows otherwise
+(`filters.latest_rows()`).
 
-1. USAC lists a form that was never amended with `form_version` "Original" only; "Current"
-   rows appear once it is amended. `filters.is_current()` accepts only "Current" or blank,
-   so every never-amended form is dropped (on Dec 31, 2026, FY2027 had 8,295 forms with an
-   "Original" row and 1,784 with a "Current" one).
-2. `runner.sync()` keeps the first Basic Information row it sees per form. When that is the
-   "Original" row of an amended form, its "Current" row is ignored.
+The daily sync also:
 
-`filters.latest_rows()` picks the right version, and intake uses it. The daily sync does
-not yet: switching it would add hundreds of leads at once, so that waits for Julio's go.
+- picks one Basic Information row per form, the latest version, whatever order USAC sends
+  them in (`filters.latest_forms()`);
+- leaves out an amended form whose Category 2 hardware lines exist only in the superseded
+  Original version (`filters.superseded()`).
+
+Before this fix the sync dropped every never-amended form, so the first run after it goes
+live adds many leads at once (on Dec 31, 2026, FY2027 had 8,295 forms with an "Original" row
+and 1,784 with a "Current" one, before the other filters). Forms already on the board,
+including those added by number, are matched by notice id and not added again.
 
 ## Other notes
 

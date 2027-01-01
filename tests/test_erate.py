@@ -116,7 +116,8 @@ def erate_runs():
 
 def test_hardware_filter_and_grouping():
     groups = filters.group_services(SERVICES, "2027")
-    assert set(groups) == OPEN | {"270000006", "270000007"}     # form checks come from Basic Information
+    # Form checks, including whether 270000008 was amended, come from Basic Information.
+    assert set(groups) == OPEN | {"270000006", "270000007", "270000008"}
     assert len(groups["270000001"]) == 3                          # misc rides along with the hardware
     assert filters.function_tag("Wireless Controllers And Necessary Software And Licenses") == \
         "wireless_controllers"
@@ -134,7 +135,29 @@ def test_hardware_filter_and_grouping():
     assert not filters.form_open(basic("1", status="Draft"), cutoff)
     assert not filters.form_open(basic("1", acd=-1), cutoff)
     assert not filters.form_open(basic("1", allowable_contract_date=None), cutoff)
-    assert not filters.form_open(basic("1", form_version="Original"), cutoff)
+    assert filters.form_open(basic("1", form_version="Original"), cutoff)    # never amended
+
+
+def test_latest_forms_picks_one_row_per_form():
+    old = basic("1", form_version="Original", last_modified_datetime=floating(-1))
+    new = basic("1", last_modified_datetime=floating(-5))
+    newer = basic("1", last_modified_datetime=floating(-3))
+    for order in ([old, new, newer], [newer, new, old], [new, old, newer]):
+        assert filters.latest_forms(order) == {"1": newer}        # version first, then last modified
+    assert filters.latest_forms([old]) == {"1": old}
+    assert filters.latest_forms([basic("1", form_version="Draft"), basic(None)]) == {}
+
+
+def test_group_services_uses_one_version_per_form():
+    old, new = service("1", "Switches", form_version="Original"), service("1", "Routers")
+    assert filters.group_services([old, new], "2027") == {"1": [new]}
+    assert filters.group_services([old], "2027") == {"1": [old]}
+    # The latest version no longer asks for hardware: its Original rows do not count.
+    assert filters.group_services([old, service("1", "Miscellaneous")], "2027") == {}
+    assert filters.group_services([old, service("1", "Switches", service_type="Voice")], "2027") == {}
+    assert filters.superseded(basic("1"), [old])
+    assert not filters.superseded(basic("1"), [new])
+    assert not filters.superseded(basic("1", form_version="Original"), [old])
 
 
 def test_url_and_date_parsing():
@@ -188,6 +211,31 @@ def test_sync_inserts_one_lead_per_form(usac):
                 "skipped", "errors", "funding_year"):
         assert key in run.stats
     assert run.stats["inserted"] == 4 and run.stats["fetched_services"] == len(SERVICES)
+
+
+def test_original_only_forms_still_pass_every_filter(usac):
+    """Every form never amended: the same forms are in and out, plus 270000008 (now not superseded)."""
+    for row in usac["services"] + usac["basic"]:
+        row["form_version"] = "Original"
+    result = runner.sync(now=NOW)
+    assert set(leads()) == {f"erate-470-{a}" for a in OPEN | {"270000008"}}
+    assert (result["inserted"], result["skipped"]) == (5, 2)       # draft, and contract date passed
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_form_checks_read_the_current_version(usac, flip):
+    """An amendment that cancels a form or moves its date decides, in either row order."""
+    usac["services"] = [service(a, "Switches", form_version=v) for a in ("270000021", "270000022", "270000023")
+                        for v in ("Original", "Current")]
+    usac["basic"] = [
+        basic("270000021", form_version="Original"), basic("270000021", status="Canceled"),
+        basic("270000022", form_version="Original"), basic("270000022", acd=-1),
+        basic("270000023", form_version="Original", acd=-1), basic("270000023", acd=20)]
+    if flip:
+        usac["basic"].reverse()
+    result = runner.sync(now=NOW)
+    assert set(leads()) == {"erate-470-270000023"}
+    assert (result["matched"], result["skipped"]) == (1, 2)
 
 
 def test_rerun_is_idempotent(usac):

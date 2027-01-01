@@ -19,7 +19,7 @@ from ..db import engine, opportunities as opp, utcnow
 from ..untrusted import label
 from . import FORM_TYPE, SOURCE
 from .client import UsacClient
-from .filters import ET, build_lead, form_open, group_services, text
+from .filters import ET, build_lead, form_open, group_services, latest_forms, superseded, text
 
 JOB = "erate"
 COUNTS = ("fetched_services", "fetched_forms", "matched", "inserted", "updated", "unchanged",
@@ -105,12 +105,9 @@ def sync(*, funding_year: Optional[str] = None, state: Optional[str] = None, lim
         forms = client.basic_info(groups, year, state) if groups else []
         stats["fetched_forms"] = len(forms)
         profiles = load_profiles()
-        seen: set[str] = set()
-        for basic in forms:
-            app = text(basic.get("application_number"))
-            if not app or app in seen or app not in groups:
+        for app, basic in latest_forms(forms).items():
+            if app not in groups or superseded(basic, groups[app]):
                 continue
-            seen.add(app)
             if (state and (text(basic.get("billed_entity_state")) or "").upper() != state) \
                     or not form_open(basic, cutoff):
                 stats["skipped"] += 1

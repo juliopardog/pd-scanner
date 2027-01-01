@@ -1,14 +1,19 @@
 """Which USAC rows we keep, and how one Form 470 becomes one board lead.
 
+Only the latest version of a form counts. USAC lists a never-amended form as
+form_version "Original" only; an amended form has "Original" and "Current" rows.
+So we use a form's Current rows (blank counts as current) when it has any, and
+its Original rows otherwise. When Basic Information says a form was amended, its
+Original service rows are superseded and never qualify it (`superseded`).
+
 A Form 470 is kept when all of these hold:
 
-1. Basic Information says f470_status "Certified" and form_version "Current"
-   (blank counts as current for older rows).
+1. The latest Basic Information row says f470_status "Certified".
 2. Its allowable contract date (ACD) is on or after the cutoff (today in
    America/New_York by default). A form whose ACD has passed is never ingested.
 3. It has at least one Services Requested row that is a hardware line item:
-   service_category "Category 2", a service type in HARDWARE_SERVICE_TYPES, a
-   current form_version, and a function that matches FUNCTION_TAGS (switches,
+   service_category "Category 2", a service type in HARDWARE_SERVICE_TYPES, the
+   latest form version, and a function that matches FUNCTION_TAGS (switches,
    wireless access points or controllers, firewalls, routers, UPS / battery
    backup, caching, antennas and connectors, racks, cabling).
 
@@ -99,27 +104,50 @@ def latest_rows(rows: list[dict]) -> list[dict]:
     return current or [r for r in rows if norm(r.get("form_version")) == "original"]
 
 
+def _by_application(rows: list[dict]) -> dict[str, list[dict]]:
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for row in rows:
+        if app := text(row.get("application_number")):
+            groups[app].append(row)
+    return groups
+
+
+def latest_forms(rows: list[dict]) -> dict[str, dict]:
+    """One Basic Information row per application number: the latest version, whatever the
+    row order. If a version is listed twice, the last modified row wins."""
+    oldest = datetime.min.replace(tzinfo=timezone.utc)
+    return {app: max(latest, key=lambda r: parse_when(r.get("last_modified_datetime")) or oldest)
+            for app, items in _by_application(rows).items() if (latest := latest_rows(items))}
+
+
+def superseded(basic: dict, services: list[dict]) -> bool:
+    """True when the form was amended but these service rows are from its Original version,
+    i.e. the amended form no longer asks for them. `services` comes from group_services."""
+    return is_current(basic) and not any(is_current(r) for r in services)
+
+
 def is_c2_row(row: dict, funding_year: str) -> bool:
-    """A current Category 2 line item of a hardware/network service type."""
+    """A Category 2 line item of a hardware/network service type, in any form version."""
     return (norm(row.get("service_category")) == "category 2"
             and norm(row.get("service_type")) in HARDWARE_SERVICE_TYPES
             and str(row.get("funding_year") or funding_year).strip() == funding_year
-            and is_current(row) and bool(text(row.get("application_number"))))
+            and bool(text(row.get("application_number"))))
 
 
 def group_services(rows: list[dict], funding_year: str) -> dict[str, list[dict]]:
-    """Category 2 rows by application number, only for forms with a hardware line."""
-    groups: dict[str, list[dict]] = defaultdict(list)
-    for row in rows:
-        if is_c2_row(row, funding_year):
-            groups[text(row["application_number"])].append(row)
+    """Latest-version Category 2 rows by application number, only for forms with a hardware
+    line. Check each form against its Basic Information row with `superseded` too: these rows
+    alone cannot show that an amendment dropped every Category 2 line."""
+    groups = {app: [r for r in latest_rows(items) if is_c2_row(r, funding_year)]
+              for app, items in _by_application(rows).items()}
     return {app: items for app, items in groups.items()
             if any(function_tag(r.get("function")) for r in items)}
 
 
 def form_open(basic: dict, cutoff: date) -> bool:
+    """Certified, with an allowable contract date on or after the cutoff. Pass the latest version."""
     acd = parse_when(basic.get("allowable_contract_date"))
-    return (norm(basic.get("f470_status")) == "certified" and is_current(basic)
+    return (norm(basic.get("f470_status")) == "certified"
             and acd is not None and acd.astimezone(ET).date() >= cutoff)
 
 
