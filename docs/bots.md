@@ -165,7 +165,37 @@ starts "Due-date check (...): real due Fri Jan 8, 2027, 5:00 PM ET" (with "Quest
 A date with no time or zone, or a fact that says DISPUTED or UNVERIFIABLE, is not used. An
 override is better than a fact: send one with PATCH.
 
-- **You can write** `due` and `qa_deadline` as overrides (ISO 8601 with a UTC offset, like
+**The lead's link.** When a lead points to the wrong page (an old round, a portal's home page),
+correct it here instead of writing the address into `submission_detail`:
+
+```
+PATCH /opportunities/{id}/work-record
+{"link": "https://portal.example.gov/process_manage/97635", "link_note": "Round 2; the old link is Round 1"}
+```
+
+- `link` is a full `http://` or `https://` address with a host, up to 2000 characters, with no
+  spaces, line breaks, backslashes, quotes or `< >`, and no user name or password in it. Anything
+  else gets a `422`. Never send a link that holds a sign-in token.
+- `link_note` (optional, up to 500 characters) says why. Alone, it changes the note on the link you
+  already set; with no link there it gets a `422`. A new link without a note drops the old note.
+- The link in force is the first of these that exists, and `link_source` says which: Julio's own
+  (`manual`), a bot's or team member's (`override`), the source's (`raw`). Your edit is saved even
+  when Julio's wins.
+- `null` clears your own layer only: a bot's `null` removes the bots' link, Julio's `null` removes
+  his. The next one down then counts. The record's history keeps every earlier link and note
+  (fields `link_override`, `link_manual`, `link_override_note`, `link_manual_note`).
+- **Who can:** Julio, and the bots in `SCANNER_LINK_EDITORS` (default `bidsculper`, `partner-finder`,
+  `bid-writer`; not `geoffrey` or `board-keeper`). Any other bot that sends `link` or `link_note`
+  gets a `403` and nothing in that request is saved. Team members can too, in the bots' layer; an
+  admin's edit counts as Julio's.
+- **What you read back:** `link` is the link in force in the work record, `GET /opportunities/{id}`,
+  the lists and the Brief. Next to it are `link_raw` (the source's own link, never changed),
+  `link_source`, `link_override`, `link_override_by`, `link_override_at`, `link_override_note`, and the
+  same four for `link_manual`. The work record always has them; the other places only when someone
+  edited the link.
+- Alert emails and webhooks, the daily digest and the calendar feed still show the source's link.
+
+- **You can write** `link` and `link_note` (above), `due` and `qa_deadline` as overrides (ISO 8601 with a UTC offset, like
   `2027-01-08T17:00:00-05:00` or `...Z`; a time without an offset gets a `422`; `null` goes
   back to the fact or notice date; the notice, deadline alerts and Readiness don't change),
   `question_channel` (`email` or `portal`: where the solicitation says

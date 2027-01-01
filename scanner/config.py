@@ -120,6 +120,10 @@ class Settings:
     # says what to send. Julio's call (Dec 30): Geoffrey only. Set but blank = no bot.
     bot_answerers: tuple = tuple(n.strip().lower() for n in os.getenv(
         "SCANNER_BOT_ANSWERERS", "geoffrey").split(",") if n.strip())
+    # Bots that may correct a lead's link (PATCH work-record `link`, scanner/lead_link.py).
+    # Geoffrey is left out on purpose. Set but blank = no bot.
+    link_editors: tuple = tuple(n.strip().lower() for n in os.getenv(
+        "SCANNER_LINK_EDITORS", "bidsculper,partner-finder,bid-writer").split(",") if n.strip())
     # The names Julio calls his bots, shown in the dashboard and the audit log
     # (scanner name=display name, comma separated).
     bot_display_names: tuple = tuple(
