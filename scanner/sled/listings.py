@@ -31,6 +31,17 @@ def _blocked(body, nc=False):
     return bool(re.search("captcha|not a robot|access denied", body, re.I))
 
 
+def _browser(source):
+    """Path of the browser that renders a scripted page, or None."""
+    names = ["chromium", "google-chrome"]
+    if source == "nc_evp":
+        # Current full Chromium and Chrome hang on --dump-dom; the headless shell still
+        # supports it. It is in the worker image for NC only, so the other states
+        # behave there as they did before it was installed.
+        names.insert(0, "chromium-headless-shell")
+    return next(filter(None, map(shutil.which, names)), None)
+
+
 def key(value):
     return re.sub("[^a-z0-9]", "", value.lower().replace("#", "number"))
 
@@ -138,11 +149,13 @@ class BaseSledScraper:
             # Power Pages and other client-rendered searches may serve only a shell.
             if not scripted:
                 raise
-            browser = shutil.which("chromium") or shutil.which("google-chrome")
+            browser = _browser(self.source)
             if not browser:
                 raise ListingUnavailable("No listings found and no browser available to load the page") from None
             with tempfile.TemporaryDirectory() as profile:
+                # Docker gives /dev/shm only 64 MB, so shared memory goes to /tmp instead.
                 dom = subprocess.run([browser, "--headless", "--disable-background-networking",
+                                      "--disable-dev-shm-usage",
                                       f"--user-data-dir={profile}", f"--user-agent={AGENT}",
                                       "--virtual-time-budget=15000", "--dump-dom", self.url],
                                      capture_output=True, text=True, timeout=40, check=True)

@@ -1,6 +1,8 @@
 """Offline public listing fixtures and board integration."""
 import json
+import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 
 import httpx
 import pytest
@@ -12,6 +14,7 @@ from scanner.sled.listings import SCRAPERS
 from scanner.sled.runner import sync
 
 NOW = datetime(2026, 10, 1, tzinfo=timezone.utc)
+FIXTURES = Path(__file__).parent / "fixtures" / "sled"
 PAGES = {
     "NC": """<table><tr><th>Solicitation #</th><th>Solicitation Name</th><th>Department</th>
     <th>Bid Opening Date</th></tr><tr><td><a href="/bid/1">NC-100</a></td><td>Dell laptops E-rate</td>
@@ -47,6 +50,8 @@ def offline(monkeypatch):
                               request=httpx.Request("GET", url))
 
     monkeypatch.setattr(httpx, "get", get)
+    # Never start a real browser, even if this machine has one. Tests that render replace this.
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("A test tried to run a browser"))
     return pages
 
 
@@ -104,7 +109,61 @@ def test_nc_rendered_headers_and_no_browser(offline, monkeypatch):
     assert event["posted_at"].date().isoformat() == "2026-12-23"
 
 
-@pytest.mark.parametrize("block", ["<div>Access denied</div>", '<input name="captcha">', "Not a robot"])
+def test_nc_recorded_page_uses_headless_shell(offline, monkeypatch):
+    from types import SimpleNamespace
+    from scanner.sled import listings
+
+    offline["NC"] = (FIXTURES / "nc_evp_shell.html").read_text(encoding="utf-8")
+    rendered = (FIXTURES / "nc_evp_rendered.html").read_text(encoding="utf-8")
+    commands = []
+
+    def render(command, **kwargs):
+        commands.append(command)
+        assert kwargs["timeout"] and kwargs["check"]
+        return SimpleNamespace(stdout=rendered)
+
+    monkeypatch.setattr(listings.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(listings.subprocess, "run", render)
+    events = SCRAPERS["NC"].fetch_listings()
+    command, = commands
+    assert command[0] == "/usr/bin/chromium-headless-shell"
+    assert command[-2:] == ["--dump-dom", SCRAPERS["NC"].url]
+    assert any(arg.startswith("--user-data-dir=") for arg in command)
+    assert not [arg for arg in command if "sandbox" in arg]
+    assert [(e["solicitation_number"], e["title"]) for e in events] == [
+        ("Doc2510945454", "12-001303 Aircraft and Firefighting Rescue Preventative Maintenance"),
+        ("602BC-2026-2", "INVITATION TO REBID Bertie County 911 Communications New Facility"),
+        ("299-297-49", "RFQ: Highway 87 Water Transmission Main U.S. Army Corps of Engineers "
+                       "Grant Project ID No. 502650"),
+        ("SCO-SCO-26-31363-01A", "North Carolina Department of Transportation"),
+        ("68-26808-PQB", "UNC Charlotte"),
+        ("68-26453-CB", "UNC Pembroke"),
+        ("487-VCW DER Phase II Rebid", "Valerie C. Woodard Center Deep Energy Retrofit Phase II"),
+        ("Doc2514813718", "12-001305 Firefighter Turnout Gear"),
+        ("1010001", "PTRWA Regional Wastewater and Biosolids Evaluation"),
+        ("274-ES-FO-FY27-BuffaloeRoadAquaticCenterHVAC", "Buffaloe Road Aquatic Center HVAC Renovation"),
+    ]
+    assert all(e["response_deadline"] and e["department"] for e in events)
+
+
+@pytest.mark.parametrize("source,installed,expected", [
+    ("nc_evp", {"chromium-headless-shell", "chromium", "google-chrome"}, "chromium-headless-shell"),
+    ("nc_evp", {"chromium", "google-chrome"}, "chromium"),
+    ("nc_evp", {"google-chrome"}, "google-chrome"),
+    ("nc_evp", set(), None),
+    # The worker image's browser is for NC; other states keep their old lookup.
+    ("fl_vip", {"chromium-headless-shell"}, None),
+    ("va_eva", {"chromium-headless-shell"}, None),
+    ("va_eva", {"chromium-headless-shell", "chromium", "google-chrome"}, "chromium"),
+])
+def test_browser_preference(monkeypatch, source, installed, expected):
+    from scanner.sled import listings
+
+    monkeypatch.setattr(listings.shutil, "which", lambda name: name if name in installed else None)
+    assert listings._browser(source) == expected
+
+
+@pytest.mark.parametrize("block", ["<div>Access denied</div>",'<input name="captcha">', "Not a robot"])
 def test_nc_library_does_not_hide_challenge(offline, monkeypatch, block):
     from scanner.sled import listings
 
