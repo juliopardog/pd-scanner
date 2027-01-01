@@ -33,7 +33,8 @@ GA), find and win federal contracts. He has two business lines: Cloud & IT
   `state=GA`, `set_aside=SDVOSBC`, `due_within_days=14`,
   `labels=bid`, `sort=score|deadline|posted|updated`, `updated_since=<ISO>`,
   `include_description=true`, `backfill=only` (older E-Rate forms held off the normal lists;
-  `include_backfill=1` adds them), `limit` (max 500), `offset`. Each item includes `score`,
+  `include_backfill=1` adds them; labeling one `bid`, `research` or `interested` puts it on
+  the normal lists, with no `opportunity.match`), `limit` (max 500), `offset`. Each item includes `score`,
   `bucket`, `lane`, `pursuit`, `flags` (review flags such as `NO_SET_ASIDE`: competing
   with large businesses, `CERTIFICATION`: set-aside Julio is not certified for, capture
   only, and the discovery flags `VA_NCO7`, `HUBZONE_WATCH` (HUBZone watch: certification

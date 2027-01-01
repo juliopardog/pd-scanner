@@ -18,7 +18,9 @@ from sqlalchemy.exc import IntegrityError
 from . import effective_deadline
 from .config import settings
 from .db import engine, notification_failures, notifications, opportunities, scores, utcnow
-from .erate.backfill import visible_clause
+from .erate.backfill import (
+    QUIET, claim_wave_email, release_wave_email, visible_clause, wave_email_claimed,
+)
 
 
 def _alert_version(row: dict) -> int:
@@ -328,6 +330,41 @@ def _health_line() -> str:
         return f"System status unavailable ({type(e).__name__})."
 
 
+def _first_wave_email(conn, pid: str, to: list[str], rows: list[dict], smtp_ready: bool, dry_run: bool):
+    """The quiet E-Rate first wave (erate/backfill.py) gets one instant email in total. The
+    first batch to reach here is sent; later ones are only recorded, and the daily digest
+    still lists them. The claim is committed before the send, so a restart can't send twice."""
+    out = {"matches": len(rows)}
+    if wave_email_claimed(conn, pid):
+        if not dry_run:
+            for row in rows:
+                _record(conn, row, pid, "email", "skipped", "E-Rate first wave: the one summary email already went out")
+        return {**out, "skipped": "already sent"}
+    if dry_run:
+        return {**out, "ok": True, "detail": "dry run"}
+    if not smtp_ready:
+        return f"{len(rows)} pending; SMTP or notify.email.to not configured"
+    if not claim_wave_email(conn, pid):       # another run is sending it right now
+        return {**out, "skipped": "being sent by another run"}
+    conn.commit()
+    ok, detail = False, "send failed"
+    try:
+        ok, detail = send_email(
+            to, f"[{pid}] E-Rate catch-up: {len(rows)} older form{'s' if len(rows) > 1 else ''} added to New", rows,
+            intro="Older E-Rate forms from the one-time catch-up. This is the only instant email about the "
+                  "first batch; any others added in this first wave are in New and the daily digest.")
+    finally:
+        if not ok:
+            release_wave_email(conn, pid)
+        for row in rows:
+            if ok:
+                _record(conn, row, pid, "email", "sent", detail)
+            else:
+                _record_failure(conn, row, pid, "email", detail)
+        conn.commit()
+    return {**out, "ok": ok, "detail": detail}
+
+
 def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, now=None) -> dict:
     """Match webhooks, instant match emails and (digest=True) the daily digest.
     `now` (tests) is the clock for the held-alert sections of the digest."""
@@ -402,6 +439,12 @@ def run(profiles: dict[str, dict], digest: bool = False, dry_run: bool = False, 
             rows = _pending(conn, pid, "email", ("interested",), th.get("instant_alert", 70))
             rows, gave_up = _without_given_up(conn, pid, "email", rows)
             mode = alerting.email_mode(cfg, "match")
+            if mode == "instant":
+                wave = [r for r in rows if r.get("backfill_promoted_reason") == QUIET and not alert_label(r)]
+                if wave:
+                    in_wave = {r["notice_id"] for r in wave}
+                    rows = [r for r in rows if r["notice_id"] not in in_wave]
+                    s["email_first_wave"] = _first_wave_email(conn, pid, to, wave, smtp_ready, dry_run)
             if rows and mode != "instant":
                 if not dry_run:
                     for row in rows:

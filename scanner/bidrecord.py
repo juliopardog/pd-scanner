@@ -239,6 +239,8 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
                                                 notice_version=notice_version if notice_version is not None
                                                 else current_version(c, notice_id, lock=True))
                         ).inserted_primary_key[0]
+        from .erate import backfill
+        backfill.unhide_on_label(c, notice_id, label, author)     # a hidden E-Rate catch-up lead shows from now on
         if label in REJECTION_LABELS:
             from .scoring import profile_hash
             opp = c.execute(select(opportunities.c.type).where(opportunities.c.notice_id == notice_id)).first()

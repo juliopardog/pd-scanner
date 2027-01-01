@@ -109,6 +109,7 @@ opportunities = Table(
     Column("backfill", Boolean, nullable=True),
     Column("backfill_reason", Text, nullable=True),
     Column("backfill_promoted_at", DateTime(timezone=True), nullable=True),
+    Column("backfill_promoted_reason", Text, nullable=True),   # score | first_wave_quiet | labeled <label> by <who>
 )
 
 # One-time facts the scanner records about itself (e.g. erate_backfill_cutover). Never secrets.
@@ -1836,6 +1837,7 @@ def ensure_schema() -> None:
             ("backfill", "BOOLEAN"),              # E-Rate catch-up leads (scanner/erate/backfill.py)
             ("backfill_reason", "TEXT"),
             ("backfill_promoted_at", ts),
+            ("backfill_promoted_reason", "TEXT"),
         ):
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE opportunities ADD COLUMN {name} {ddl}"))

@@ -74,15 +74,52 @@ the digest.
   number are never tagged.
 - **Never added:** a catch-up form whose contract date or due date is before today (Eastern).
   It counts as skipped.
-- **Hidden:** while `backfill` is true and `backfill_promoted_at` is empty. A label does not
-  unhide a lead. Code that lists, counts or alerts on leads uses `backfill.visible_clause()`,
-  `hidden_select()` or `hidden_ids()`; a new surface must too.
-- **Shown:** each sync and each scan sets `backfill_promoted_at` on hidden leads that score 55
-  or more and are due 7 or more days out (Eastern). Such a lead is then an ordinary new match:
-  one webhook each, and one email for all of them at the next scan. The rest stay hidden.
+- **Hidden:** while `backfill` is true and `backfill_promoted_at` is empty. Code that
+  lists, counts or alerts on leads uses `backfill.visible_clause()`, `hidden_select()` or
+  `hidden_ids()`; a new surface must too.
+- **Shown by score:** each sync and each scan sets `backfill_promoted_at` on hidden leads that
+  score 55 or more and are due 7 or more days out (Eastern). Such a lead is then an ordinary new
+  match: one webhook each, and one email for all of them at the next scan. The rest stay hidden.
+  The first wave is quieter, see below.
+- **Shown by a label:** when Julio or a bot marks a hidden lead `bid`, `research` or
+  `interested`, it shows from then on like any other lead (Pursuing, counts, digest, deadline
+  alerts), whatever its score or due date. No `opportunity.match` webhook or instant email is
+  sent for it. Any other label, or a proposal nobody accepted yet, leaves it hidden. Every label
+  goes through `bidrecord.set_status()`, which calls `backfill.unhide_on_label()` in the same
+  transaction. A label set before this existed does not count; set it again. Undoing the label
+  does not hide the lead again.
+- **Why it was shown:** `backfill_promoted_reason` is `score`, `first_wave_quiet` or
+  `labeled <label> by <who>`. It is empty on leads promoted before the column existed.
 - **To see them:** Opportunities, E-Rate Backfill tab, or `GET /opportunities?backfill=only`.
   `?include_backfill=1` adds them to a normal list. `GET /system` has the counts
   (`erate_backfill`).
+
+### The first wave
+
+The first wave is every promotion by score within a set time of the cutover. Settings (`.env`,
+read when the api and worker start):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `SCANNER_ERATE_BACKFILL_QUIET_PROMOTE` | `1` (on) | Keeps the first wave quiet. `0`, `false`, `no` or `off` turns that off. |
+| `SCANNER_ERATE_BACKFILL_FIRST_WAVE_HOURS` | `24` | How long after the cutover the first wave lasts. `0` means no first wave. |
+| `SCANNER_ERATE_BACKFILL_FIRST_WAVE_MIN_SCORE` | `55` | The lowest score shown during the first wave. The 7-day rule still applies. |
+
+With quiet on, first-wave leads go into New, the counts and the daily digest as usual, but:
+
+- **No webhook.** `promote()` records the webhook as handled (`notifications`, status `skipped`)
+  in the same transaction. The leads are also left out of `newtab.backlog`, which would start
+  the same bot run, until someone labels them.
+- **One instant email in total.** The first batch that reaches `notify.run()` is sent as one
+  summary. Later batches are only recorded, and appear in New and the digest. The email is
+  claimed in `app_settings` (`erate_first_wave_email:<profile>`) and committed before it is
+  sent, so a second run or a restart can't send another. A failed send gives the claim back and
+  is retried. If the worker dies mid-send, that email may be lost, but never doubled.
+
+With quiet off, first-wave leads alert like any other promotion, still using the minimum score
+above. After the window the score is 55 again and promotions alert normally. So with a higher
+first-wave score, the leads between 55 and that score are shown, with a webhook each, at the
+first run after the window. New forms always alert normally.
 
 ## Other notes
 

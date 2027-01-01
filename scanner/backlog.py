@@ -17,7 +17,7 @@ from .db import (
     annotations, as_utc, engine, feedback, opportunities, scores, webhook_cursors,
 )
 from .effective_deadline import DUE
-from .erate.backfill import visible_clause
+from .erate.backfill import QUIET, visible_clause
 from .notify import send_webhook, webhook_wants
 
 EVENT = "newtab.backlog"
@@ -47,7 +47,8 @@ def unscoped(profile_id: str, now: Optional[datetime] = None, profile: Optional[
 
     Included: interested/maybe with no label, and anything labeled interested,
     research or bid, at any score (SAM, GPR, and manual). Excluded: Julio's rejections, wins, inactive
-    notices, and deadlines that have already passed.
+    notices, deadlines that have already passed, and quiet first-wave E-Rate leads
+    (erate/backfill.py) until someone labels them: they must not start a bot run.
     """
     now = now or datetime.now(timezone.utc)
     from .botmoves import counts
@@ -59,7 +60,8 @@ def unscoped(profile_id: str, now: Optional[datetime] = None, profile: Optional[
     with engine.connect() as conn:
         rows = conn.execute(
             select(opportunities.c.notice_id, DUE,
-                   opportunities.c.active, scores.c.bucket, fb.c.label)
+                   opportunities.c.active, opportunities.c.backfill_promoted_reason,
+                   scores.c.bucket, fb.c.label)
             .join(scores, and_(scores.c.notice_id == opportunities.c.notice_id,
                                scores.c.profile_id == profile_id))
             .outerjoin(latest, latest.c.notice_id == opportunities.c.notice_id)
@@ -90,6 +92,8 @@ def unscoped(profile_id: str, now: Optional[datetime] = None, profile: Optional[
         if label in CLOSED_LABELS:
             continue
         if label not in OPEN_LABELS and not (label is None and r.bucket in OPEN_BUCKETS):
+            continue
+        if label is None and r.backfill_promoted_reason == QUIET:
             continue
         out.append({"notice_id": r.notice_id, "deadline": deadline})
     out.sort(key=lambda r: (r["deadline"] is None, r["deadline"] or now, r["notice_id"]))
