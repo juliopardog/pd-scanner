@@ -14,6 +14,17 @@ export function sideBadge(o) {
     : html`<span class="badge side revenue" title="A real solicitation: it can be awarded and paid.">$ Revenue</span>`;
 }
 
+/** Portal login guard: this bid is uploaded to a portal; does the saved login work? */
+export function portalLoginBadge(g, hoursLeft = null) {
+  if (!g || !g.needs_portal_upload) return "";
+  if (g.status === "ok") {
+    return html`<span class="badge okb" title="Counts until ${g.expires_at_et_display}">${g.portal_name} login confirmed by ${g.confirmed_by} at ${g.confirmed_at_et_display}</span>`;
+  }
+  const why = g.status === "expired" ? `The last confirmation expired at ${g.expires_at_et_display}.` : "Nobody has confirmed it yet.";
+  const close = hoursLeft != null && hoursLeft <= 24;
+  return html`<span class="badge ${close ? "fail" : "warnb"}" title="${g.portal_name}: ${why} Partner Finder checks the login and confirms it.">Portal login not confirmed</span>`;
+}
+
 /** Staged work on this lead waiting for Julio's OK (Approvals tab). */
 export function waitingBadge(o) {
   const n = o.pending_actions_count || 0;
@@ -109,6 +120,7 @@ export function pickCard(o, { actions = true, pursuing = false, status = pursuin
         ${due(o.response_deadline, { long: true, of: o })}
         <span data-label-slot>${labelBadge(o.label)}</span>
         ${waitingBadge(o)}
+        ${o.portal_guard ? portalLoginBadge(o.portal_guard, o.portal_guard.hours_left) : ""}
         ${samCancelledBadge(o)}
       </div>
       ${compsLine(o.comps)}

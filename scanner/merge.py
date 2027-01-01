@@ -175,12 +175,13 @@ def _move_rest(conn, dup_id: str, canonical_id: str) -> None:
     the duplicate's only when the canonical lead has none."""
     from .db import (
         action_items, bid_briefs, bot_events, document_gates, lead_attachments, notice_linecard_tags,
-        notice_summaries, notice_watch, opportunity_hygiene_audit, opportunity_readiness, prescreen_results,
-        value_estimates, watch_events,
+        notice_summaries, notice_watch, opportunity_hygiene_audit, opportunity_readiness, portal_login_alerts,
+        prescreen_results, value_estimates, watch_events,
     )
     for table in (action_items, watch_events, bot_events, prescreen_results, opportunity_hygiene_audit):
         conn.execute(update(table).where(table.c.notice_id == dup_id).values(notice_id=canonical_id))
     _move_unique(conn, lead_attachments, dup_id, canonical_id, (lead_attachments.c.source_url,))
+    _move_unique(conn, portal_login_alerts, dup_id, canonical_id, (portal_login_alerts.c.threshold,))
     for table in (opportunity_readiness, notice_watch, notice_summaries, value_estimates, notice_linecard_tags,
                   document_gates, bid_briefs):
         _move_pk(conn, table, dup_id, canonical_id)

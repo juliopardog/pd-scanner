@@ -294,6 +294,12 @@ change a status back.
   or the kill gate is within two days. Subscribe to `outreach.updated` instead of polling.
 
 ### partner-finder (`SCANNER_API_TOKEN_TEAM`)
+- **Confirm portal logins before every upload deadline.** Read `GET /api/portal-guard` at least
+  once a day. For each bid whose `status` isn't `ok`, sign in with the saved login, and once you
+  have seen it work send `PATCH /opportunities/{id}/work-record {"portal_login_confirmed": true}`.
+  The server records the time and your name. It counts for 48 hours, so confirm again within 24
+  hours of the due time. If the login doesn't work, tell Geoffrey at once. Full rule:
+  `docs/bots.md`, "Portal logins".
 - Before looking up awards or partners, read `GET /research` with the company, office or
   NAICS as `subject`. Post your facts with that `subject` so other notices reuse them for
   30 days.

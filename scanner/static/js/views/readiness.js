@@ -4,6 +4,7 @@
 // exactly as they are, and Restore brings it back.
 import { get, patch, post } from "../api.js";
 import { empty, errorBox, html, labelBadge, mount, plural, skeleton, toast, yearNote } from "../ui.js";
+import { portalLoginBadge } from "./common.js";
 
 const FILTERS = [
   ["active", "All active"],
@@ -79,7 +80,7 @@ function head(i) {
     </div>
     <div class="rd-when">${countdown(i)}${i.deadline_et ? html`<div class="small muted">${i.deadline_et}${yearNote(i)}</div>` : ""}</div>
   </div>
-  <div class="rd-badges">${statusPill(i)} ${i.submitted ? html`<span class="badge okb">Marked submitted</span> ` : ""}${badges(i)}</div>`;
+  <div class="rd-badges">${statusPill(i)} ${i.submitted ? html`<span class="badge okb">Marked submitted</span> ` : ""}${badges(i)}${i.is_expired ? "" : portalLoginBadge(i.portal_guard, i.hours_to_deadline)}</div>`;
 }
 
 const SOURCING_CLASS = { all_sourceable: "okb", needs_second_distributor: "warnb", locked_channel: "fail", unknown: "muted" };

@@ -319,7 +319,7 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
   async function load(full) {
     const keys = Object.keys(LISTS);
     const fullSet = new Set(full);
-    const [sys, act, moves, submitted, ruleRejects, needs, small, lists, cancelled] = await Promise.all([
+    const [sys, act, moves, submitted, ruleRejects, needs, small, guard, lists, cancelled] = await Promise.all([
       ctx.refreshSystem(),
       get("/activity"),
       // Bot recap and the "Bot decided" hold list (owner only; an older server just shows none).
@@ -332,12 +332,17 @@ export async function render(el, { params = {}, ctx, isCurrent }) {
       get("/needs-julio").catch(() => null),
       // Emails bots sent without his approval (an older server just shows none).
       get("/send/small-replies", { days: 2 }).catch(() => null),
+      // Bids that need a portal upload, and whether the saved login is confirmed (an older server shows none).
+      get("/api/portal-guard").catch(() => ({ items: [] })),
       Promise.all(keys.map((k) => getList(k, fullSet.has(k)))),
       // SAM.gov-cancelled counts for lists that are not loaded in full.
       Promise.all(CANCEL_LISTS.map((k) => fullSet.has(k) ? null
         : get("/opportunities", { ...LISTS[k], sam_cancelled: true, limit: 0 }).then((r) => r.total).catch(() => 0))),
     ]);
     keys.forEach((k) => { if (fullSet.has(k)) loaded.add(k); else loaded.delete(k); });
+    const portal = new Map(guard.items.map((g) => [g.notice_id, g]));
+    const at = keys.indexOf("pursuing");       // always loaded in full
+    lists[at] = { ...lists[at], items: lists[at].items.map((o) => ({ ...o, portal_guard: portal.get(o.notice_id) })) };
     return { sys, act, moves, submitted, ruleRejects, needs, small,
              lists: Object.fromEntries(keys.map((k, i) => [k, lists[i]])),
              cancelled: Object.fromEntries(CANCEL_LISTS.map((k, i) => [k, cancelled[i]])) };

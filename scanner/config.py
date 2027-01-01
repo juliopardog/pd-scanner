@@ -199,7 +199,16 @@ class Settings:
     bot_cross_reads: str = (os.getenv("SCANNER_BOT_CROSS_READS", "log").strip().lower() or "log")
     bot_cross_read_paths: tuple = tuple(p.strip() for p in (os.getenv("SCANNER_BOT_CROSS_READ_PATHS") or
         "/command-center,/needs-julio,/actions,/work-records,/drafts/ready,/proposals,/submitted-bids,"
-        "/api/distributor-quotes,/api/distributors,/whoami,/system,/drafts/send-queue,/drafts/sends,/send/small-replies").split(",") if p.strip())
+        "/api/distributor-quotes,/api/distributors,/whoami,/system,/drafts/send-queue,/drafts/sends,/send/small-replies,"
+        "/api/portal-guard").split(",") if p.strip())
+    # Portal login guard (scanner/portal_guard.py): a pursued bid that needs a portal upload must
+    # have its saved login confirmed. Alerts at EARLY_HOURS and again at HOURS before it's due; a
+    # confirmation counts for VALID_HOURS. ENABLED=0 turns the alerts off.
+    portal_guard_enabled: bool = (os.getenv("SCANNER_PORTAL_GUARD_ENABLED", "1").strip().lower()
+                                  not in ("0", "false", "no", "off"))
+    portal_guard_hours: float = float(os.getenv("SCANNER_PORTAL_GUARD_HOURS", "24") or 24)
+    portal_guard_early_hours: float = float(os.getenv("SCANNER_PORTAL_GUARD_EARLY_HOURS", "72") or 72)
+    portal_login_valid_hours: float = float(os.getenv("SCANNER_PORTAL_LOGIN_VALID_HOURS", "48") or 48)
     # Alert emails per kind (scanner/alerting.py): "instant", "digest" (held for
     # the daily digest email) or "off"; deadlines also "split" (their default,
     # see below). Others default to instant. Webhooks are not affected.

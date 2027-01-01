@@ -190,28 +190,34 @@ def list_facts(notice_id: str, include_superseded: bool = False, kind: Optional[
         return annotate(rows, current_versions(conn, [notice_id]), amended=amended_at(conn, [notice_id]))
 
 
-def answer_question(fact_id: int, who: str, answer: str, on_behalf_of: Optional[str] = None) -> dict:
+def answer_question(fact_id: int, who: str, answer: str, on_behalf_of: Optional[str] = None, conn=None) -> dict:
     """Close a question with its answer. `on_behalf_of` is set when a bot logs Julio's
     answer for him (SCANNER_BOT_ANSWERERS); it counts the same as his own."""
     answer = " ".join((answer or "").split())
     if not answer:
         raise RecordError(422, "answer is empty")
-    with engine.begin() as conn:
-        row = conn.execute(select(bid_facts).where(bid_facts.c.id == fact_id)).first()
-        if not row:
-            raise RecordError(404, "fact not found")
-        if row.kind != "question_for_julio":
-            raise RecordError(422, "only a question_for_julio fact can be answered")
-        if row.resolved_at or row.superseded_by_id:
-            raise RecordError(409, "this question is already closed")
-        conn.execute(update(bid_facts).where(bid_facts.c.id == fact_id).values(
-            resolved_at=utcnow(), resolved_by=who, resolved_on_behalf_of=on_behalf_of,
-            resolution=_clip(answer, 4000)))
-        out = fact_row(conn.execute(select(bid_facts).where(bid_facts.c.id == fact_id)).one())
-        from .subscriptions import emit
-        emit(conn, "question.answered", row.notice_id, who, kind="question_for_julio",
-             payload={"fact_id": fact_id, "question": row.summary, "answer": out["resolution"],
-                      "logged_by": who, "on_behalf_of": on_behalf_of})
+    if conn is None:
+        with engine.begin() as c:
+            return _answer(c, fact_id, who, answer, on_behalf_of)
+    return _answer(conn, fact_id, who, answer, on_behalf_of)
+
+
+def _answer(conn, fact_id: int, who: str, answer: str, on_behalf_of: Optional[str]) -> dict:
+    row = conn.execute(select(bid_facts).where(bid_facts.c.id == fact_id)).first()
+    if not row:
+        raise RecordError(404, "fact not found")
+    if row.kind != "question_for_julio":
+        raise RecordError(422, "only a question_for_julio fact can be answered")
+    if row.resolved_at or row.superseded_by_id:
+        raise RecordError(409, "this question is already closed")
+    conn.execute(update(bid_facts).where(bid_facts.c.id == fact_id).values(
+        resolved_at=utcnow(), resolved_by=who, resolved_on_behalf_of=on_behalf_of,
+        resolution=_clip(answer, 4000)))
+    out = fact_row(conn.execute(select(bid_facts).where(bid_facts.c.id == fact_id)).one())
+    from .subscriptions import emit
+    emit(conn, "question.answered", row.notice_id, who, kind="question_for_julio",
+         payload={"fact_id": fact_id, "question": row.summary, "answer": out["resolution"],
+                  "logged_by": who, "on_behalf_of": on_behalf_of})
     return out
 
 
@@ -937,6 +943,7 @@ def needs_julio(limit: int = 200, rundown: bool = False) -> dict:
     bid decision happens here, so proposed no-bids stay on this list for him to clear
     (PR 99 had left them off). With `rundown`, also a grouped summary (needs_rundown)
     and the bids in decision order: questions and bid proposals first, plain no-bids last."""
+    from .portal_guard import ADDRESSED_TO as GUARD_FOR, AUTHOR as GUARD
     with engine.connect() as conn:
         props = [_proposal(r) for r in conn.execute(
             select(status_proposals).where(status_proposals.c.state == "pending").order_by(status_proposals.c.id))]
@@ -961,7 +968,9 @@ def needs_julio(limit: int = 200, rundown: bool = False) -> dict:
                 "proposals": [p for p in props if p["notice_id"] == nid],
                 "questions": [{"id": q["id"], "q": q["summary"], "by": q["author"], "at": q["created_at"],
                                "source_url": q["source_url"],
-                               "partner_finder_tried": q["partner_finder_tried"]} for q in qs if q["notice_id"] == nid],
+                               "partner_finder_tried": q["partner_finder_tried"],
+                               # Who a scanner alert is for; null on everyone else's questions.
+                               "addressed_to": list(GUARD_FOR) if q["author"] == GUARD else None} for q in qs if q["notice_id"] == nid],
             })
     items.sort(key=lambda i: (i["due"] is None, i["due"] or ""))
     out = {"counts": {"proposals": len(props), "questions": len(qs), "bids": len(items)}}

@@ -15,7 +15,7 @@ per bid that the bots and the dashboard read and write.
 - **Code:** Python 3.12, FastAPI (`scanner/api.py`, `scanner/record_api.py`), SQLAlchemy Core
   (`scanner/db.py`). Postgres 16 in production, SQLite for local dev and tests.
 - **Worker:** `scanner/scheduler.py` (a scan cycle every 3 h, the 7 AM Eastern digest,
-  deadline alerts every 15 min, GPR on weekday mornings, the public NC / FL / PA / VA
+  deadline alerts and the portal login guard every 15 min, GPR on weekday mornings, the public NC / FL / PA / VA
   listings at `SCANNER_SLED_HOUR` (default 8 AM Eastern) on weekdays,
   `SCANNER_SLED_ENABLED=0` turns that off). IT hardware, AV, and
   flooring GPR bids are also placed on the main board.
@@ -106,6 +106,7 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Mark submitted, bid or market research response (`classify`), stale flag | `scanner/submitted.py` (`python -m scanner.submitted backfill`), `GET /submitted-bids` |
 | Bot holds, recap, undo | `scanner/botmoves.py` |
 | Wrong-year SAM deadlines: the effective deadline (use `DUE` / `effective()`, never the raw column, to filter, sort or show a due date) | `scanner/effective_deadline.py` |
+| Portal login guard: portal detection, login confirmation, 72 h / 24 h alerts on Needs the team, `GET /api/portal-guard` | `scanner/portal_guard.py`, `portal_login_alerts` in `scanner/db.py`, `portalLoginBadge` in `static/js/views/common.js`, `docs/bots.md` section 2a |
 | Deadlines and alerts | `scanner/deadlines.py`, `scanner/alerting.py`, `scanner/notify.py` |
 | Attachments and the document gate | `scanner/documents.py`, `scanner/gate.py` |
 | Bot webhooks and subscriptions (status.decided batching) | `scanner/subscriptions.py` |
