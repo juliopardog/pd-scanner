@@ -234,12 +234,77 @@ def test_one_bad_form_does_not_stop_the_rest(usac, monkeypatch):
     assert rows(db.runs)[0].status == "partial"
 
 
-def test_daily_sync_still_skips_never_amended_forms(usac):
-    """The sync's own fix waits for Julio's go (scanner/erate/README.md, Known gap)."""
+# ---- daily sync on the same recorded rows ------------------------------------
+
+def sync(feed, **kw):
+    """The daily sync, reading the recorded rows the way USAC answers it: Category 2 rows only."""
     client = intake.UsacClient()
-    client.services = lambda year: copy.deepcopy(usac["services"])
-    runner.sync(now=NOW, client=client)
-    assert NID not in {r.notice_id for r in rows(db.opportunities)}
+    client.services = lambda year: [copy.deepcopy(r) for r in feed["services"]
+                                    if r["funding_year"] == year and r["service_category"] == "Category 2"]
+    return runner.sync(**{"now": NOW, "funding_year": "2027", "client": client, **kw})
+
+
+def test_daily_sync_adds_never_amended_forms(usac):
+    result = sync(usac)
+    assert (result["status"], result["inserted"], result["errors"]) == ("ok", 2, 0)
+    board = {r.notice_id: r for r in rows(db.opportunities)}
+    assert set(board) == {NID, f"erate-470-{AMENDED}"}                    # one lead per form
+    raw = json.loads(board[NID].raw_json)
+    assert raw["basic"]["form_version"] == "Original"
+    assert raw["services"] and {r["form_version"] for r in raw["services"]} == {"Original"}
+    again = sync(usac)
+    assert (again["inserted"], again["updated"], again["unchanged"]) == (0, 0, 2)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+def test_daily_sync_uses_current_rows_in_any_order(usac, flip):
+    versions = [r["form_version"] for r in usac["basic"] if r["application_number"] == AMENDED]
+    assert versions == ["Original", "Current"]                            # as recorded
+    if flip:
+        usac["basic"].reverse()
+    sync(usac)
+    lead, = [r for r in rows(db.opportunities) if r.notice_id == f"erate-470-{AMENDED}"]
+    raw = json.loads(lead.raw_json)
+    assert raw["basic"]["form_version"] == "Current" and "23106643" in lead.link
+    expected = [r for r in usac["services"]
+                if r["application_number"] == AMENDED and r["form_version"] == "Current"]
+    assert raw["services"] == expected and expected
+
+
+def test_daily_sync_ignores_superseded_service_rows(usac):
+    """The amendment dropped Category 2: only the old Original rows still list it."""
+    for row in usac["services"]:
+        if row["application_number"] == AMENDED and row["form_version"] == "Current":
+            row.update(service_category="Category 1", function="Internet Access")
+    sync(usac)
+    assert {r.notice_id for r in rows(db.opportunities)} == {NID}
+
+
+def test_daily_sync_leaves_intake_leads_alone(usac):
+    intake.intake([ORIGINAL, AMENDED], "bidsculper", now=NOW)
+    with db.engine.begin() as conn:
+        conn.execute(db.opportunities.update().where(db.opportunities.c.notice_id == NID)
+                     .values(title="Julio's own title"))
+    tables = (db.opportunities, db.scores, db.score_history, db.notice_linecard_tags)
+    before = [rows(t) for t in tables]
+    edit(usac, ORIGINAL, billed_entity_name="New Name From USAC", contact_email="changed@district.test")
+    result = sync(usac, now=NOW + timedelta(hours=1))
+    assert (result["inserted"], result["updated"], result["unchanged"]) == (0, 0, 2)
+    assert [rows(t) for t in tables] == before
+
+
+def test_daily_sync_still_filters_never_amended_forms(usac):
+    assert sync(usac, state="NC")["inserted"] == 0
+    assert sync(usac, funding_year="2026")["inserted"] == 0
+    assert sync(usac, cutoff=datetime(2027, 1, 19).date())["inserted"] == 0
+    edit(usac, ORIGINAL, f470_status="Canceled")
+    edit(usac, AMENDED, allowable_contract_date="2026-12-30T00:00:00.000")
+    assert sync(usac)["inserted"] == 0
+    edit(usac, ORIGINAL, f470_status="Certified")
+    for row in usac["services"]:
+        row["function"] = "Miscellaneous"
+    assert sync(usac)["inserted"] == 0
+    assert not rows(db.opportunities)
 
 
 # ---- API --------------------------------------------------------------------

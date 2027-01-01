@@ -3,7 +3,7 @@
 Two datasets, both refreshed daily by USAC:
 
 - Services Requested (39tn-hjzv): one row per Form 470 line item.
-- Basic Information (jp7a-89nd): one row per Form 470.
+- Basic Information (jp7a-89nd): one row per Form 470 version (an amended form has two).
 
 We ask for the Category 2 line items of one funding year first, then read the
 Basic Information rows for just those application numbers. Intake (intake.py) asks
