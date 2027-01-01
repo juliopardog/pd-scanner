@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, func, insert, or_, select, update
 
 from . import auth as authlib
-from . import audit, buildinfo, effective_deadline, timing
+from . import audit, buildinfo, effective_deadline, lead_link, timing
 from .bidcall import apply_annotation, apply_opportunity
 from . import samcalls
 from .config import load_profiles, settings
@@ -821,6 +821,7 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
             item = {k: (_iso(v) if isinstance(v, datetime) else v) for k, v in d.items()}
             item["change_summary"] = summary
             amended.append(item)
+        lead_link.attach(amended, conn)
         dropped_rows = conn.execute(
             select(score_history, opportunities.c.title, *effective_deadline.API_COLUMNS,
                    scores.c.pursuit)
@@ -882,7 +883,7 @@ def activity(since: Optional[datetime] = None, profile: Optional[str] = None,
                 effective_deadline.DUE <= now + timedelta(days=7))).scalar() or 0
 
     cycles = [_row(r) for r in cyc]
-    new_items = [_row(r) for r in new]
+    new_items = lead_link.attach([_row(r) for r in new])
 
     def _bid(row: dict) -> bool:
         return row.get("pursuit") != "capture"
@@ -1214,7 +1215,7 @@ def list_opportunities(
         total = conn.execute(select(func.count()).select_from(joined).where(and_(*conds))).scalar()
         rows = conn.execute(select(*cols).select_from(joined).where(and_(*conds))
                             .order_by(*order).limit(limit).offset(offset)).all()
-    items = [_board_item(r) for r in rows]
+    items = lead_link.attach([_board_item(r) for r in rows])
     # Pricing comps (USAspending, stored): batched for the whole page, read-only.
     from . import awards
     def _comps_page():
@@ -1247,7 +1248,8 @@ def list_opportunities(
                   "items": _fit_stale(items)},
                  ("items[].erate_bom", "items[].title", "items[].description", "items[].solicitation_number", "items[].department",
                   "items[].subtier", "items[].office", "items[].fit_body", "items[].rejection_note",
-                  "items[].jev_line", "items[].comps", "items[].traps[].evidence", "items[].status_box"))
+                  "items[].jev_line", "items[].comps", "items[].traps[].evidence", "items[].status_box",
+                  "items[].link_override_note"))
 
 
 def _safe_comps(build):
@@ -1296,7 +1298,8 @@ def command_center(profile: Optional[str] = None,
         "generated_at": utcnow().isoformat(),
         "needs_julio": bidrecord.needs_julio(limit=needs_limit),
         "active_bids": {"total": bids["total"], "limit": bids_limit,
-                        "items": [{k: i.get(k) for k in BID_FIELDS} for i in bids["items"]]},
+                        "items": [{**{k: i.get(k) for k in BID_FIELDS},
+                                   **{k: i[k] for k in lead_link.EXTRA_FIELDS if k in i}} for i in bids["items"]]},
         "research": {"limit": research_limit, **bidrecord.recent_research(research_limit)},
     }
 
@@ -1347,7 +1350,8 @@ def get_opportunity(notice_id: str, profile: Optional[str] = None, who: str = De
     notes = _notes_stale([apply_annotation(_row(r)) for r in an])
     fit = next((n for n in reversed(notes) if n.get("kind") == "fit_assessment"), None)
     from .fast_win import enrich
-    return label({"opportunity": enrich(_opp_row(opp), sc.flags if sc else None), "score": _row(sc) if sc else None,
+    lead = lead_link.attach([_opp_row(opp)])[0]        # the corrected link, when someone set one
+    return label({"opportunity": enrich(lead, sc.flags if sc else None), "score": _row(sc) if sc else None,
             "feedback": [{**_row(r), "held": is_held(r)} for r in fb],
             # What counts now: undone rows and a bot's rejection on hold are left out.
             "status_now": status_now,
@@ -1390,7 +1394,8 @@ OPPORTUNITY_UNTRUSTED_FIELDS = (
     "opportunity.subtier", "opportunity.office", "opportunity.contact_name", "opportunity.contact_email",
     "opportunity.contact_phone", "opportunity.award_amount", "annotations", "versions", "documents",
     "document_check", "jev", "summary", "awards", "award_intel", "comps", "watch", "gate", "value", "deadlines", "outreach",
-    "outreach_summary", "opportunity.pdf_traps_json", "opportunity.pdf_brands_json", "traps[].evidence")
+    "outreach_summary", "opportunity.pdf_traps_json", "opportunity.pdf_brands_json", "traps[].evidence",
+    "opportunity.link_override_note")
 
 
 def _outreach_items(notice_id: str) -> dict:

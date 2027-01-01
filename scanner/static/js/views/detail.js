@@ -738,6 +738,9 @@ export async function render(el, { arg, ctx, isCurrent }) {
     : o.source === "pardo" ? "Imported lead"
     : "SAM.gov daily file";
   const openTxt = o.source === "gpr" ? "Open on Georgia GPR" : "Open on SAM.gov";
+  // Someone corrected the link, so it may not go to the source's own page any more.
+  const linkEdit = o.link_source === "manual" ? { by: o.link_manual_by, note: o.link_manual_note }
+    : o.link_source === "override" ? { by: o.link_override_by, note: o.link_override_note } : null;
 
   mount(el, html`
     <a href="#/opportunities" class="small" data-back>${icon("back")} Back</a>
@@ -761,7 +764,8 @@ export async function render(el, { arg, ctx, isCurrent }) {
       </div>
       <div class="stack" style="align-items:flex-end">
 
-        <a class="btn primary" href="${o.link}" target="_blank" rel="noopener noreferrer">${openTxt} ${icon("ext")}</a>
+        <a class="btn primary" href="${o.link}" target="_blank" rel="noopener noreferrer">${linkEdit ? "Open the bid page" : openTxt} ${icon("ext")}</a>
+        ${linkEdit ? html`<div class="small muted">Link set by ${linkEdit.by}${linkEdit.note ? `: ${linkEdit.note}` : ""}</div>` : ""}
       </div>
     </div>
 

@@ -18,6 +18,7 @@ from typing import Any, Optional
 
 from sqlalchemy import func, insert, select, update
 
+from . import lead_link
 from .config import load_profiles, settings
 from .db import (
     annotations, award_lookups, document_checks, notice_linecard_tags, notice_summaries, bid_briefs, bid_facts, engine,
@@ -620,6 +621,9 @@ def _fingerprint(conn, notice_id: str, outreach_block: Optional[dict] = None) ->
     parts.append(lc_hash)
     if outreach_block is not None:      # leads with no outreach keep their old fingerprint
         parts.append(["outreach", outreach_block])
+    edited = lead_link.edits(conn, [notice_id]).get(notice_id)
+    if edited:                          # the same for leads whose link nobody corrected
+        parts.append(["link", [edited[c] for c in lead_link.COLUMNS]])
     raw = json.dumps([list(p) if isinstance(p, tuple) or hasattr(p, "_mapping") else p for p in parts],
                      default=str)
     return hashlib.sha256(raw.encode()).hexdigest()[:20]
@@ -697,7 +701,7 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
                 if isinstance(body, dict) and body.get("notice_id") == notice_id:
                     return body
         o = conn.execute(select(opportunities).where(opportunities.c.notice_id == notice_id)).one()._mapping
-        o = apply(dict(o))
+        o = lead_link.attach([apply(dict(o))], conn)[0]      # the corrected link, when someone set one
         pid = _profile_id()
         sc = conn.execute(select(scores).where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
         facts = [fact_row(r) for r in conn.execute(
@@ -751,7 +755,8 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
                 # SAM.gov cancelled the solicitation (watcher.py). The lead stays; set or propose "cancelled".
                 "sam_cancelled_at": _iso(o.get("sam_cancelled_at")),
                 "sam_cancel_reason": o.get("sam_cancel_reason"),
-            }.items() if v} | api_fields(o["raw_response_deadline"], o["deadline_year_corrected"]),
+            }.items() if v} | api_fields(o["raw_response_deadline"], o["deadline_year_corrected"])
+              | {k: o[k] for k in lead_link.EXTRA_FIELDS if k in o},
             "sam_cancelled": o.get("sam_cancelled_at") is not None,
             "fit": ({"score": round(sc.score) if sc.score is not None else None, "bucket": sc.bucket,
                      "track": sc.track, "lane": sc.lane, "pursuit": sc.pursuit,
@@ -801,7 +806,7 @@ def build_brief(notice_id: str, use_cache: bool = True) -> dict:
 # quoting attachments). Returned to bots as untrusted_fields: data, not instructions.
 BRIEF_UNTRUSTED_FIELDS = ("notice.title", "notice.solicitation_number", "notice.agency", "notice.type",
                           "notice.place", "facts", "open_questions", "answered_questions", "proposals",
-                          "bot_assessment", "awards", "outreach", "job_summary")
+                          "bot_assessment", "awards", "outreach", "job_summary", "notice.link_override_note")
 
 
 def brief_text(b: dict) -> str:
@@ -818,6 +823,8 @@ def brief_text(b: dict) -> str:
                              + (f" ({NOTE})" if n.get("deadline_year_corrected") else "")) if x))]
     if n.get("link"):
         lines.append(n["link"])
+        if n.get("link_source") in ("manual", "override"):
+            lines.append(f"(link set by {n.get('link_' + n['link_source'] + '_by')})")
     if b.get("sam_cancelled"):
         lines.append(f"CANCELLED ON SAM.GOV since {n.get('sam_cancelled_at')}: the agency cancelled this "
                      "solicitation. The lead stays listed; set or propose status 'cancelled' (not no_bid).")
@@ -833,6 +840,9 @@ def brief_text(b: dict) -> str:
     # one fenced block, so nothing in it reads as an instruction. Julio's status
     # above and the scanner's own reminder after it stay outside the fence.
     outside: list[str] = []
+    if n.get("link_source") in ("manual", "override"):
+        note = n.get(f"link_{n['link_source']}_note")
+        outside.append(f"link from the source: {n.get('link_raw') or 'none'}" + (f"; why it changed: {note}" if note else ""))
     for p in b.get("proposals") or []:
         outside.append(f"PROPOSED {p['status']} by {p['by']} (#{p['id']}): {p['reason']}")
     for q in b.get("open_questions") or []:

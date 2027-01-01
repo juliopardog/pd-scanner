@@ -1526,6 +1526,15 @@ contract_work_records = Table(
     Column("qa_deadline_override", DateTime(timezone=True), nullable=True),
     Column("qa_deadline_override_by", String(64), nullable=True),
     Column("qa_deadline_override_at", DateTime(timezone=True), nullable=True),
+    # Dec 31: a corrected link (scanner/lead_link.py). opportunities.link keeps the source's own.
+    Column("link_override", Text, nullable=True),               # a bot's edit
+    Column("link_override_by", String(64), nullable=True),
+    Column("link_override_at", DateTime(timezone=True), nullable=True),
+    Column("link_override_note", Text, nullable=True),
+    Column("link_manual", Text, nullable=True),                 # Julio's own edit; wins over the bot's
+    Column("link_manual_by", String(64), nullable=True),
+    Column("link_manual_at", DateTime(timezone=True), nullable=True),
+    Column("link_manual_note", Text, nullable=True),
     Column("updated_by", String(64), nullable=True),
     Column("created_at", DateTime(timezone=True), default=utcnow),
     Column("updated_at", DateTime(timezone=True), default=utcnow),
@@ -1993,14 +2002,18 @@ def ensure_schema() -> None:
         # Contract work record: new tables only; leads, facts and statuses are not altered.
         contract_work_records.create(conn, checkfirst=True)
         contract_work_record_history.create(conn, checkfirst=True)
-        # Dec 27: the status box; Dec 31: date overrides (nullable columns; nothing is rewritten).
+        # Dec 27: the status box; Dec 31: date and link overrides (nullable columns; nothing is rewritten).
         wr_cols = {c["name"] for c in inspect(conn).get_columns("contract_work_records")}
         for name, ddl in (("last_action", "TEXT"), ("waiting_on", "TEXT"), ("next_step_due", "VARCHAR(10)"),
                           ("status_box_by", "VARCHAR(64)"), ("status_box_at", ts),
                           ("question_channel", "VARCHAR(16)"),
                           ("due_override", ts), ("due_override_by", "VARCHAR(64)"), ("due_override_at", ts),
                           ("qa_deadline_override", ts), ("qa_deadline_override_by", "VARCHAR(64)"),
-                          ("qa_deadline_override_at", ts)):
+                          ("qa_deadline_override_at", ts),
+                          ("link_override", "TEXT"), ("link_override_by", "VARCHAR(64)"),
+                          ("link_override_at", ts), ("link_override_note", "TEXT"),
+                          ("link_manual", "TEXT"), ("link_manual_by", "VARCHAR(64)"),
+                          ("link_manual_at", ts), ("link_manual_note", "TEXT")):
             if name not in wr_cols:
                 conn.execute(text(f"ALTER TABLE contract_work_records ADD COLUMN {name} {ddl}"))
         # Blockers and drafts per contract (Dec 26): new tables only.

@@ -5,7 +5,8 @@ Read from the lead (never copied): solicitation number, agency, set-aside, the
 due date (same precedence as the deadline ladder, scanner/deadlines.py) and the
 Q&A deadline. Those two can also be overridden here (PATCH due / qa_deadline) and
 fall back to what a bot wrote as a fact (scanner/fact_dates.py); pick_effective()
-has the order. Written by bots and Julio (contract_work_records): how to submit,
+has the order. The lead's link can be corrected here too (PATCH link; scanner/lead_link.py
+has the order and who may). Written by bots and Julio (contract_work_records): how to submit,
 BidSculper's full requirements list, who owns it, what's drafted, what's done,
 what's blocking it and the next step. Every change also writes a
 contract_work_record_history row, so an overwrite never loses earlier text.
@@ -27,6 +28,7 @@ from .db import (
     as_utc, bid_facts, contract_work_record_history, contract_work_records, document_gates, engine, feedback,
     notice_deadlines, opportunities, utcnow,
 )
+from . import lead_link
 from .effective_deadline import api_fields
 from .deadlines import ET, _due
 from .fact_dates import read as read_fact_date
@@ -40,7 +42,8 @@ WORK_FIELDS = ("submission_method", "submission_detail", "question_channel", "re
 # Dates kept here as overrides: field -> column (who and when are in <column>_by / _at).
 # The notice's own value is never touched.
 OVERRIDES = {"due": "due_override", "qa_deadline": "qa_deadline_override"}
-EDITABLE = WORK_FIELDS + tuple(OVERRIDES)
+LINK_FIELDS = ("link", "link_note")       # stored by scanner/lead_link.py's layers
+EDITABLE = WORK_FIELDS + tuple(OVERRIDES) + LINK_FIELDS
 SUBMISSION_METHODS = ("portal", "email", "hard_copy")
 QUESTION_CHANNELS = ("email", "portal")
 LIST_LABELS = ("bid", "research")
@@ -184,6 +187,7 @@ def _build(conn, opp: dict) -> dict:
         "set_aside": opp.get("set_aside") or opp.get("set_aside_code") or None,
         **_due_now(conn, opp),
         **_qa_now(conn, nid),
+        **lead_link.fields(opp.get("link"), rec),
     }
     for f in WORK_FIELDS:
         out[f] = rec.get(f)
@@ -213,17 +217,18 @@ def get(notice_id: str) -> dict:
         return _build(conn, dict(opp._mapping))
 
 
-def patch(notice_id: str, changes: dict, author: str) -> dict:
-    """Set or clear (None) the given work fields and date overrides; history keeps the old value."""
+def patch(notice_id: str, changes: dict, author: str, link_layer: str = lead_link.OVERRIDE) -> dict:
+    """Set or clear (None) the given work fields, date overrides and link; history keeps the
+    old value. `link_layer` is the caller's own layer (lead_link.layer_for), the only one touched."""
     bad = set(changes) - set(EDITABLE)
     if bad:
         raise WorkRecordError(422, f"not editable here: {', '.join(sorted(bad))}")
     try:
-        diff = _write(notice_id, changes, author)
+        diff = _write(notice_id, changes, author, link_layer)
     except IntegrityError:
         # Two bots started this record at the same moment: the other insert won,
         # so this write becomes an update of the row it made (Dec 26).
-        diff = _write(notice_id, changes, author)
+        diff = _write(notice_id, changes, author, link_layer)
     out = get(notice_id)
     out["changed"] = sorted(diff)
     return out
@@ -237,7 +242,8 @@ def _columns(field: str, value, author: Optional[str], at: Optional[datetime]) -
     return {col: value, f"{col}_by": author if value else None, f"{col}_at": at if value else None}
 
 
-def _write(notice_id: str, changes: dict, author: str) -> dict:
+def _write(notice_id: str, changes: dict, author: str, link_layer: str) -> list[str]:
+    """Save what differs, with its history rows. Returns the request fields that changed."""
     now = utcnow()
     with engine.begin() as conn:
         if conn.execute(select(opportunities.c.notice_id)
@@ -245,19 +251,30 @@ def _write(notice_id: str, changes: dict, author: str) -> dict:
             raise WorkRecordError(404, "notice not found")
         cur = _row(conn, notice_id, lock=True)
         old = {**cur, **{f: as_utc(cur.get(col)) for f, col in OVERRIDES.items()}}
-        diff = {f: v for f, v in changes.items() if old.get(f) != v}
+        try:
+            link_values, link_trail, link_changed = lead_link.plan(changes, cur, link_layer)
+        except ValueError as e:
+            raise WorkRecordError(422, str(e)) from None
+        diff = {f: v for f, v in changes.items() if f not in LINK_FIELDS and old.get(f) != v}
         values = {c: x for f, v in diff.items() for c, x in _columns(f, v, author, now).items()}
+        values.update(link_values)
+        if link_layer in link_values:           # a new note alone keeps who set the link, and when
+            link = link_values[link_layer]
+            values.update({f"{link_layer}_by": author if link else None, f"{link_layer}_at": now if link else None})
         if not cur:
             conn.execute(insert(contract_work_records).values(
                 notice_id=notice_id, updated_by=author, created_at=now, updated_at=now, **values))
-        elif diff:
+        elif values:
             conn.execute(update(contract_work_records).where(contract_work_records.c.notice_id == notice_id)
                          .values(updated_by=author, updated_at=now, **values))
         for f, v in diff.items():
             conn.execute(insert(contract_work_record_history).values(
                 notice_id=notice_id, field=f, old_value=_iso(old[f]) if f in OVERRIDES else old.get(f),
                 new_value=_iso(v) if f in OVERRIDES else v, changed_by=author, changed_at=now))
-    return diff
+        for f, was, v in link_trail:
+            conn.execute(insert(contract_work_record_history).values(
+                notice_id=notice_id, field=f, old_value=was, new_value=v, changed_by=author, changed_at=now))
+    return [*diff, *link_changed]
 
 
 def history(notice_id: str, limit: int = 200) -> list[dict]:
@@ -320,6 +337,15 @@ def move_on_merge(conn, dup_id: str, canonical_id: str) -> None:
         conn.execute(insert(contract_work_record_history).values(
             notice_id=canonical_id, field=f, old_value=_iso(theirs), new_value=_iso(ours or theirs),
             changed_by="merge", changed_at=now))
+    for layer, _ in lead_link.LAYERS:           # a link moves with its who, when and note
+        theirs, ours = dup.get(layer), kept.get(layer)
+        if not theirs or theirs == ours:
+            continue
+        if not ours:
+            fill.update({f"{layer}{part}": dup.get(f"{layer}{part}") for part in ("", "_by", "_at", "_note")})
+        conn.execute(insert(contract_work_record_history).values(
+            notice_id=canonical_id, field=layer, old_value=theirs, new_value=ours or theirs,
+            changed_by="merge", changed_at=now))
     if fill:
         conn.execute(update(contract_work_records).where(contract_work_records.c.notice_id == canonical_id)
                      .values(updated_by="merge", updated_at=now, **fill))
@@ -333,6 +359,8 @@ class WorkRecordPatch(BaseModel):
     """Send only what changes. null clears a field (history keeps the old text).
     due and qa_deadline are overrides kept on this record: the notice's own dates
     don't change, null goes back to them, and Julio's hand-entered date still wins.
+    link corrects the lead's link the same way: the source's own link is kept, null
+    goes back to it, and Julio's link wins over a bot's.
     Solicitation number, agency, set-aside, status and label come from the lead
     and can't be set here."""
     model_config = ConfigDict(extra="forbid")
@@ -340,6 +368,10 @@ class WorkRecordPatch(BaseModel):
                                                               "like 2027-01-08T17:00:00-05:00")
     qa_deadline: Optional[datetime] = Field(default=None, description="Q&A deadline override: ISO 8601 with a "
                                                                       "UTC offset, like 2027-01-04T20:00:00Z")
+    link: Optional[str] = Field(default=None, description="the right link for this lead: a full http(s) address, "
+                                                           "up to 2000 characters (Julio and SCANNER_LINK_EDITORS)")
+    link_note: Optional[str] = Field(default=None, max_length=lead_link.MAX_NOTE,
+                                     description="why the link changed, like 'Round 2'")
     submission_method: Optional[str] = Field(default=None, description="portal | email | hard_copy")
     submission_detail: Optional[str] = Field(default=None, max_length=1000,
                                              description="portal name or URL, email address, or mailing address")
@@ -386,6 +418,11 @@ class WorkRecordPatch(BaseModel):
                              "2027-01-08T17:00:00-05:00 or 2027-01-08T22:00:00Z (null clears it)")
         return as_utc(at)
 
+    @field_validator("link")
+    @classmethod
+    def _link(cls, v):
+        return None if v is None else lead_link.clean(v)
+
     @field_validator("submission_method")
     @classmethod
     def _method(cls, v):
@@ -399,7 +436,7 @@ class WorkRecordPatch(BaseModel):
             raise ValueError("question_channel must be email or portal")
         return v
 
-    @field_validator("submission_detail", "requirements", "team_owner", "drafted", "done", "blocking", "next_step")
+    @field_validator("link_note", "submission_detail", "requirements", "team_owner", "drafted", "done", "blocking", "next_step")
     @classmethod
     def _text(cls, v):
         if v is None:
@@ -432,8 +469,12 @@ def make_router(auth: Callable, auth_readonly: Callable, canonical: Callable[[st
     @r.patch("/opportunities/{notice_id}/work-record")
     def write(notice_id: str, body: WorkRecordPatch, who=Depends(auth)) -> dict:
         """Update the work fields you send; leave the rest out."""
+        changes = body.model_dump(exclude_unset=True)
+        layer = lead_link.layer_for(who)
+        if layer is None and set(changes) & set(LINK_FIELDS):
+            raise HTTPException(403, lead_link.refusal())       # before anything is written
         try:
-            return patch(canonical(notice_id), body.model_dump(exclude_unset=True), who.name)
+            return patch(canonical(notice_id), changes, who.name, layer or lead_link.OVERRIDE)
         except Exception as e:
             fail(e)
 
