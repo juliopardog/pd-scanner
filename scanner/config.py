@@ -93,6 +93,14 @@ class Settings:
     # hour (SCANNER_TZ). SCANNER_SLED_ENABLED=0 turns the worker's run off.
     sled_enabled: bool = os.getenv("SCANNER_SLED_ENABLED", "1").strip().lower() not in ("0", "false", "no", "off")
     sled_hour: int = int(os.getenv("SCANNER_SLED_HOUR", "8") or 8)
+    # E-Rate catch-up leads let through soon after the cutover (scanner/erate/backfill.py).
+    # Quiet (the default; blank counts as on): they send no webhook and share one email.
+    # The min score applies inside that window only; after it the normal 55 does.
+    erate_backfill_quiet_promote: bool = (os.getenv("SCANNER_ERATE_BACKFILL_QUIET_PROMOTE", "1").strip().lower()
+                                          not in ("0", "false", "no", "off"))
+    erate_backfill_first_wave_hours: float = float(os.getenv("SCANNER_ERATE_BACKFILL_FIRST_WAVE_HOURS", "24") or 24)
+    erate_backfill_first_wave_min_score: float = float(
+        os.getenv("SCANNER_ERATE_BACKFILL_FIRST_WAVE_MIN_SCORE", "55") or 55)
     # Dashboard login (one human user). Hash from `python -m scanner dashboard-password`.
     dashboard_user: str = os.getenv("SCANNER_DASHBOARD_USER", "julio") or "julio"
     dashboard_password_hash: str = os.getenv("SCANNER_DASHBOARD_PASSWORD_HASH", "").strip()

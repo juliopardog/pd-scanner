@@ -126,6 +126,6 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Login and sessions | `scanner/auth.py`, `_authenticate` in `scanner/api.py` |
 | Backups | `ops/backup.sh`, `ops/restore.sh`, README "Monitoring & backups" |
 | Georgia GPR on the main board | `scanner/gpr_scraper.py` (`python -m scanner scan-gpr`, `POST /api/gpr/sync`) |
-| E-Rate Form 470s (USAC Open Data, Category 2 hardware) | `scanner/erate/` (`python -m scanner scan-erate`, daily `erate_tick` in `scanner/scheduler.py`); by number: `scanner/erate/intake.py`, `POST /opportunities/erate-470`; hidden catch-up leads (use `visible_clause()` in any new list, count or alert): `scanner/erate/backfill.py` |
+| E-Rate Form 470s (USAC Open Data, Category 2 hardware) | `scanner/erate/` (`python -m scanner scan-erate`, daily `erate_tick` in `scanner/scheduler.py`); by number: `scanner/erate/intake.py`, `POST /opportunities/erate-470`; hidden catch-up leads (use `visible_clause()` in any new list, count or alert), shown by score, or by a bid / research / interested label (`unhide_on_label`), quiet first wave: `scanner/erate/backfill.py` |
 | Public NC, FL, PA and VA listings | `scanner/sled/` (`python -m scanner scan-sled`, optional `--state nc`, `fl`, `pa`, or `va`). NC needs the browser in the worker image (`INSTALL_NC_BROWSER=1`, `ops/chromium-seccomp.json`); see `scanner/sled/README.md` |
 | Attachment PDF trap badges, TD SYNNEX tier | `scanner/attachments.py`, `scanner/pdf_traps.py` (`python -m scanner fetch-attachments`, `/api/attachments/*`) |

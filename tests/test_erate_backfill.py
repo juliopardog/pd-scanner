@@ -5,6 +5,9 @@ the tests pass on any day. No live network; webhooks and emails are captured.
 """
 import copy
 import json
+import os
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -12,11 +15,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import insert, inspect, select, text, update
 
-from conftest import BOT_TOKEN
+from conftest import BOT_TOKEN, OWNER_TOKEN
 from scanner import api as api_mod
 from scanner import (
-    awards, backlog, calendar_feed, cycle, db, deadlines, gate, gpr_scraper, health, linecard, nmr, notify,
-    portal_guard, prescreen, readiness, sourcing, summaries,
+    awards, backlog, bidrecord, calendar_feed, cycle, db, deadlines, gate, gpr_scraper, health, linecard, nmr, notify,
+    portal_guard, prescreen, readiness, sourcing, submitted, summaries,
 )
 from scanner.config import load_profiles, settings
 from scanner.erate import backfill, filters, intake, runner
@@ -27,6 +30,7 @@ NEVER_AMENDED, AMENDED = "270008789", "270006090"
 NOW = db.utcnow()
 PID = "pardo-digital"
 BOT = {"Authorization": f"Bearer {BOT_TOKEN}"}
+JULIO = {"Authorization": f"Bearer {OWNER_TOKEN}"}
 OLD, FRESH = "270100001", "270100002"           # the lead under test, and an ordinary one
 
 
@@ -94,6 +98,12 @@ def sent(monkeypatch):
     monkeypatch.setattr(notify, "send_email", lambda to, subject, rows, intro="": (
         out["emails"].append((subject, [r["notice_id"] for r in rows], intro)) or True, "sent"))
     return out
+
+
+@pytest.fixture
+def loud(monkeypatch):
+    """Quiet promotion off: the first wave alerts like any other match."""
+    monkeypatch.setattr(settings, "erate_backfill_quiet_promote", False)
 
 
 def sync(**kw):
@@ -408,7 +418,7 @@ def test_promotions_still_run_when_usac_is_down(usac):
     assert lead()["backfill_promoted_at"] is not None
 
 
-def test_promoted_leads_send_one_webhook_each_and_one_email_once(usac, sent):
+def test_promoted_leads_send_one_webhook_each_and_one_email_once(usac, sent, loud):
     numbers = ["270100011", "270100012", "270100013"]
     for n in numbers:
         usac.add(n)
@@ -451,7 +461,7 @@ def test_a_promoted_lead_counts_as_new_from_its_promotion(usac):
     assert system["erate_backfill"] == {"waiting": 0, "promoted": 1}
 
 
-def test_the_scan_cycle_promotes_before_it_notifies(usac, sent, monkeypatch):
+def test_the_scan_cycle_promotes_before_it_notifies(usac, sent, loud, monkeypatch):
     usac.add(OLD)
     sync()
     monkeypatch.setattr(cycle.ingest, "ingest_bulk", lambda: {"skipped": True})
@@ -476,10 +486,260 @@ def test_second_sync_with_the_same_data_changes_nothing(usac, sent):
     assert [everything(t) for t in tables] == before and len(sent["hooks"]) == count
 
 
+# ---- a label shows a hidden lead ---------------------------------------------
+
+def set_label(value, headers=JULIO, number=OLD):
+    r = http().post(f"/opportunities/{nid(number)}/feedback", json={"label": value}, headers=headers)
+    assert r.status_code == 201, r.text
+
+
+@pytest.mark.parametrize("headers,who", [(JULIO, "julio"), (BOT, "grok-test")])
+@pytest.mark.parametrize("value", ["bid", "research", "interested"])
+def test_a_label_shows_the_lead_without_a_match_alert(usac, sent, value, headers, who):
+    usac.add(OLD, acd=3)                                         # too soon for promote()
+    sync()
+    set_score(OLD, 80)                                           # would be emailed and sent on its score too
+    set_label(value, headers)
+    row = lead()
+    assert row["backfill_promoted_at"] is not None
+    assert row["backfill_promoted_reason"] == f"labeled {value} by {who}"
+    assert listed(labels=value, mine=True, open_only=False, keep_pinned=True) == {nid(OLD)}
+    assert listed(backfill="only") == set()
+    item, = http().get("/opportunities", headers=BOT).json()["items"]
+    assert item["backfill_promoted_reason"] == f"labeled {value} by {who}"
+    system = api_mod._system()
+    assert system["total_notices"] == 1 and system["erate_backfill"] == {"waiting": 0, "promoted": 1}
+    notify.run(load_profiles())
+    notify.run(load_profiles(), digest=True)
+    assert sent["hooks"] == []
+    assert [ids for _, ids, _ in sent["emails"]] == [[nid(OLD)]]         # the daily digest only
+
+
+@pytest.mark.parametrize("headers", [JULIO, BOT])
+@pytest.mark.parametrize("value", ["no_bid", "not_interested", "not_useful", "lost", "won", "cancelled"])
+def test_other_labels_leave_it_hidden(usac, sent, value, headers):
+    usac.add(OLD)
+    sync()
+    set_label(value, headers)
+    assert backfill.is_hidden_backfill(lead()) and lead()["backfill_promoted_reason"] is None
+    notify.run(load_profiles(), digest=True)
+    assert sent["hooks"] == [] and everything(db.notifications) == []
+
+
+def test_a_labeled_lead_counts_and_gets_deadline_alerts(usac, sent):
+    usac.add(OLD, acd=1)
+    sync()
+    set_label("bid")
+    profiles = load_profiles()
+    assert [i["notice_id"] for i in readiness.board(now=NOW)["items"]] == [nid(OLD)]
+    assert http().get("/command-center", headers=BOT).json()["active_bids"]["total"] == 1
+    assert http().get("/activity", headers=BOT).json()["summary"]["due_7_days"] == 1
+    assert deadlines.candidates(profiles, NOW) == [nid(OLD)]
+    deadlines.sync(profiles, [nid(OLD)], now=NOW)
+    deadlines.run_alerts(profiles, now=NOW - timedelta(hours=12))
+    assert {(b["event"], b["notice_id"]) for b in sent["hooks"]} == {("opportunity.deadline", nid(OLD))}
+
+
+def test_every_way_to_label_shows_the_lead(usac):
+    numbers = ["270100021", "270100022", "270100023"]
+    for n in numbers:
+        usac.add(n)
+    sync()
+    accepted, rejected, sent_in = map(nid, numbers)
+    ids = [bidrecord.propose_status(n, "bid-writer", "bid", "Fits our switch line well")["id"]
+           for n in (accepted, rejected)]
+    assert listed() == set()                                     # a proposal is not a label
+    for decision, pid in (("accept", ids[0]), ("reject", ids[1])):
+        r = http().post("/status-proposals/decide-many", json={"ids": [pid], "decision": decision}, headers=JULIO)
+        assert r.status_code == 200, r.text
+    submitted.mark(sent_in, "bid-writer", NOW.date(), by_bot=True, profile_id=PID)
+    assert listed(open_only=False) == {accepted, sent_in}
+    assert lead(numbers[0])["backfill_promoted_reason"] == "labeled bid by julio"
+    assert lead(numbers[2])["backfill_promoted_reason"] == "labeled bid by bid-writer"
+
+
+def test_a_label_that_fails_to_save_leaves_it_hidden(usac):
+    usac.add(OLD)
+    sync()
+    with pytest.raises(RuntimeError), db.engine.begin() as conn:
+        bidrecord.set_status(nid(OLD), "bid", "julio", conn=conn)
+        raise RuntimeError("rolled back")
+    assert backfill.is_hidden_backfill(lead()) and everything(db.notifications) == []
+
+
+def test_a_label_on_a_visible_lead_changes_nothing_else(usac, sent):
+    usac.add(FRESH, like=AMENDED)
+    usac.add(OLD)
+    sync()
+    set_score(OLD, 60)
+    sync()
+    before = lead()
+    for number in (OLD, FRESH):
+        set_label("bid", number=number)
+    assert lead() == before and lead(FRESH)["backfill_promoted_at"] is None
+    notify.run(load_profiles())
+    assert match_hooks(sent) == [nid(FRESH)]
+
+
+# ---- the quiet first wave ----------------------------------------------------
+
+WAVE = ["270100031", "270100032", "270100033", "270100034"]
+
+
+def wave_leads(usac, *numbers):
+    for n in numbers:
+        usac.add(n)
+    sync()
+
+
+def promote_at(hours, *numbers, score=60):
+    for n in numbers:
+        set_score(n, score)
+    return backfill.promote(NOW + timedelta(hours=hours))
+
+
+def test_first_wave_sends_no_webhooks_and_one_email_across_runs(usac, sent):
+    wave_leads(usac, *WAVE)
+    ids = [nid(n) for n in WAVE]
+    profiles = load_profiles()
+    assert promote_at(0, *WAVE[:2]) == ids[:2]
+    notify.run(profiles)
+    notify.run(profiles)
+    assert promote_at(6, *WAVE[2:]) == ids[2:]
+    notify.run(profiles)
+    assert {lead(n)["backfill_promoted_reason"] for n in WAVE} == {"first_wave_quiet"}
+    assert sent["hooks"] == []
+    (subject, emailed, intro), = sent["emails"]
+    assert sorted(emailed) == ids[:2] and "E-Rate catch-up: 2 older forms" in subject and "only instant email" in intro
+    assert listed() == set(ids)
+    assert api_mod._system()["erate_backfill"] == {"waiting": 0, "promoted": 4}
+    notify.run(profiles, digest=True)                            # all four are in the daily digest
+    assert len(sent["emails"]) == 2 and sorted(sent["emails"][1][1]) == ids
+    notify.run(profiles, digest=True)
+    assert sent["hooks"] == [] and not [1 for _, emailed, _ in sent["emails"][2:] if emailed]
+
+
+def test_first_wave_starts_no_bot_run_through_the_backlog(usac, sent):
+    wave_leads(usac, *WAVE)
+    promote_at(0, *WAVE)
+    assert backlog.unscoped(PID, NOW) == []
+    assert backlog.consider(load_profiles(), NOW)[PID]["fired"] is False and sent["hooks"] == []
+    set_label("bid", number=WAVE[0])                             # marked: an ordinary lead now
+    assert [r["notice_id"] for r in backlog.unscoped(PID, NOW)] == [nid(WAVE[0])]
+    notify.run(load_profiles())
+    assert match_hooks(sent) == []
+
+
+def test_a_failed_summary_email_is_tried_again_and_sent_once(usac, sent, monkeypatch):
+    wave_leads(usac, *WAVE[:2])
+    promote_at(0, *WAVE[:2])
+    works = notify.send_email
+    monkeypatch.setattr(notify, "send_email", lambda *a, **k: (False, "no route"))
+    notify.run(load_profiles())
+    assert len(everything(db.notification_failures)) == 2
+    monkeypatch.setattr(notify, "send_email", works)
+    notify.run(load_profiles())
+    notify.run(load_profiles())
+    assert [len(ids) for _, ids, _ in sent["emails"]] == [2]
+
+
+def test_a_crash_while_sending_never_sends_twice(usac, sent, monkeypatch):
+    """The claim is stored before the email goes out, so a killed run can't repeat it."""
+    wave_leads(usac, OLD)
+    promote_at(0, OLD)
+    seen = []
+
+    def check(*a, **k):
+        with db.engine.connect() as conn:
+            seen.append(backfill.wave_email_claimed(conn, PID))
+        return True, "sent"
+    monkeypatch.setattr(notify, "send_email", check)
+    notify.run(load_profiles())
+    assert seen == [True]
+    with db.engine.begin() as conn:                              # as if it died before recording the send
+        conn.execute(db.notifications.delete().where(db.notifications.c.channel == "email"))
+    notify.run(load_profiles())
+    assert seen == [True]
+
+
+def test_dry_run_keeps_the_summary_email(usac, sent):
+    wave_leads(usac, OLD)
+    promote_at(0, OLD)
+    before = everything(db.app_settings), everything(db.notifications)
+    notify.run(load_profiles(), dry_run=True)
+    assert (everything(db.app_settings), everything(db.notifications)) == before
+    notify.run(load_profiles())
+    assert len(sent["emails"]) == 1
+
+
+def test_an_ordinary_match_in_the_same_run_still_alerts(usac, sent):
+    usac.add(OLD)
+    usac.add(FRESH, like=AMENDED)
+    sync()
+    promote_at(0, OLD, FRESH)
+    notify.run(load_profiles())
+    assert match_hooks(sent) == [nid(FRESH)]
+    assert sorted(ids for _, ids, _ in sent["emails"]) == [[nid(OLD)], [nid(FRESH)]]
+
+
+@pytest.mark.parametrize("hours,reason", [(23.9, "first_wave_quiet"), (24, "score")])
+def test_after_the_window_promotions_alert_as_usual(usac, sent, hours, reason):
+    wave_leads(usac, OLD)
+    assert promote_at(hours, OLD) == [nid(OLD)]
+    assert lead()["backfill_promoted_reason"] == reason
+    notify.run(load_profiles())
+    assert match_hooks(sent) == ([nid(OLD)] if reason == "score" else [])
+    assert [ids for _, ids, _ in sent["emails"]] == [[nid(OLD)]]
+
+
+def test_a_new_form_during_the_window_alerts_as_usual(usac, sent):
+    wave_leads(usac, OLD)
+    later = NOW + timedelta(hours=2)
+    usac.add("270100004", certified=(NOW + timedelta(hours=1)).astimezone(filters.ET).replace(tzinfo=None).isoformat())
+    sync(now=later)
+    set_score("270100004", 60)
+    notify.run(load_profiles())
+    assert match_hooks(sent) == [nid("270100004")]
+    assert [ids for _, ids, _ in sent["emails"]] == [[nid("270100004")]]
+
+
+@pytest.mark.parametrize("quiet", [True, False])
+@pytest.mark.parametrize("minimum,score,hours,shown", [
+    (55, 54.9, 0, False), (55, 55, 0, True), (70, 69, 0, False), (70, 70, 0, True), (70, 69, 24, True)])
+def test_first_wave_minimum_score(usac, monkeypatch, quiet, minimum, score, hours, shown):
+    monkeypatch.setattr(settings, "erate_backfill_quiet_promote", quiet)
+    monkeypatch.setattr(settings, "erate_backfill_first_wave_min_score", minimum)
+    wave_leads(usac, OLD)
+    assert promote_at(hours, OLD, score=score) == ([nid(OLD)] if shown else [])
+    assert lead()["backfill_promoted_reason"] == (
+        None if not shown else "first_wave_quiet" if quiet and hours < 24 else "score")
+
+
+def test_the_due_date_rule_still_applies_in_the_first_wave(usac):
+    usac.add(OLD, acd=6)
+    sync()
+    assert promote_at(0, OLD, score=90) == []
+
+
+@pytest.mark.parametrize("env,expected", [
+    ({}, [True, 24, 55]),
+    (dict.fromkeys(("QUIET_PROMOTE", "FIRST_WAVE_HOURS", "FIRST_WAVE_MIN_SCORE"), ""), [True, 24, 55]),
+    ({"QUIET_PROMOTE": "0", "FIRST_WAVE_HOURS": "48", "FIRST_WAVE_MIN_SCORE": "70"}, [False, 48, 70]),
+    ({"QUIET_PROMOTE": "False"}, [False, 24, 55]), ({"QUIET_PROMOTE": "off"}, [False, 24, 55])])
+def test_settings_come_from_the_environment(env, expected):
+    prefix = "SCANNER_ERATE_BACKFILL_"
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(prefix)}
+    code = ("import json; from scanner.config import settings as s; print(json.dumps([s.erate_backfill_quiet_promote, "
+            "s.erate_backfill_first_wave_hours, s.erate_backfill_first_wave_min_score]))")
+    out = subprocess.run([sys.executable, "-c", code], env=clean | {prefix + k: v for k, v in env.items()},
+                         cwd=Path(__file__).parent.parent, capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == expected
+
+
 # ---- schema ------------------------------------------------------------------
 
 def test_ensure_schema_upgrades_an_older_database(usac):
-    names = ("backfill", "backfill_reason", "backfill_promoted_at")
+    names = ("backfill", "backfill_reason", "backfill_promoted_at", "backfill_promoted_reason")
     with db.engine.begin() as conn:
         conn.execute(insert(db.opportunities).values(notice_id="before", title="Kept"))
         for name in names:

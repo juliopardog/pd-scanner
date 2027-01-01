@@ -393,7 +393,8 @@ EXTRA_COLS = [opportunities.c.first_seen_at, opportunities.c.pop_state, opportun
                opportunities.c.amendment_status, opportunities.c.sam_cancelled_at, opportunities.c.sam_archived_at,
                opportunities.c.sam_cancel_reason, opportunities.c.amended_at,
                # E-Rate catch-up leads (erate/backfill.py); null on every other lead
-               opportunities.c.backfill, opportunities.c.backfill_reason, opportunities.c.backfill_promoted_at]
+               opportunities.c.backfill, opportunities.c.backfill_reason, opportunities.c.backfill_promoted_at,
+               opportunities.c.backfill_promoted_reason]
 
 
 # Labels that close a lead for the board (hide_decided). Bid, research and

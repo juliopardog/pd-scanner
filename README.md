@@ -647,7 +647,8 @@ name still count). A lead is
 open when it is active, its deadline has not passed, and Julio has not rejected
 it (`not_interested`, `no_bid`, `lost`, `not_useful`) or marked it won. That
 includes `interested` / `maybe` matches and anything he labeled `interested` or
-`bid`, SAM and Georgia and hand-entered leads alike. The event is sent when
+`bid`, SAM and Georgia and hand-entered leads alike. Quiet first-wave E-Rate leads are left
+out until someone labels them (`scanner/erate/README.md`). The event is sent when
 more than three of those are waiting, or any one of them is due within 10 days:
 
 ```json
