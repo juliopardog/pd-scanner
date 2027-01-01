@@ -26,7 +26,10 @@ services:
     restart: unless-stopped
 
   worker:
-    build: .
+    # The browser for the North Carolina listings page is in this image only. Its
+    # sandbox needs Docker's default seccomp profile plus "clone" and "unshare".
+    build: { context: ., args: { INSTALL_NC_BROWSER: "1" } }
+    security_opt: ["seccomp=./ops/chromium-seccomp.json"]
     command: ["python", "-m", "scanner.scheduler"]
     env_file: .env
     environment:

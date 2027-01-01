@@ -95,3 +95,22 @@ jobs:
       - run: docker build -t pd-scanner-backup:ci -f ops/backup.Dockerfile ops
       - name: Profile check inside the image
         run: docker run --rm pd-scanner:ci python -m scanner check-profile
+      - name: No browser in the API image
+        run: |
+          docker run --rm pd-scanner:ci sh -c '
+            for b in chromium-headless-shell chromium google-chrome; do
+              if command -v "$b"; then echo "$b should not be in the API image"; exit 1; fi
+            done'
+      - name: Build the worker image (with the NC browser)
+        run: docker build --build-arg INSTALL_NC_BROWSER=1 -t pd-scanner-worker:ci .
+      - name: The worker's browser renders a page with its sandbox on
+        # The page's script joins the two words, so the match proves the page was rendered.
+        run: |
+          docker run --rm --security-opt seccomp=ops/chromium-seccomp.json pd-scanner-worker:ci sh -ec '
+            test "$(id -un)" = scanner
+            timeout 60 chromium-headless-shell --headless --disable-dev-shm-usage \
+              --user-data-dir=/tmp/profile --dump-dom \
+              "data:text/html,<body><script>document.body.append([1,2].join(\"-rendered-\"))</script></body>"
+          ' > dom.html
+          cat dom.html
+          grep -q "1-rendered-2" dom.html

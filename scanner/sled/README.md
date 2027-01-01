@@ -12,15 +12,36 @@ Use `--state nc`, `--state fl`, `--state pa`, or `--state va` for one state.
 
 Each scan reads the initial public results page. It does not page through
 results, sign in, submit forms, or fetch linked bid documents. For pages that
-load listings through JavaScript, install Chromium or Google Chrome on the
-CLI host. The fallback runs headless with a temporary profile and the normal
-browser sandbox. A blocked page, missing results, or unsupported layout counts
+load listings through JavaScript (North Carolina does), the scan falls back to a
+headless browser with a temporary profile and the normal browser sandbox. A blocked page, missing results, or unsupported layout counts
 as a failure. Check the per-state status even when the combined command
 succeeds. The command exits with code 1 if all selected states fail.
 
-For scheduled checks, the browser must be available where the worker runs.
-The standard Docker image has no browser. Chrome installed only on the host
-is available to the host CLI, not to the container. Keep the sandbox enabled.
+## The browser for North Carolina
+
+The worker image includes Debian's `chromium-headless-shell`. The plain
+`chromium` package and Google Chrome are not a substitute: their current
+versions hang on `--dump-dom`, the option the scan uses to read the page. For
+North Carolina the scan looks for `chromium-headless-shell`, then `chromium`,
+then `google-chrome`. The other states look only for the last two, which are
+not in the worker image, so adding this browser does not change them.
+
+- **Worker only.** `docker-compose.yml` builds the worker with
+  `INSTALL_NC_BROWSER=1`. The default is 0, so the API image has no browser.
+  The browser adds about 540 MB.
+- **Sandbox.** Docker's default seccomp profile (its list of allowed system
+  calls) stops the browser from starting its own sandbox, and it exits with "No
+  usable sandbox!". The worker uses `ops/chromium-seccomp.json` instead: Docker's
+  default plus `clone` and `unshare`. Don't use `--no-sandbox`; the page comes
+  from outside.
+- **Running the scan by hand.** Use the worker container:
+  `docker compose -p sam-scanner exec worker python -m scanner scan-sled --state nc`.
+  The API container can't scan North Carolina. Outside Docker, install
+  `chromium-headless-shell` on that machine. A browser installed only on the
+  host is not available inside the container.
+
+## Schedule and results
+
 If Florida redirects to its service updates page, check the state's maintenance
 notice. The scanner records a failed check and leaves existing bids alone.
 
