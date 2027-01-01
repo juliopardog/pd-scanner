@@ -133,6 +133,11 @@ def test_work_record_wins_over_the_notice():
     assert need(PIEE, submission_method="portal").portal == "PIEE"            # which one: from the notice
     county = need("", submission_method="portal", submission_detail="Acme County Bids https://bids.acme.example/x")
     assert county.url == "https://bids.acme.example/x" and county.portal.startswith("Acme County")
+    note = need("", submission_method="portal",
+                submission_detail="Due (checked Dec 31 by BidSculper): Sat Jan 23, 2027, 11:59 PM Pacific. Submit online.")
+    assert note.needs and note.portal == pg.UNNAMED                           # a dated note is not a portal name
+    noted = need(PIEE, submission_method="portal", submission_detail="Due Jan 23, 2027 per update 12")
+    assert noted.portal == "PIEE"                                             # falls back to the notice
     named = need(PIEE, portal_name="Bonfire", portal_url="https://acme.bonfirehub.com")
     assert (named.portal, named.url) == ("Bonfire", "https://acme.bonfirehub.com")
     assert need(PIEE, portal_name="GSA eBuy").url == "https://www.ebuy.gsa.gov"

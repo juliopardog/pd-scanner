@@ -238,6 +238,15 @@ def _registered_url(registry: Iterable[dict], name: Optional[str], known: Option
     return None
 
 
+def _detail_name(detail: str) -> Optional[str]:
+    """A portal name typed in submission_detail ("Acme County Bids https://..."). Only a
+    short label counts: a note about dates or steps (digits, long text) is not a name."""
+    label = re.split(r"https?://", detail, maxsplit=1)[0].strip(" -:,;()")
+    if not label or len(label) > 60 or re.search(r"\d", label):
+        return None
+    return label
+
+
 def needs_portal_upload(work_record: Optional[dict], notice: Optional[dict], registry: Iterable[dict] = ()) -> Need:
     """Does this bid have to be uploaded to a portal, and which one?
 
@@ -264,7 +273,7 @@ def needs_portal_upload(work_record: Optional[dict], notice: Optional[dict], reg
         return Need(False, source="work_record", reason=f"the work record says {method.replace('_', ' ')}")
     body = f"{notice.get('title') or ''}. {notice.get('description') or ''}"
     if method == "portal":
-        known, fallback = _known(detail), detail[:120] or None
+        known, fallback = _known(detail), _detail_name(detail)
         if not known and not fallback and not name:
             known = _scan(body, notice.get("attachment_text") or "")[1]
         return need(known, "work_record", "the work record says portal", fallback)
