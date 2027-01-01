@@ -172,8 +172,12 @@ override is better than a fact: send one with PATCH.
   questions go), `submission_method` (`portal`, `email` or `hard_copy`),
   `submission_detail` (portal name or URL, email address, mailing address; up to 1000
   characters), `requirements` (BidSculper's full requirements list, up to 20000
-  characters), `team_owner` (up to 120), and `drafted`, `done`, `blocking`, `next_step`
-  (up to 4000 each).
+  characters), `team_owner` (one owner name, up to 120 characters), and `drafted`, `done`,
+  `blocking`, `next_step` (up to 4000 each).
+- **`team_owner` is one name**, like `bid-writer`: the bot or person who runs the contract.
+  The send lane matches it exactly, so a list of names or roles makes no bot the owner. Put
+  who does what in `next_step`. `team_owner_warning` (read-only) says so when the text looks
+  like more than one name, and is `null` otherwise.
 - Send only the fields that change. `null` clears one. Every change is signed with your
   name and the earlier text is kept in the record's history.
 - Solicitation number, agency and set-aside come from the lead; sending them (or `status`
