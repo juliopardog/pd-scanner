@@ -102,7 +102,7 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Manual ingest (bots push a lead) | `scanner/manual_ingest.py`, `POST /opportunities/ingest` |
 | Shared bid record, statuses, brief | `scanner/bidrecord.py`, `scanner/record_api.py` |
 | Contract work record, due / Q&A date overrides and the order they apply (`pick_effective`), dates read from facts | `scanner/work_record.py`, `scanner/fact_dates.py` |
-| A lead's corrected link: layers, order (`effective`), who may edit (`SCANNER_LINK_EDITORS`). Never write an edit to `opportunities.link` | `scanner/lead_link.py`, `PATCH /opportunities/{id}/work-record` (`link`, `link_note`) |
+| A lead's corrected link: layers, order (`effective`), who may edit (`SCANNER_LINK_EDITORS`). Never write an edit to `opportunities.link`; anything that shows a lead link (alerts, digest, calendar too) goes through `attach` / `effective` | `scanner/lead_link.py`, `PATCH /opportunities/{id}/work-record` (`link`, `link_note`) |
 | Mark submitted, bid or market research response (`classify`), stale flag | `scanner/submitted.py` (`python -m scanner.submitted backfill`), `GET /submitted-bids` |
 | Bot holds, recap, undo | `scanner/botmoves.py` |
 | Wrong-year SAM deadlines: the effective deadline (use `DUE` / `effective()`, never the raw column, to filter, sort or show a due date) | `scanner/effective_deadline.py` |
@@ -126,6 +126,6 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Login and sessions | `scanner/auth.py`, `_authenticate` in `scanner/api.py` |
 | Backups | `ops/backup.sh`, `ops/restore.sh`, README "Monitoring & backups" |
 | Georgia GPR on the main board | `scanner/gpr_scraper.py` (`python -m scanner scan-gpr`, `POST /api/gpr/sync`) |
-| E-Rate Form 470s (USAC Open Data, Category 2 hardware) | `scanner/erate/` (`python -m scanner scan-erate`, daily `erate_tick` in `scanner/scheduler.py`); by number: `scanner/erate/intake.py`, `POST /opportunities/erate-470`; hidden catch-up leads (use `visible_clause()` in any new list, count or alert), shown by score, or by a bid / research / interested label (`unhide_on_label`), quiet first wave: `scanner/erate/backfill.py` |
+| E-Rate Form 470s (USAC Open Data, Category 2 hardware) | `scanner/erate/` (`python -m scanner scan-erate`, daily `erate_tick` in `scanner/scheduler.py`); by number: `scanner/erate/intake.py`, `POST /opportunities/erate-470`; hidden catch-up leads (use `visible_clause()` in any new list, count or alert), shown by score, or by a bid / research / interested label (`unhide_on_label`), quiet first wave: `scanner/erate/backfill.py`; due time quoted from the restrictions text (description only, never a stored date): `scanner/erate/due_time.py` |
 | Public NC, FL, PA and VA listings | `scanner/sled/` (`python -m scanner scan-sled`, optional `--state nc`, `fl`, `pa`, or `va`). NC needs the browser in the worker image (`INSTALL_NC_BROWSER=1`, `ops/chromium-seccomp.json`); `scanner/sled/browser.py` clicks through its pages; see `scanner/sled/README.md` |
 | Attachment PDF trap badges, TD SYNNEX tier | `scanner/attachments.py`, `scanner/pdf_traps.py` (`python -m scanner fetch-attachments`, `/api/attachments/*`) |
