@@ -31,6 +31,7 @@ from zoneinfo import ZoneInfo
 
 from ..portal_email import _url
 from .bom import extract_bom
+from .due_time import due_time_line
 
 ET = ZoneInfo("America/New_York")
 HARDWARE_SERVICE_TYPES = frozenset({
@@ -214,10 +215,15 @@ def build_lead(basic: dict, services: list[dict], funding_year: str) -> dict:
         "Requested services:" if other else "Requested Category 2 equipment:",
         *(_line(r) for r in items),
     ]
-    for label_, key in (("Category 2 description", "category_two_description"),
-                        ("State or local restrictions", "state_or_local_restrictions")):
-        if text(basic.get(key)):
-            lines.extend(["", f"{label_} (applicant's words):", text(basic.get(key))])
+    # state_or_local_restrictions is only "Yes" or "No"; the applicant's text is in its _description.
+    restrictions = text(basic.get("state_or_local_restrictions_description"))
+    for label_, words in (("Category 2 description", text(basic.get("category_two_description"))),
+                          ("State or local restrictions",
+                           restrictions or text(basic.get("state_or_local_restrictions")))):
+        if words:
+            lines.extend(["", f"{label_} (applicant's words):", words])
+    if due_time := due_time_line(restrictions):
+        lines.extend(["", due_time])
 
     def contact(kind: str) -> Optional[str]:
         return text(basic.get(f"contact_{kind}")) or text(basic.get(f"technical_contact_{kind}"))
