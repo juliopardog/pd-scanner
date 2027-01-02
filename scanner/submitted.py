@@ -104,7 +104,7 @@ def mark(notice_id: str, who: str, submitted_on: date, total_price: Optional[flo
         before = None
         if by_bot and prev is not None:
             from .botmoves import _owners
-            if prev.marked_by and prev.marked_by not in _owners():
+            if prev.marked_by and prev.marked_by not in _owners(c):
                 before = prev.before_bot          # a bot changed it already: keep Julio's version from before that
             else:
                 before = {"submitted_on": prev.submitted_on, "total_price": prev.total_price,
@@ -219,7 +219,7 @@ def undo_bot_mark(notice_id: str, who: str = "julio") -> Optional[str]:
     from .botmoves import _owners
     with engine.begin() as c:
         prev = c.execute(select(submitted_bids).where(submitted_bids.c.notice_id == notice_id)).first()
-        if prev is None or not prev.marked_by or prev.marked_by in _owners():
+        if prev is None or not prev.marked_by or prev.marked_by in _owners(c):
             return None
         b = prev.before_bot
     if not b:

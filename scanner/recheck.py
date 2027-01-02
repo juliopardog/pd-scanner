@@ -77,7 +77,7 @@ def sweep(conn, now: Optional[datetime] = None) -> dict:
             .join(opportunities, opportunities.c.notice_id == feedback.c.notice_id)
             .where(feedback.c.undone_at.is_(None), feedback.c.notice_version.isnot(None),
                    feedback.c.notice_version != opportunities.c.version,
-                   feedback.c.author.notin_(_owners()), feedback.c.label.in_(REJECTION_LABELS),
+                   feedback.c.author.notin_(_owners(conn)), feedback.c.label.in_(REJECTION_LABELS),
                    feedback.c.created_at > cutoff)).all()
         replaced = _replaced(conn, rows, now)
         for r in rows:

@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+import threading
+import time
 from datetime import timedelta
 from typing import Optional
 
@@ -46,6 +48,7 @@ def create(name: str, role: str = "bot", rotate: bool = False) -> str:
             conn.execute(update(api_credentials).where(api_credentials.c.name == name).values(**values))
         else:
             conn.execute(insert(api_credentials).values(name=name, **values))
+    clear_cache()          # after the commit, so the next read sees the change
     return token
 
 
@@ -55,6 +58,7 @@ def revoke(name: str) -> bool:
                            .where(api_credentials.c.name == name.strip().lower(),
                                   api_credentials.c.revoked_at.is_(None))
                            .values(revoked_at=utcnow()))
+    clear_cache()
     return bool(res.rowcount)
 
 
@@ -97,19 +101,72 @@ def lookup(token: str, touch: bool = True) -> Optional[tuple[str, str]]:
     return row.name, row.role
 
 
-def owner_names() -> set[str]:
-    """Authors whose labels are Julio's own answers."""
+# Names by role from the database, reused for a short while. Most lead pages ask
+# for them while already holding a pooled connection; opening a second one there
+# ran the pool dry under load. Names from .env are never cached.
+CACHE_SECONDS = 30.0
+_cache: Optional[tuple[float, dict[str, frozenset[str]]]] = None    # (loaded at, names by role)
+_cache_gen = 0                          # goes up on every clear, so a load already running can't store old names
+_cache_lock = threading.Lock()          # guards the two values above; never held during a query
+_refresh_lock = threading.Lock()        # held by the one thread loading the names
+
+
+def clear_cache() -> None:
+    """Forget the cached names (a credential changed in this process)."""
+    global _cache, _cache_gen
+    with _cache_lock:
+        _cache = None
+        _cache_gen += 1
+
+
+def _load(conn=None) -> dict[str, frozenset[str]]:
+    global _cache
+    with _cache_lock:
+        gen = _cache_gen
+    started = time.monotonic()
+    q = select(api_credentials.c.name, api_credentials.c.role)
+    if conn is not None:
+        rows = conn.execute(q).all()
+    else:
+        with engine.connect() as own:
+            rows = own.execute(q).all()
+    names = {role: frozenset(n for n, r in rows if r == role) for role in ROLES}
+    with _cache_lock:
+        if gen == _cache_gen:
+            _cache = (started, names)
+    return names
+
+
+def _fresh(hit) -> bool:
+    return hit is not None and time.monotonic() - hit[0] < CACHE_SECONDS
+
+
+def _db_names(role: str, conn=None) -> frozenset[str]:
+    """Names with this role in api_credentials, revoked ones included (what they
+    decided before still counts). When the cache has expired one thread reloads it
+    and the others keep the old names meanwhile, so nobody queues for a connection."""
+    hit = _cache
+    if _fresh(hit):
+        return hit[1][role]
+    if hit is None and conn is not None:
+        return _load(conn)[role]        # don't wait on another thread while holding a connection
+    if not _refresh_lock.acquire(blocking=hit is None):
+        return hit[1][role]
+    try:
+        hit = _cache                    # another thread may have just loaded it
+        return (hit[1] if _fresh(hit) else _load(conn))[role]
+    finally:
+        _refresh_lock.release()
+
+
+def owner_names(conn=None) -> set[str]:
+    """Authors whose labels are Julio's own answers. Pass `conn` when you already
+    hold a connection, so a reload uses it instead of opening a second one."""
     names = {settings.dashboard_user}
     names.update(settings.api_tokens[t] for t in settings.owner_tokens if t in settings.api_tokens)
-    with engine.connect() as conn:
-        names.update(n for (n,) in conn.execute(select(api_credentials.c.name)
-                                               .where(api_credentials.c.role == "owner")))
-    return names
+    return names | _db_names("owner", conn)
 
 
-def bot_names() -> set[str]:
+def bot_names(conn=None) -> set[str]:
     names = {n for t, n in settings.api_tokens.items() if t not in settings.owner_tokens}
-    with engine.connect() as conn:
-        names.update(n for (n,) in conn.execute(select(api_credentials.c.name)
-                                               .where(api_credentials.c.role == "bot")))
-    return names
+    return names | _db_names("bot", conn)

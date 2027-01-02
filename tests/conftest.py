@@ -61,7 +61,8 @@ import pytest  # noqa: E402
 def _fresh_result_caches():
     """Dec 26: trap and line card results are reused while a lead is unchanged.
     Tests rebuild the database with the same lead ids, so each starts empty."""
-    from scanner import linecard, traps
+    from scanner import credentials, linecard, traps
+    credentials.clear_cache()       # owner and bot names, reused for 30 s
     traps.clear_cache()
     linecard.clear_cache()
     yield

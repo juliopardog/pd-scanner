@@ -32,9 +32,9 @@ class UndoError(Exception):
         self.message = message
 
 
-def _owners() -> list[str]:
+def _owners(conn=None) -> list[str]:
     from .credentials import owner_names
-    return sorted(owner_names())
+    return sorted(owner_names(conn))
 
 
 def hold_cutoff(now: Optional[datetime] = None) -> Optional[datetime]:
@@ -145,7 +145,7 @@ def undo(feedback_id: int, by: str) -> dict:
                                 feedback.c.undone_at).where(feedback.c.id == feedback_id)).first()
         if not r:
             raise UndoError(404, "no such status change")
-        if r.author in set(_owners()):
+        if r.author in set(_owners(conn)):
             raise UndoError(400, "that one is yours; set a new status instead")
         if r.undone_at is None and _replaced(conn, [r]):
             raise UndoError(409, "a newer status replaced this one; change the status on the notice instead")

@@ -257,7 +257,7 @@ def set_status(notice_id: str, label: str, author: str, note: Optional[str] = No
         emit(c, "status.changed", notice_id, author, payload=payload)
         from . import decisions
         from .credentials import owner_names
-        if author not in owner_names():
+        if author not in owner_names(c):
             decisions.bot_status(c, notice_id=notice_id, profile_id=pid, bot=author, label=label,
                                  feedback_id=fid, note=note)
         decisions.status_set(c, notice_id=notice_id, profile_id=pid, author=author, label=label,
@@ -549,9 +549,8 @@ def list_proposals(notice_id: Optional[str] = None, state: Optional[str] = "pend
 
 
 def julio_status(conn, notice_id: str) -> Optional[dict]:
-    from .credentials import owner_names
     r = conn.execute(select(feedback.c.label, feedback.c.author, feedback.c.created_at, feedback.c.note)
-                     .where(feedback.c.notice_id == notice_id, julio_answered())
+                     .where(feedback.c.notice_id == notice_id, julio_answered(conn))
                      .order_by(feedback.c.id.desc()).limit(1)).first()
     if not r:
         return None
@@ -567,13 +566,14 @@ def live_label(conn, notice_id: str) -> Optional[str]:
                         .order_by(feedback.c.id.desc()).limit(1)).scalar()
 
 
-def julio_answered():
+def julio_answered(conn=None):
     """Feedback that counts as Julio's answer: his own, or a bot's on his say-so,
-    not undone and (for a bot's rejection) past its one-day hold (botmoves)."""
+    not undone and (for a bot's rejection) past its one-day hold (botmoves).
+    Pass `conn` when you hold one: the owner names load on it, and counts() reuses them."""
     from sqlalchemy import and_, or_
     from .botmoves import counts
     from .credentials import owner_names
-    names = sorted(owner_names())
+    names = sorted(owner_names(conn))
     return and_(or_(feedback.c.author.in_(names), feedback.c.on_behalf_of.in_(names)), counts())
 
 
