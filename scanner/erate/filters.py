@@ -22,6 +22,7 @@ are kept in raw_json for context but never qualify a form on their own.
 """
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict
 from datetime import date, datetime, timezone
@@ -51,6 +52,8 @@ FUNCTION_TAGS: tuple[tuple[str, str, re.Pattern], ...] = tuple(
         ("racks", "Racks", r"\bracks?\b"),
         ("cabling", "Cabling", r"cabling|\bcable"),
     ))
+# USAC repeats a whole service row once per attached RFP document; only these fields differ.
+DOCUMENT_FIELDS = frozenset({"rfp_documents", "rfp_upload", "rfp_upload_date"})
 USAC_SEARCH = "https://opendata.usac.org/resource/jp7a-89nd.json?application_number={}"
 
 
@@ -151,6 +154,17 @@ def form_open(basic: dict, cutoff: date) -> bool:
             and acd is not None and acd.astimezone(ET).date() >= cutoff)
 
 
+def line_items(services: list[dict]) -> list[dict]:
+    """Each distinct line item once, in order of first appearance. Rows that differ only in
+    DOCUMENT_FIELDS are one line item; any other difference keeps them apart."""
+    unique: dict[str, dict] = {}
+    for row in services:
+        key = json.dumps({k: v for k, v in row.items() if k not in DOCUMENT_FIELDS},
+                         sort_keys=True, default=str)
+        unique.setdefault(key, row)
+    return list(unique.values())
+
+
 def _line(row: dict) -> str:
     qty = " ".join(filter(None, (text(row.get("quantity")), text(row.get("unit")))))
     parts = [f"{text(row.get('service_type')) or 'Category 2'} / {text(row.get('function')) or 'unspecified'}"]
@@ -165,6 +179,7 @@ def _line(row: dict) -> str:
 
 def build_lead(basic: dict, services: list[dict], funding_year: str) -> dict:
     """Opportunity columns for one Form 470, plus the pieces kept in raw_json."""
+    items = line_items(services)            # for quantities; `services` still has every document link
     app = text(basic.get("application_number")) or text(services[0].get("application_number"))
     tags = [t for t in dict.fromkeys(function_tag(r.get("function")) for r in services) if t]
     names = [name for tag, name, _ in FUNCTION_TAGS if tag in tags]
@@ -197,7 +212,7 @@ def build_lead(basic: dict, services: list[dict], funding_year: str) -> dict:
         "Bidding on E-Rate work needs a USAC SPIN (service provider number, Form 498).",
         "",
         "Requested services:" if other else "Requested Category 2 equipment:",
-        *(_line(r) for r in services),
+        *(_line(r) for r in items),
     ]
     for label_, key in (("Category 2 description", "category_two_description"),
                         ("State or local restrictions", "state_or_local_restrictions")):
@@ -226,5 +241,5 @@ def build_lead(basic: dict, services: list[dict], funding_year: str) -> dict:
         "link": link,
         "description": "\n".join(lines),
     }
-    bom = extract_bom(services, basic.get("form_nickname"), basic.get("category_two_description"))
+    bom = extract_bom(items, basic.get("form_nickname"), basic.get("category_two_description"))
     return {"fields": fields, "erate_bom": bom, "functions": tags, "rfp_urls": rfp_urls, "f470_pdf": f470_pdf}
