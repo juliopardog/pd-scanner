@@ -552,7 +552,7 @@ def test_every_way_to_label_shows_the_lead(usac):
     for decision, pid in (("accept", ids[0]), ("reject", ids[1])):
         r = http().post("/status-proposals/decide-many", json={"ids": [pid], "decision": decision}, headers=JULIO)
         assert r.status_code == 200, r.text
-    submitted.mark(sent_in, "bid-writer", NOW.date(), by_bot=True, profile_id=PID)
+    submitted.mark(sent_in, "bid-writer", NOW.astimezone(filters.ET).date(), by_bot=True, profile_id=PID)
     assert listed(open_only=False) == {accepted, sent_in}
     assert lead(numbers[0])["backfill_promoted_reason"] == "labeled bid by julio"
     assert lead(numbers[2])["backfill_promoted_reason"] == "labeled bid by bid-writer"

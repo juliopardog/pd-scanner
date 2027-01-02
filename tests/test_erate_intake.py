@@ -152,6 +152,49 @@ def test_amended_form_uses_current_rows(usac):
     assert raw["services"] == expected and expected
 
 
+def equipment_lines(description):
+    section = description.split("Requested Category 2 equipment:\n")[1].split("\n\n")[0]
+    return section.splitlines()
+
+
+def test_a_row_repeated_per_document_is_counted_once(usac):
+    recorded = [r for r in usac["services"] if r["application_number"] == ORIGINAL]
+    assert len(recorded) == 4 and {r["quantity"] for r in recorded} == {"6120"}
+    assert one(ORIGINAL)["outcome"] == "created"
+    lead, = rows(db.opportunities)
+    raw = json.loads(lead.raw_json)
+    assert raw["erate_bom"]["total_units"] == 6120 and len(raw["erate_bom"]["items"]) == 1
+    line, = equipment_lines(lead.description)
+    assert "Wireless Access Points" in line and "qty 6120 Each" in line
+    assert raw["services"] == recorded                                    # the stored rows stay as USAC sent them
+    assert raw["rfp_urls"] == [r["rfp_documents"]["url"] for r in recorded]     # no document link is lost
+    assert all(url in lead.description for url in raw["rfp_urls"])
+
+
+def test_amended_form_counts_each_line_once(usac):
+    one(AMENDED)                            # 4 different lines, each listed for 2 documents
+    lines = equipment_lines(rows(db.opportunities)[0].description)
+    assert len(lines) == len(set(lines)) == 4
+
+
+@pytest.mark.parametrize("field,value", [
+    ("function", "Switches"), ("unit", "Feet"), ("manufacturer", "Aruba"), ("quantity", "12"),
+    ("installation_initial_configuration", "Yes"), ("service_type", "Basic Maintenance Of Internal Connections")])
+def test_different_line_items_stay_separate(usac, field, value):
+    first = next(r for r in usac["services"] if r["application_number"] == ORIGINAL)
+    other = dict(first, **{field: value})
+    copy_ = dict(first, rfp_documents={"url": "https://example.usac.test/b.pdf"},
+                 rfp_upload="b.pdf", rfp_upload_date="2026-12-01T00:00:00.000")
+    assert filters.line_items([other, first, copy_, dict(other)]) == [other, first]    # first-seen order
+    form = next(r for r in usac["basic"] if r["application_number"] == ORIGINAL)
+    lead = filters.build_lead(form, [other, first, copy_], "2027")
+    assert len(equipment_lines(lead["fields"]["description"])) == 2
+    services = [i for i in lead["erate_bom"]["items"] if i["source"] == "service"]
+    assert len(services) == 2
+    if field in ("function", "manufacturer"):
+        assert lead["erate_bom"]["total_units"] == 12240                  # same quantity, both counted
+
+
 def test_existing_lead_is_returned_unchanged(usac):
     with db.engine.begin() as conn:
         conn.execute(db.opportunities.insert().values(
