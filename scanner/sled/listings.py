@@ -1,9 +1,11 @@
 """Read the public results page only. Never follow agency-provided detail links."""
 import json
+import logging
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from urllib.parse import urljoin
 
@@ -11,8 +13,14 @@ import httpx
 from bs4 import BeautifulSoup
 
 from ..portal_email import _deadline, _url
+from .browser import open_pager
+
+log = logging.getLogger(__name__)
 
 AGENT = "PardoDigital/1.0 (public procurement listing reader)"
+# North Carolina shows 10 listings a page. Both limits include page 1's reload.
+MAX_PAGES = 30
+PAGING_SECONDS = 120
 
 
 class ListingUnavailable(ValueError):
@@ -76,6 +84,22 @@ def json_rows(data):
                                        "advertisements", "solicitations", "opportunities", "content")
                      if k in data), None)
     return data if isinstance(data, list) else []
+
+
+def _numbers(records):
+    return [r and r["solicitation_number"] for r in records]
+
+
+def _unique(records):
+    """Drop repeated solicitation numbers, keeping the first. Unreadable rows (None) stay
+    so the run still counts them."""
+    seen, unique = set(), []
+    for record in records:
+        number = record and record["solicitation_number"]
+        if number is None or number not in seen:
+            unique.append(record)
+        seen.add(number)
+    return unique
 
 
 @dataclass(frozen=True)
@@ -161,7 +185,37 @@ class BaseSledScraper:
                                      capture_output=True, text=True, timeout=40, check=True)
             if _blocked(dom.stdout, nc):
                 raise ListingUnavailable("Public listing blocked")
-            return self.parse_listing(dom.stdout)
+            records = self.parse_listing(dom.stdout)
+            return self._add_pages(browser, dom.stdout, records) if nc else records
+
+    def _add_pages(self, browser, body, first):
+        """Page 1's records plus those on later pages. Any failure returns page 1 alone."""
+        if not BeautifulSoup(body, "html.parser").select_one(
+                ".view-pagination li:not(.disabled) > a.entity-pager-next-link"):
+            return first
+        records, previous = list(first), _numbers(first)
+        try:
+            with open_pager(browser, self.url, AGENT, time.monotonic() + PAGING_SECONDS) as pager:
+                for number in range(2, MAX_PAGES + 1):
+                    html = pager.go_to(number)
+                    if html is None:
+                        break
+                    if _blocked(html, nc=True):
+                        raise ListingUnavailable("Public listing blocked")
+                    page = self.parse_listing(html)
+                    if _numbers(page) == previous:
+                        break
+                    records += page
+                    previous = _numbers(page)
+                else:
+                    log.warning("%s: stopped at the %d-page limit", self.source, MAX_PAGES)
+        except TimeoutError:
+            # Out of time, not broken: the pages already read are complete.
+            log.warning("%s: paging ran out of time; keeping the pages read so far", self.source)
+        except Exception as exc:
+            log.warning("%s: paging failed (%s); using page 1 only", self.source, type(exc).__name__)
+            return first
+        return _unique(records)
 
 
 SCRAPERS = {s.state: s for s in (
