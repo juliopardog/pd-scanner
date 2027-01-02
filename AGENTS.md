@@ -102,7 +102,7 @@ Settings shows "Unknown" for the commit until the first stamped deploy.
 | Manual ingest (bots push a lead) | `scanner/manual_ingest.py`, `POST /opportunities/ingest` |
 | Shared bid record, statuses, brief | `scanner/bidrecord.py`, `scanner/record_api.py` |
 | Contract work record, due / Q&A date overrides and the order they apply (`pick_effective`), dates read from facts | `scanner/work_record.py`, `scanner/fact_dates.py` |
-| A lead's corrected link: layers, order (`effective`), who may edit (`SCANNER_LINK_EDITORS`). Never write an edit to `opportunities.link` | `scanner/lead_link.py`, `PATCH /opportunities/{id}/work-record` (`link`, `link_note`) |
+| A lead's corrected link: layers, order (`effective`), who may edit (`SCANNER_LINK_EDITORS`). Never write an edit to `opportunities.link`; anything that shows a lead link (alerts, digest, calendar too) goes through `attach` / `effective` | `scanner/lead_link.py`, `PATCH /opportunities/{id}/work-record` (`link`, `link_note`) |
 | Mark submitted, bid or market research response (`classify`), stale flag | `scanner/submitted.py` (`python -m scanner.submitted backfill`), `GET /submitted-bids` |
 | Bot holds, recap, undo | `scanner/botmoves.py` |
 | Wrong-year SAM deadlines: the effective deadline (use `DUE` / `effective()`, never the raw column, to filter, sort or show a due date) | `scanner/effective_deadline.py` |

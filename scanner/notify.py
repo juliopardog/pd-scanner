@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy import and_, func, insert, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from . import effective_deadline
+from . import effective_deadline, lead_link
 from .config import settings
 from .db import engine, notification_failures, notifications, opportunities, scores, utcnow
 from .erate.backfill import (
@@ -73,7 +73,8 @@ def _pending(conn, profile_id: str, channel: str, buckets: tuple[str, ...], min_
                 # second SAM.gov match. A blank source is an older SAM row.
                 or_(opportunities.c.source.is_(None), opportunities.c.source != "gpr"))
          .order_by(scores.c.score.desc()))
-    return [effective_deadline.apply(dict(r._mapping)) for r in conn.execute(q)]
+    # the corrected link, when someone set one (one query for the whole list)
+    return lead_link.attach([effective_deadline.apply(dict(r._mapping)) for r in conn.execute(q)], conn)
 
 
 def _wanted(buckets: tuple[str, ...], min_score: float, marked_ids: Iterable[str]):

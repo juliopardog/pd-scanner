@@ -193,7 +193,8 @@ PATCH /opportunities/{id}/work-record
   `link_source`, `link_override`, `link_override_by`, `link_override_at`, `link_override_note`, and the
   same four for `link_manual`. The work record always has them; the other places only when someone
   edited the link.
-- Alert emails and webhooks, the daily digest and the calendar feed still show the source's link.
+- Alert emails and webhooks (`sam_link`), the daily digest and the calendar feed show the link in
+  force too. The separate Georgia (GPR) daily email and `gpr.*` webhooks still show the registry's own link.
 
 - **You can write** `link` and `link_note` (above), `due` and `qa_deadline` as overrides (ISO 8601 with a UTC offset, like
   `2027-01-08T17:00:00-05:00` or `...Z`; a time without an offset gets a `422`; `null` goes
