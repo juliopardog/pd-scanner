@@ -52,6 +52,7 @@ def offline(monkeypatch):
     monkeypatch.setattr(httpx, "get", get)
     # Never start a real browser, even if this machine has one. Tests that render replace this.
     monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("A test tried to run a browser"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("A test tried to run a browser"))
     return pages
 
 
@@ -109,6 +110,179 @@ def test_nc_rendered_headers_and_no_browser(offline, monkeypatch):
     assert event["posted_at"].date().isoformat() == "2026-12-23"
 
 
+def fake_pager(monkeypatch, later):
+    """Stand in for the DevTools browser. `later` holds pages 2, 3, ...; an exception is raised."""
+    from contextlib import contextmanager
+    from scanner.sled import listings
+
+    asked = []
+
+    class Pager:
+        def go_to(self, number):
+            asked.append(number)
+            page = later[number - 2] if number - 2 < len(later) else None
+            if isinstance(page, BaseException):
+                raise page
+            return page
+
+    @contextmanager
+    def open_pager(browser, url, agent, deadline):
+        assert browser == "/usr/bin/chromium-headless-shell" and url == SCRAPERS["NC"].url
+        yield Pager()
+
+    monkeypatch.setattr(listings, "open_pager", open_pager)
+    return asked
+
+
+@pytest.fixture
+def nc_pages(offline, monkeypatch):
+    """NC's recorded page 1 comes from the first render. Returns pages 1 and 2."""
+    from types import SimpleNamespace
+    from scanner.sled import listings
+
+    first, second = ((FIXTURES / name).read_text(encoding="utf-8")
+                     for name in ("nc_evp_rendered.html", "nc_evp_rendered_page2.html"))
+    offline["NC"] = (FIXTURES / "nc_evp_shell.html").read_text(encoding="utf-8")
+    monkeypatch.setattr(listings.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(listings.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=first))
+    return first, second
+
+
+def nc_numbers():
+    return [e["solicitation_number"] for e in SCRAPERS["NC"].fetch_listings()]
+
+
+def page_numbers(body):
+    return [e["solicitation_number"] for e in SCRAPERS["NC"].parse_listing(body)]
+
+
+def nc_page(number):
+    return NC_RESULTS.replace("NC-123", f"NC-{number}")
+
+
+def test_nc_merges_pages_in_order(nc_pages, monkeypatch):
+    first, second = nc_pages
+    # Page 3 repeats one listing from page 2, as happens when a bid is posted mid-scan.
+    repeated = page_numbers(second)[-1]
+    asked = fake_pager(monkeypatch, [second, nc_page("9").replace("NC-9", repeated), nc_page("10")])
+    numbers = nc_numbers()
+    assert numbers == page_numbers(first) + page_numbers(second) + ["NC-10"]
+    assert len(numbers) == len(set(numbers)) == 21
+    assert asked == [2, 3, 4, 5]  # page 5 does not exist
+
+
+def test_nc_stops_when_a_page_repeats(nc_pages, monkeypatch):
+    first, second = nc_pages
+    asked = fake_pager(monkeypatch, [second, second, nc_page("never")])
+    assert nc_numbers() == page_numbers(first) + page_numbers(second)
+    assert asked == [2, 3]
+
+
+def test_nc_page_cap(nc_pages, monkeypatch):
+    from scanner.sled import listings
+
+    asked = fake_pager(monkeypatch, [nc_page(n) for n in range(2, 100)])
+    monkeypatch.setattr(listings, "MAX_PAGES", 4)
+    assert nc_numbers() == page_numbers(nc_pages[0]) + ["NC-2", "NC-3", "NC-4"]
+    assert asked == [2, 3, 4]
+
+
+@pytest.mark.parametrize("failure", [ConnectionError("gone"), OSError("no browser"), "<p>no table</p>",
+                                     "<div>Access denied</div>" + NC_RESULTS])
+def test_nc_paging_failure_returns_page_one(nc_pages, monkeypatch, failure):
+    first, second = nc_pages
+    fake_pager(monkeypatch, [second, failure])
+    assert nc_numbers() == page_numbers(first)
+    assert sync("nc", now=NOW)["status"] == "ok"
+
+
+def test_nc_browser_that_will_not_start_returns_page_one(nc_pages, monkeypatch):
+    def popen(*args, **kwargs):
+        raise OSError("cannot start")
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    assert nc_numbers() == page_numbers(nc_pages[0])
+
+
+def test_nc_out_of_time_keeps_complete_pages(nc_pages, monkeypatch):
+    first, second = nc_pages
+    fake_pager(monkeypatch, [second, TimeoutError()])
+    assert nc_numbers() == page_numbers(first) + page_numbers(second)
+
+
+@pytest.mark.parametrize("state", ["FL", "PA", "VA"])
+def test_other_states_do_not_page(offline, monkeypatch, state):
+    from types import SimpleNamespace
+    from scanner.sled import listings
+
+    pager = '<div class="view-pagination"><li><a class="entity-pager-next-link" data-page="2">2</a></li></div>'
+    offline[state] = "<script src='app.js'></script>"
+    monkeypatch.setattr(listings.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(listings.subprocess, "run",
+                        lambda *a, **kw: SimpleNamespace(stdout=PAGES["PA"] + pager))
+    monkeypatch.setattr(listings, "open_pager", lambda *a, **kw: pytest.fail("Only NC pages"))
+    assert [e["solicitation_number"] for e in SCRAPERS[state].fetch_listings()] == ["6100067115"]
+
+
+def test_open_pager_always_stops_the_browser(monkeypatch):
+    from scanner.sled import browser
+
+    commands, stopped = [], []
+    process = object()
+
+    def popen(command, **kwargs):
+        commands.append(command)
+        assert kwargs["start_new_session"]  # so its helpers can be stopped with it
+        return process
+
+    def no_port(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(browser.subprocess, "Popen", popen)
+    monkeypatch.setattr(browser, "_devtools_url", no_port)
+    monkeypatch.setattr(browser, "_stop", stopped.append)
+    with pytest.raises(TimeoutError):
+        with browser.open_pager("/browser", "https://example.test/", "agent", 0):
+            pass
+    command, = commands
+    assert "--remote-debugging-port=0" in command and "--disable-dev-shm-usage" in command
+    assert not [arg for arg in command if "sandbox" in arg]
+    assert stopped == [process]
+
+
+def test_devtools_reads_split_and_large_messages(monkeypatch):
+    import socket
+    import struct
+    import time
+    from scanner.sled import browser
+
+    ours, theirs = socket.socketpair()
+    monkeypatch.setattr(browser.socket, "create_connection", lambda *a, **kw: ours)
+    value = "x" * 70_000
+    event = b'{"method":"Ignored"}'
+    reply = json.dumps({"id": 1, "result": {"result": {"value": value}}}).encode()
+    frames = (bytes([0x81, len(event)]) + event + bytes([0x89, 2]) + b"hi"
+              + bytes([0x01, 126]) + struct.pack("!H", 300) + reply[:300]
+              + bytes([0x80, 127]) + struct.pack("!Q", len(reply) - 300) + reply[300:])
+
+    import threading
+    answer = threading.Thread(target=theirs.sendall, daemon=True,
+                              args=(b"HTTP/1.1 101 Switching Protocols\r\n\r\n" + frames,))
+    answer.start()
+    devtools = browser.DevTools("ws://127.0.0.1:1/devtools/page/1", time.monotonic() + 10)
+    assert devtools.evaluate("1") == value
+    answer.join(5)
+    devtools.close()
+    theirs.close()
+
+
+def test_devtools_stops_at_the_deadline():
+    from scanner.sled import browser
+
+    with pytest.raises(TimeoutError):
+        browser.DevTools("ws://127.0.0.1:1/x", 0)
+
+
 def test_nc_recorded_page_uses_headless_shell(offline, monkeypatch):
     from types import SimpleNamespace
     from scanner.sled import listings
@@ -124,6 +298,7 @@ def test_nc_recorded_page_uses_headless_shell(offline, monkeypatch):
 
     monkeypatch.setattr(listings.shutil, "which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setattr(listings.subprocess, "run", render)
+    fake_pager(monkeypatch, [])
     events = SCRAPERS["NC"].fetch_listings()
     command, = commands
     assert command[0] == "/usr/bin/chromium-headless-shell"

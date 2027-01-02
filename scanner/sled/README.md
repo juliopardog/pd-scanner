@@ -10,12 +10,23 @@ Use `--state nc`, `--state fl`, `--state pa`, or `--state va` for one state.
 | `scan-pa-emarketplace` | pa_emarketplace | pa_emarketplace |
 | `scan-va-eva` | va_eva | va_eva |
 
-Each scan reads the initial public results page. It does not page through
-results, sign in, submit forms, or fetch linked bid documents. For pages that
+Each scan reads the initial public results page. For North Carolina it also
+pages through the results (see below). It does not sign in, submit forms, or
+fetch linked bid documents. For pages that
 load listings through JavaScript (North Carolina does), the scan falls back to a
 headless browser with a temporary profile and the normal browser sandbox. A blocked page, missing results, or unsupported layout counts
 as a failure. Check the per-state status even when the combined command
 succeeds. The command exits with code 1 if all selected states fail.
+
+## North Carolina's pages
+
+The state shows 10 listings a page, and only a click on its page links loads the
+next one. After reading page 1, the scan opens the page again in the same kind of
+browser and clicks through the rest (`browser.py`, over the browser's DevTools
+port on 127.0.0.1). It stops at the last page, when a page repeats the one
+before, after 30 pages, or after 2 minutes, and keeps the first of any repeated
+solicitation number. If paging breaks, the scan uses page 1 alone and logs a
+warning; the run still counts as ok, so a `fetched` count of 10 is the sign.
 
 ## The browser for North Carolina
 
