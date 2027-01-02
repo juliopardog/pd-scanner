@@ -76,7 +76,7 @@ from sqlalchemy import and_, func, insert, or_, select, update
 
 from .leads import LEAD_SOURCES, is_lead_source
 
-from . import alerting, documents, notify
+from . import alerting, documents, lead_link, notify
 from .config import load_profiles, settings
 from .db import (
     as_utc, engine, feedback, notice_documents, notice_watch, opportunities, runs, scores, utcnow,
@@ -636,7 +636,7 @@ def _alert_row(conn, notice_id: str, pid: str) -> Optional[dict]:
     r = conn.execute(select(scores, opportunities)
                      .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
                      .where(scores.c.notice_id == notice_id, scores.c.profile_id == pid)).first()
-    return dict(r._mapping) if r else None
+    return lead_link.attach([dict(r._mapping)], conn)[0] if r else None      # with the link in force
 
 
 def revalidation_payload(row: dict, pid: str, diffs: list[dict], watch: dict) -> dict:
@@ -768,13 +768,15 @@ def digest_pending(profile_id: str, now: Optional[datetime] = None) -> tuple[str
                                 opportunities, opportunities.c.notice_id == watch_events.c.notice_id))
                             .where(watch_events.c.profile_id == profile_id, watch_events.c.email_status == "digest")
                             .order_by(watch_events.c.id)).all()
+        edited = lead_link.edits(conn, {h.notice_id for h in held})
     if not held:
         return "", lambda: None
     blocks = []
     for h in held:
         sol = (h.solicitation_number or "").strip() or h.notice_id
+        link, _ = lead_link.effective(h.link, edited.get(h.notice_id, {}))
         blocks.append(f"Amendment to {sol}: {h.title or h.notice_id}\n" +
-                      "\n".join(f"  - {d.get('text')}" for d in (h.diffs or [])) + (f"\n  {h.link}" if h.link else ""))
+                      "\n".join(f"  - {d.get('text')}" for d in (h.diffs or [])) + (f"\n  {link}" if link else ""))
     text = "RE-VALIDATION REQUIRED (SAM.gov changed notices you are tracking):\n\n" + "\n\n".join(blocks)
 
     def mark() -> None:

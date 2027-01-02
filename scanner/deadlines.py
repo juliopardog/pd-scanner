@@ -38,13 +38,13 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime, time as dtime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import alerting, notify
+from . import alerting, lead_link, notify
 from .config import settings
 from .db import (
     as_utc, deadline_alerts, document_gates, engine, notice_deadlines, notice_watch, opportunities, scores,
@@ -548,6 +548,19 @@ def _line(a: dict) -> str:
     return s
 
 
+def _lead_rows(pid: str, notice_ids: Iterable[str]) -> dict[str, dict]:
+    """{notice_id: score + notice row} for an alert, with the link in force (lead_link.py)."""
+    ids = list(notice_ids)
+    if not ids:
+        return {}
+    with engine.connect() as conn:
+        rows = [dict(r._mapping) for r in conn.execute(
+            select(scores, opportunities)
+            .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
+            .where(scores.c.notice_id.in_(ids), scores.c.profile_id == pid))]
+        return {r["notice_id"]: r for r in lead_link.attach(rows, conn)}
+
+
 def _tried(status: Optional[str]) -> bool:
     return status in ("sent", "failed")
 
@@ -586,14 +599,11 @@ def run_alerts(profiles: dict[str, dict], now: Optional[datetime] = None, dry_ru
         mode = alerting.email_mode(cfg, "deadline")
         window = alerting.instant_window(cfg)
         rows, intro = {}, []
+        leads = _lead_rows(pid, by_notice)
         for nid, items in by_notice.items():
-            with engine.connect() as conn:
-                r = conn.execute(select(scores, opportunities)
-                                 .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
-                                 .where(scores.c.notice_id == nid, scores.c.profile_id == pid)).first()
-            if r is None:
+            row = leads.get(nid)
+            if row is None:
                 continue
-            row = dict(r._mapping)
             stats["notices"] += 1
             items.sort(key=lambda a: as_utc(a["deadline"]["at"]))
             hook_items = [a for a in items if a["webhook"]]
@@ -766,15 +776,12 @@ def _flush_held(pid: str, now: datetime, window: Optional[timedelta], to: list[s
     rows, intro, by_notice = {}, [], {}
     for h in due:
         by_notice.setdefault(h.notice_id, []).append(h)
-    with engine.connect() as conn:
-        for nid, hs in by_notice.items():
-            r = conn.execute(select(scores, opportunities)
-                             .join(opportunities, opportunities.c.notice_id == scores.c.notice_id)
-                             .where(scores.c.notice_id == nid, scores.c.profile_id == pid)).first()
-            if r is not None:
-                rows[nid] = dict(r._mapping)
-            intro.append(f"{hs[0].title or nid} ({hs[0].solicitation_number or nid})\n" +
-                         "\n".join(f"  - {_held_line(h, now)}" for h in hs))
+    leads = _lead_rows(pid, by_notice)
+    for nid, hs in by_notice.items():
+        if nid in leads:
+            rows[nid] = leads[nid]
+        intro.append(f"{hs[0].title or nid} ({hs[0].solicitation_number or nid})\n" +
+                     "\n".join(f"  - {_held_line(h, now)}" for h in hs))
     left = min(as_utc(h.deadline_at) - now for h in due)
     subject = f"[{pid}] Deadline{'s' if len(due) > 1 else ''} within {_left(left).replace(' 00 min', '')}: " + \
         ", ".join(h.kind for h in due)[:120]

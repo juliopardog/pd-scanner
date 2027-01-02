@@ -46,7 +46,7 @@ import httpx
 from sqlalchemy import and_, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
-from . import alerting, business_days, jev, notify
+from . import alerting, business_days, jev, lead_link, notify
 from .config import settings
 from .db import (
     as_utc, document_gates, engine, feedback, notice_documents, opportunities, scores,
@@ -780,6 +780,8 @@ def site_visit_alerts(profiles: dict[str, dict], today: Optional[date] = None, d
     if dry_run:
         stats["would_alert"] = [a["notice_id"] for items in by_profile.values() for a, _ in items]
         return stats
+    if by_profile:       # the corrected link, when someone set one
+        lead_link.attach([row for items in by_profile.values() for _, row in items])
     for pid, items in by_profile.items():
         cfg = profiles[pid].get("notify") or {}
         hook_on = notify.webhook_wants(cfg, "opportunity.site_visit")
@@ -862,9 +864,9 @@ def digest_pending(profiles: dict[str, dict], profile_id: str,
              if a["profile_id"] == profile_id]
     if not items:
         return "", lambda: None
-    lines = []
     with engine.connect() as conn:
-        for a in items:
-            opp = conn.execute(select(opportunities).where(opportunities.c.notice_id == a["notice_id"])).first()
-            lines.append(_sv_line(a, dict(opp._mapping) if opp else {}))
+        rows = [dict(r._mapping) for r in conn.execute(
+            select(opportunities).where(opportunities.c.notice_id.in_({a["notice_id"] for a in items})))]
+        opps = {o["notice_id"]: o for o in lead_link.attach(rows, conn)}      # with the link in force
+    lines = [_sv_line(a, opps.get(a["notice_id"], {})) for a in items]
     return "Site visits in the alert window:\n\n" + "\n\n".join(lines), lambda: None

@@ -18,6 +18,7 @@ from urllib.parse import quote
 
 from sqlalchemy import func, select
 
+from . import lead_link
 from .config import settings
 from .db import as_utc, engine, feedback, notice_deadlines, opportunities
 from .erate.backfill import visible_clause
@@ -63,16 +64,18 @@ def events(now: Optional[datetime] = None) -> list[dict]:
             .where(notice_deadlines.c.active.is_(True), notice_deadlines.c.notice_id.in_(sorted(wanted)),
                    notice_deadlines.c.at >= now - timedelta(days=PAST_DAYS), visible_clause())
             .order_by(notice_deadlines.c.at)).all()
+        edited = lead_link.edits(conn, {r.notice_id for r in rows})
     out = []
     for r in rows:
         at = as_utc(r.at)
+        link, _ = lead_link.effective(r.link, edited.get(r.notice_id, {}))
         what = KIND_TEXT.get(r.kind, r.kind.title())
         lines = [x for x in (
             r.solicitation_number and f"Solicitation {r.solicitation_number}",
             r.label if r.label and r.label != what else None,
             "Time assumed from a date with no time: check the notice." if r.confidence == "LOW" else None,
             f"Scanner: {settings.public_base_url.rstrip('/')}/app/#/opp/{r.notice_id}",
-            r.link and f"SAM: {r.link}",
+            link and f"SAM: {link}",
         ) if x]
         out.append({
             "uid": uid(r.notice_id, r.kind, r.slot),
